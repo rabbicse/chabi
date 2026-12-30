@@ -127,7 +127,25 @@ func (fs *fieldSet) check(in map[string]json.RawMessage, by fieldEditor) (set ma
 // fields that changed, sorted. fs must have been read after have: a field that
 // is not in it is taken for a deleted one.
 func (fs *fieldSet) merge(have, set map[string]json.RawMessage, clear []string) (values map[string]json.RawMessage, changed []string, err error) {
-	before := map[string]json.RawMessage{}
+	before, values := fs.apply(have, set, clear)
+	for _, f := range fs.declared {
+		was, had := before[f.ID]
+		is, has := values[f.ID]
+		if had != has || !bytes.Equal(was, is) {
+			changed = append(changed, f.Name)
+		}
+	}
+	slices.Sort(changed)
+	if err := fs.checkSize(values, before); err != nil {
+		return nil, nil, err
+	}
+	return values, changed, nil
+}
+
+// apply is merge without a check of the size. before is have without the values
+// whose field is gone.
+func (fs *fieldSet) apply(have, set map[string]json.RawMessage, clear []string) (before, values map[string]json.RawMessage) {
+	before = map[string]json.RawMessage{}
 	for id, value := range have {
 		if fs.byID[id] != nil {
 			before[id] = value
@@ -138,27 +156,24 @@ func (fs *fieldSet) merge(have, set map[string]json.RawMessage, clear []string) 
 	for _, id := range clear {
 		delete(values, id)
 	}
-	for _, f := range fs.declared {
-		was, had := before[f.ID]
-		is, has := values[f.ID]
-		if had != has || !bytes.Equal(was, is) {
-			changed = append(changed, f.Name)
-		}
-	}
-	slices.Sort(changed)
-	// A user can be over the limit, as a change of who edits a field moves its
-	// values from one half to the other. They can still write what is no longer
-	// than before.
+	return before, values
+}
+
+// checkSize refuses values that take more than maxFieldBytes in one half. A user
+// can be over the limit, as a change of who edits a field moves its values from
+// one half to the other, and as accepting an invitation adds what the person sent
+// to what was filled in. They can still write what is no longer than before.
+func (fs *fieldSet) checkSize(values, before map[string]json.RawMessage) error {
 	for _, byUser := range []bool{true, false} {
 		if n := fs.size(values, byUser); n > maxFieldBytes && n > fs.size(before, byUser) {
 			who := "the user sets"
 			if !byUser {
 				who = "administrators set"
 			}
-			return nil, nil, domain.Invalid("fields", "the values that "+who+" must be at most "+itoa(maxFieldBytes)+" bytes of JSON in all")
+			return domain.Invalid("fields", "the values that "+who+" must be at most "+itoa(maxFieldBytes)+" bytes of JSON in all")
 		}
 	}
-	return values, changed, nil
+	return nil
 }
 
 // size is the length of the values of the fields that users edit, or of those

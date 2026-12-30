@@ -40,14 +40,15 @@ func opaqueSDK(t *testing.T) string {
 }
 
 type tsRequest struct {
-	Op          string `json:"op"`
-	BaseURL     string `json:"baseUrl"`
-	ClientID    string `json:"clientId"`
-	Email       string `json:"email,omitempty"`
-	Name        string `json:"name,omitempty"`
-	Password    string `json:"password"`
-	Token       string `json:"token,omitempty"`
-	AccessToken string `json:"accessToken,omitempty"`
+	Op          string         `json:"op"`
+	BaseURL     string         `json:"baseUrl"`
+	ClientID    string         `json:"clientId"`
+	Email       string         `json:"email,omitempty"`
+	Name        string         `json:"name,omitempty"`
+	Password    string         `json:"password"`
+	Token       string         `json:"token,omitempty"`
+	AccessToken string         `json:"accessToken,omitempty"`
+	Fields      map[string]any `json:"fields,omitempty"`
 }
 
 type tsResult struct {
@@ -110,7 +111,10 @@ func TestOPAQUEInterop(top *testing.T) {
 	}
 	ts := func(req tsRequest) tsResult {
 		t.Helper()
-		req.BaseURL, req.ClientID = p.HTTPURL, spaID
+		req.BaseURL = p.HTTPURL
+		if req.ClientID == "" {
+			req.ClientID = spaID
+		}
 		return runTS(ctx, t, sdk, req)
 	}
 	mustOK := func(step string, r tsResult) {
@@ -197,6 +201,62 @@ func TestOPAQUEInterop(top *testing.T) {
 		mustOK("TypeScript reset", ts(tsRequest{Op: "resetPassword", Token: token, Password: newPW}))
 		goSignIn("Go sign-in with the new password", email, newPW, http.StatusOK)
 		mustFail("TypeScript sign-in with the old password", tsSignIn(email, pw), http.StatusUnauthorized, "invalid_credentials")
+	})
+
+	sub("ts_accept_invitation_go_sign_in", func() {
+		// A tenant of its own: the other subtests sign up, and this one closes sign-up.
+		var tenant, role, inv struct {
+			ID    string
+			Token string
+		}
+		var app struct {
+			ClientID string `json:"client_id"`
+		}
+		admin := func(step, method, path string, body any, want int, out any) {
+			t.Helper()
+			c.want(ctx, step, S, method, "/api/v1/tenants"+path, p.AdminKey, body, want, out)
+		}
+		slug := "invited-" + randomHex(t, 6)
+		admin("create the tenant", "POST", "", map[string]any{"slug": slug, "name": slug}, http.StatusCreated, &tenant)
+		admin("create the application", "POST", "/"+tenant.ID+"/applications",
+			map[string]any{"name": "spa", "type": "public"}, http.StatusCreated, &app)
+		admin("create the role", "POST", "/"+tenant.ID+"/roles", map[string]any{"name": "writer"}, http.StatusCreated, &role)
+		admin("declare a field", "POST", "/"+tenant.ID+"/user-fields",
+			map[string]any{"name": "team", "label": "Team", "type": "string", "edit": "user"}, http.StatusCreated, nil)
+		admin("close sign-up", "PATCH", "/"+tenant.ID+"/policy", map[string]any{"sign_up": "invited"}, http.StatusOK, nil)
+
+		email, pw := newUser()
+		mustFail("sign-up", ts(tsRequest{Op: "signUp", ClientID: app.ClientID, Email: email, Password: pw}),
+			http.StatusForbidden, "sign_up_closed")
+		admin("invite", "POST", "/"+tenant.ID+"/invitations", map[string]any{"email": email, "name": "Grace",
+			"role_ids": []string{role.ID}, "fields": map[string]any{"team": "Sales"}, "send_email": false}, http.StatusCreated, &inv)
+		if inv.Token == "" {
+			t.Fatal("the invitation has no token")
+		}
+
+		accept := tsRequest{Op: "acceptInvitation", ClientID: app.ClientID, Token: inv.Token, Password: pw,
+			Name: "Grace Hopper", Fields: map[string]any{"team": "Research"}}
+		r := ts(accept)
+		mustOK("TypeScript acceptance", r)
+		var u struct {
+			Email, Name string
+			Fields      map[string]any
+		}
+		if json.Unmarshal(r.Data, &u) != nil || u.Email != email || u.Name != "Grace Hopper" || u.Fields["team"] != "Research" {
+			t.Fatal("TypeScript acceptance: the answer has another user")
+		}
+		mustFail("a second acceptance", ts(accept), http.StatusBadRequest, "invalid_verification_token")
+
+		l := o.start(ctx, "Go sign-in", S, map[string]string{"client_id": app.ClientID, "email": email}, pw)
+		var tp tokenPair
+		c.want(ctx, "Go sign-in: finish", S, "POST", "/api/v1/auth/opaque/login/finish", "",
+			map[string]string{"client_id": app.ClientID, "login_id": l.ID, "ke3": l.KE3}, http.StatusOK, &tp)
+		var profile struct{ Roles []string }
+		c.want(ctx, "Go session", S, "GET", "/api/v1/users/me", tp.Access, nil, http.StatusOK, &profile)
+		if len(profile.Roles) != 1 || profile.Roles[0] != "writer" {
+			t.Fatalf("Go session: the roles are %v, want the invitation's", profile.Roles)
+		}
+		accessOf("TypeScript sign-in", ts(tsRequest{Op: "signIn", ClientID: app.ClientID, Email: email, Password: pw}))
 	})
 
 	sub("ts_switch_go_sign_in", func() {

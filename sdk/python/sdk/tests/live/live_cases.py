@@ -24,7 +24,7 @@ from chabi import (
     Tokens,
     User,
 )
-from chabi.aio import AsyncPublicClient
+from chabi.aio import AsyncConfidentialClient, AsyncPublicClient
 from chabi.client import ConfidentialClient, PublicClient
 from chabi.pkce import create_pkce
 from chabi.verify import Verifier
@@ -411,3 +411,71 @@ class LiveTests(unittest.TestCase):
                     self.assertEqual(caught.exception.code, "validation_failed")
                     self.assertEqual(list(caught.exception.details), [f"fields.{name}"])
                 self.assertEqual(used(client.profile(tokens.access_token)), profile)
+
+    def test_live_an_invitation_while_sign_up_is_closed(self) -> None:
+        admin, key = self.client, self.env["CHABI_ADMIN_KEY"]
+        slug = f"sdk-py-invite-{secrets.token_hex(6)}"
+        tenant_id = admin.request("POST", "/api/v1/tenants", bearer=key, body={"slug": slug, "name": slug})["id"]
+        base = f"/api/v1/tenants/{tenant_id}"
+        for field in ({"name": "team", "edit": "user"}, {"name": "note", "edit": "admin"}):
+            admin.request("POST", f"{base}/user-fields", bearer=key, body={**field, "type": "string", "label": field["name"]})
+        admin.request("POST", f"{base}/permissions", bearer=key, body={"name": "notes:write"})
+        role = admin.request("POST", f"{base}/roles", bearer=key, body={"name": "editor", "permissions": ["notes:write"]})
+        group = admin.create_group(key, tenant_id, "support")
+        app = admin.request("POST", f"{base}/applications", bearer=key, body={"name": "public", "type": "public"})
+        admin.request("PATCH", f"{base}/policy", bearer=key, body={"sign_up": "invited"})
+
+        def used(call: Any) -> Any:
+            """What a call of either client returns."""
+            return asyncio.run(call) if asyncio.iscoroutine(call) else call
+
+        more = {"issuer": self.issuer, "allow_insecure_http": self.insecure}
+        for manager_kind, person_kind in ((ConfidentialClient, PublicClient), (AsyncConfidentialClient, AsyncPublicClient)):
+            with self.subTest(client=person_kind.__name__):
+                manager: Any = manager_kind(self.url, self.client_id, self.env["CHABI_CLIENT_SECRET"], **more)
+                person: Any = person_kind(self.url, app["client_id"], **more)
+                email = f"sdk-py-{secrets.token_hex(8)}@example.com"
+                self.api_error(403, "sign_up_closed", lambda: used(person.register(email, PASSWORD)))
+
+                made = used(
+                    manager.create_invitation(
+                        key,
+                        tenant_id,
+                        email,
+                        name="Grace",
+                        role_ids=[role["id"]],
+                        group_ids=(group.id,),
+                        fields={"team": "Research", "note": "x"},
+                        expires_in_seconds=3600,
+                        send_email=False,
+                    )
+                )
+                invitation = made.invitation
+                self.assertEqual((invitation.status, invitation.mailed, invitation.user_id), ("pending", False, None))
+                self.assertEqual((invitation.role_ids, invitation.group_ids), ((role["id"],), (group.id,)))
+                self.assertEqual(invitation.fields, {"team": "Research", "note": "x"})
+                self.assertEqual(used(manager.get_invitation(key, tenant_id, invitation.id)), invitation)
+                self.assertIn(invitation, used(manager.list_invitations(key, tenant_id, 100, 0, status="pending")))
+
+                again = used(manager.resend_invitation(key, tenant_id, invitation.id, send_email=False))
+                self.api_error(400, "invalid_verification_token", lambda: used(person.inspect_invitation(made.token)))
+                info = used(person.inspect_invitation(again.token))
+                self.assertEqual((info.tenant_name, info.email, info.name), (slug, email, "Grace"))
+                user = used(person.accept_invitation(again.token, PASSWORD, "", fields={"team": None}))
+                self.assertEqual((user.email, user.name, user.fields, user.email_verified), (email, "", {}, False))
+                self.api_error(
+                    400, "invalid_verification_token", lambda: used(person.accept_invitation(again.token, PASSWORD))
+                )
+
+                claims = self.verifier(app["client_id"]).verify(used(person.login(email, PASSWORD)).access_token)
+                self.assertEqual((claims.roles, claims.permissions), (("editor",), ("notes:write",)))
+                ended = used(manager.get_invitation(key, tenant_id, invitation.id))
+                self.assertEqual((ended.status, ended.user_id, ended.fields), ("accepted", user.id, {}))
+                self.assertIsNotNone(ended.closed_at)
+                for call in (manager.resend_invitation, manager.revoke_invitation):
+                    self.api_error(409, "invitation_closed", lambda: used(call(key, tenant_id, invitation.id)))
+
+                other = used(manager.create_invitation(key, tenant_id, f"x{email}"))  # Chabi mails this one
+                self.assertEqual((other.token, other.invitation.mailed), (None, True))
+                used(manager.revoke_invitation(key, tenant_id, other.invitation.id))
+                self.assertEqual(used(manager.get_invitation(key, tenant_id, other.invitation.id)).status, "revoked")

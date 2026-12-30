@@ -175,6 +175,7 @@ left as it is.
 | `CHABI_REQUIRE_EMAIL_VERIFICATION` | `false` | Refuse sign-in until the address is verified. Also makes the answer to a registration the same for a taken address, whose owner is emailed. A sign-in right after it [can still show the difference](security.md#known-trade-offs). Recommended for production. |
 | `CHABI_EMAIL_VERIFICATION_URL` | | Link template containing `{token}`. Empty: the email carries the bare token. |
 | `CHABI_PASSWORD_RESET_URL` | | Same, for password reset. |
+| `CHABI_INVITATION_URL` | | Link in the emails of [invitations](authentication.md#invitations) (new, not independently reviewed), such as `https://app.example.com/invite?token={token}`. An absolute URL with `{token}`, which cannot be in the host. `{tenant}` is optional, can be in the host, and is replaced by the tenant's slug. App links such as `myapp://invite/{token}` work. Chabi does not start with a value that breaks these rules. Empty: the email carries the bare token. |
 
 ## Tutorial compatibility
 

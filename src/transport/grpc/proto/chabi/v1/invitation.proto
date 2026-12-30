@@ -1,0 +1,187 @@
+syntax = "proto3";
+
+package chabi.v1;
+
+import "chabi/v1/types.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/rabbicse/chabi/src/transport/grpc/chabipb;chabipb";
+
+// InvitationService invites people into a tenant. An invitation lets one
+// person create an account for one email address, with the roles, the groups
+// and the field values that the administrator chose, also while the tenant has
+// closed sign-up. It is the gRPC form of the REST routes under
+// /api/v1/tenants/{tenant_id}/invitations. The person's side is in AuthService:
+// InspectInvitation, AcceptInvitation and, with OPAQUE (experimental),
+// StartOPAQUEInvitation and FinishOPAQUEInvitation. New, not independently
+// reviewed.
+//
+// Every RPC needs "authorization: Bearer <credential>" metadata, where the
+// credential is the root admin key or the access token of an administrator
+// of the tenant named in the request. An administrator of another tenant
+// gets PERMISSION_DENIED. An invitation ID that belongs to a different tenant
+// than the one named is reported as NOT_FOUND.
+//
+// The token of an invitation is a secret: whoever has it can create the
+// account, with everything the invitation gives. Never log it or put it in an
+// error. Chabi stores only its hash. It is in an answer only when Chabi did not
+// mail it, and only once.
+//
+// An invitation that gives the permission "chabi:admin", by a role or through a
+// group, works only while the one who sent it last is still an administrator of
+// the tenant. The root key always is.
+//
+// An input that is not valid is INVALID_ARGUMENT with the reason
+// "validation_failed" and the name of the field in the error metadata.
+service InvitationService {
+  // CreateInvitation invites an address and, unless send_email is false, mails
+  // the token to it. It replaces a pending or expired invitation for the same
+  // address, whose token stops working. An address that has an account in the
+  // tenant is ALREADY_EXISTS with the reason "email_taken". While the earlier
+  // invitation is being accepted at that moment, it is ALREADY_EXISTS with the
+  // reason "invitation_in_progress"; if others invite the same address at the
+  // same time, ALREADY_EXISTS "conflict".
+  //
+  // It takes no idempotency key: the answer can hold the token, and a repeated
+  // create replaces the invitation.
+  rpc CreateInvitation(CreateInvitationRequest) returns (CreateInvitationResponse);
+
+  // GetInvitation returns one invitation, without its token.
+  rpc GetInvitation(GetInvitationRequest) returns (GetInvitationResponse);
+
+  // ListInvitations lists the tenant's invitations, newest first, without their
+  // tokens. One that was accepted or revoked, or that expired, is deleted about
+  // 30 days later.
+  rpc ListInvitations(ListInvitationsRequest) returns (ListInvitationsResponse);
+
+  // ResendInvitation gives a pending or expired invitation a new token and a
+  // new lifetime, and makes the caller its sender. The old token stops working.
+  // The field values of an expired invitation are gone and do not come back.
+  // One that was accepted or revoked is ALREADY_EXISTS with the reason
+  // "invitation_closed"; the other reasons are those of CreateInvitation. It
+  // takes no idempotency key either.
+  rpc ResendInvitation(ResendInvitationRequest) returns (ResendInvitationResponse);
+
+  // RevokeInvitation closes a pending or expired invitation: its token stops
+  // working. The record stays, with the status "revoked". One that was accepted
+  // or revoked is ALREADY_EXISTS with the reason "invitation_closed". While it
+  // is being accepted at that moment, it is ALREADY_EXISTS
+  // "invitation_in_progress". Seldom, and only on MongoDB, it is ALREADY_EXISTS
+  // "conflict" because the invitation changed at that moment: try again.
+  rpc RevokeInvitation(RevokeInvitationRequest) returns (RevokeInvitationResponse);
+}
+
+// Invitation is an invitation as an administrator sees it. It never has the
+// token or its hash.
+message Invitation {
+  string id = 1;
+  string tenant_id = 2;
+  string email = 3;
+  // The display name for the new user; can be empty.
+  string name = 4;
+  // "pending", "accepted", "revoked" or "expired".
+  string status = 5;
+  // Some of these can have been deleted since; those give nothing.
+  repeated string role_ids = 6;
+  repeated string group_ids = 7;
+  // The values of the tenant's user fields that the new user gets, by name. They
+  // are there only while the invitation is pending.
+  map<string, FieldValue> fields = 8;
+  // Who sent it last: "root" or "user", and the ID of that actor.
+  string invited_by_type = 9;
+  string invited_by = 10;
+  // Whether Chabi mailed the current token. Only then is the address of the new
+  // user verified by accepting.
+  bool mailed = 11;
+  // The user that accepting created. Unset until then.
+  optional string user_id = 12;
+  google.protobuf.Timestamp expires_at = 13;
+  google.protobuf.Timestamp created_at = 14;
+  google.protobuf.Timestamp updated_at = 15;
+  // When it was accepted or revoked. Unset until then.
+  google.protobuf.Timestamp closed_at = 16;
+}
+
+message CreateInvitationRequest {
+  string tenant_id = 1;
+  string email = 2;
+  // Display name for the new user; optional. The person can change it when
+  // accepting.
+  optional string name = 3;
+  // Roles and groups of the tenant, at most 50 of each, not counting
+  // duplicates.
+  repeated string role_ids = 4;
+  repeated string group_ids = 5;
+  // Values of the tenant's user fields, by name, also of those that only
+  // administrators edit. See FieldValue.
+  map<string, FieldValue> fields = 6;
+  // How long the invitation works, 3600 to 2592000 seconds. Unset means 604800
+  // (7 days); 0 is refused.
+  optional int64 expires_in_seconds = 7;
+  // Unset or true: Chabi mails the token. False: the answer has the token, for
+  // the caller to hand over, and accepting does not verify the address.
+  optional bool send_email = 8;
+}
+
+// The answer can hold a secret: do not log or cache it.
+message CreateInvitationResponse {
+  Invitation invitation = 1;
+  // The token, a secret, shown only this once. Set only if send_email was false.
+  optional string token = 2;
+}
+
+message GetInvitationRequest {
+  string tenant_id = 1;
+  string id = 2;
+}
+
+message GetInvitationResponse {
+  Invitation invitation = 1;
+}
+
+message ListInvitationsRequest {
+  string tenant_id = 1;
+  // Page size, 1 to 100. 0 means the default of 20.
+  int32 limit = 2;
+  // Number of invitations to skip.
+  int32 offset = 3;
+  // The next_cursor of the previous page of this same list (same filter): the
+  // page starts right after it. Cannot be combined with offset; an empty or
+  // foreign cursor is INVALID_ARGUMENT (validation_failed).
+  optional string cursor = 4;
+  // Filter: "pending", "accepted", "revoked" or "expired". Empty means all.
+  string status = 5;
+}
+
+message ListInvitationsResponse {
+  repeated Invitation invitations = 1;
+  // Number of matching invitations in total, across all pages.
+  int64 total = 2;
+  // Send as cursor to get the next page. Empty on the last page.
+  string next_cursor = 3;
+}
+
+message ResendInvitationRequest {
+  string tenant_id = 1;
+  string id = 2;
+  // As in CreateInvitationRequest, counted from now. Unset means 604800, not the
+  // lifetime it had.
+  optional int64 expires_in_seconds = 3;
+  // As in CreateInvitationRequest. Unset means true, whatever it was before.
+  optional bool send_email = 4;
+}
+
+// The answer can hold a secret: do not log or cache it.
+message ResendInvitationResponse {
+  Invitation invitation = 1;
+  // The new token, a secret, shown only this once. Set only if send_email was
+  // false.
+  optional string token = 2;
+}
+
+message RevokeInvitationRequest {
+  string tenant_id = 1;
+  string id = 2;
+}
+
+message RevokeInvitationResponse {}

@@ -194,6 +194,16 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"UserFields":                        testUserFields,
 		"UserFieldValues":                   testUserFieldValues,
 		"ApplicationTokenFields":            testApplicationTokenFields,
+		"Invitations":                       testInvitations,
+		"InvitationIsolation":               testInvitationIsolation,
+		"InvitationReplaceRace":             testInvitationReplaceRace,
+		"InvitationAccept":                  testInvitationAccept,
+		"InvitationAcceptRace":              testInvitationAcceptRace,
+		"InvitationRevokeRace":              testInvitationRevokeRace,
+		"InvitationResendRace":              testInvitationResendRace,
+		"InvitationAddressTaken":            testInvitationAddressTaken,
+		"InvitationSkipsDeleted":            testInvitationSkipsDeleted,
+		"InvitationPurge":                   testInvitationPurge,
 	}
 	for name, fn := range tests {
 		t.Run(name, func(t *testing.T) {

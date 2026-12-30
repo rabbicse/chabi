@@ -3,6 +3,7 @@
 // or an error message. Used only by src/tests/e2e/opaque_interop_test.go.
 import {
   ChabiOpaqueError,
+  acceptInvitation,
   changePassword,
   fetchTransport,
   proveLogin,
@@ -39,6 +40,9 @@ try {
       data = { loginId: proof.loginId, ke3: proof.ke3 };
       break;
     }
+    case "acceptInvitation":
+      data = await acceptInvitation(t, { token: req.token, password: req.password, name: req.name, fields: req.fields });
+      break;
     case "resetPassword":
       await resetPassword(t, { token: req.token, password: req.password });
       break;

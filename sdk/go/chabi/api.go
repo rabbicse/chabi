@@ -49,6 +49,15 @@ var (
 	routeAddGroupMember    = route{http.MethodPut, "/api/v1/tenants/{tenant_id}/groups/{id}/members/{user_id}"}
 	routeRemoveGroupMember = route{http.MethodDelete, "/api/v1/tenants/{tenant_id}/groups/{id}/members/{user_id}"}
 	routeListUserGroups    = route{http.MethodGet, "/api/v1/tenants/{tenant_id}/users/{id}/groups"}
+
+	// The routes of invitations.
+	routeInspectInvitation = route{http.MethodPost, "/api/v1/auth/invitations/inspect"}
+	routeAcceptInvitation  = route{http.MethodPost, "/api/v1/auth/invitations/accept"}
+	routeCreateInvitation  = route{http.MethodPost, "/api/v1/tenants/{tenant_id}/invitations"}
+	routeListInvitations   = route{http.MethodGet, "/api/v1/tenants/{tenant_id}/invitations"}
+	routeGetInvitation     = route{http.MethodGet, "/api/v1/tenants/{tenant_id}/invitations/{id}"}
+	routeRevokeInvitation  = route{http.MethodDelete, "/api/v1/tenants/{tenant_id}/invitations/{id}"}
+	routeResendInvitation  = route{http.MethodPost, "/api/v1/tenants/{tenant_id}/invitations/{id}/resend"}
 )
 
 // routes is every route that an operation calls. Request takes its own.
@@ -57,6 +66,7 @@ var routes = []route{
 	routeAuthorize, routeToken,
 	routeCreateGroup, routeListGroups, routeGetGroup, routeUpdateGroup, routeDeleteGroup, routeListGroupRoles, routeAssignGroupRole,
 	routeUnassignGroupRole, routeListGroupMembers, routeAddGroupMember, routeRemoveGroupMember, routeListUserGroups,
+	routeInspectInvitation, routeAcceptInvitation, routeCreateInvitation, routeListInvitations, routeGetInvitation, routeRevokeInvitation, routeResendInvitation,
 }
 
 // ---- what a client is made from and takes ----
@@ -287,7 +297,8 @@ func (m MFAStep) check() error {
 	return needed(argument{"MFAStep.Token", m.Token.Reveal()}, argument{"MFAStep.Code", m.Code.Reveal()})
 }
 
-// members are those of a JSON body. The values are strings, Secrets, true, and what fields makes.
+// members are those of a JSON body. The values are strings, Secrets, booleans, whole numbers, lists of
+// strings, and what fields makes.
 type members map[string]any
 
 func (m members) optional(name, value string) {

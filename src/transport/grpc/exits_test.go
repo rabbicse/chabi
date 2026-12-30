@@ -257,6 +257,20 @@ var userExits = []userExit{
 		p.userID = p.opaqueSignUpWith(c, visibleValue)
 		return p
 	}},
+	{"AuthService/AcceptInvitation", "", theUser, func(t *testing.T) planted {
+		p, tid, c := unfilled(t, nil)
+		_, token := p.invite(&chabipb.CreateInvitationRequest{TenantId: tid, Email: "bob@example.com", Fields: bothValues})
+		must(p.auth.InspectInvitation(p.basic(c), &chabipb.InspectInvitationRequest{Token: token}))(t)
+		p.userID = must(p.auth.AcceptInvitation(p.basic(c), &chabipb.AcceptInvitationRequest{Token: token, Password: password}))(t).GetUser().GetId()
+		return p
+	}},
+	{"AuthService/FinishOPAQUEInvitation", "", theUser, func(t *testing.T) planted {
+		p, tid, c := unfilled(t, withOPAQUE(true))
+		_, token := p.invite(&chabipb.CreateInvitationRequest{TenantId: tid, Email: "bob@example.com", Fields: bothValues})
+		id, record := p.registered(must(p.startInvitation(p.basic(c), token))(t))
+		p.userID = must(p.finishInvitation(p.basic(c), token, id, record))(t).GetUser().GetId()
+		return p
+	}},
 	{"AuthService/FinishExternalLogin", "google", theUser, func(t *testing.T) planted {
 		h := newSocialHarness(t, true, nil)
 		h.configure("google", true)

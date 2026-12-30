@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -55,7 +56,9 @@ type Store struct {
 	webauthnCredentials, webauthnChallenges, passkeys     *mongo.Collection
 	identityProviders, externalIdentities, externalLogins *mongo.Collection
 	webhookEndpoints, webhookOutbox, webhookDeliveries    *mongo.Collection
-	groups, userFields                                    *mongo.Collection
+	groups, userFields, invitations                       *mongo.Collection
+
+	log *slog.Logger // nil means slog.Default(); see SetLogger
 }
 
 // Open connects to the replica set and database named by dsn, such as
@@ -92,6 +95,7 @@ func connect(ctx context.Context, opts *options.ClientOptions, name string) (*St
 		roles:               db.Collection("roles"),
 		groups:              db.Collection("user_groups"),
 		userFields:          db.Collection("user_fields"),
+		invitations:         db.Collection("invitations"),
 		sessions:            db.Collection("sessions"),
 		refreshTokens:       db.Collection("refresh_tokens"),
 		verificationTokens:  db.Collection("verification_tokens"),
@@ -173,6 +177,18 @@ func databaseName(dsn string) (string, error) {
 		return "", errors.New("the database name in CHABI_DB_DSN contains a character that is not allowed")
 	}
 	return name, nil
+}
+
+// SetLogger replaces slog.Default() as the logger. It must be called at most once,
+// before the store is used: nothing protects it from calls at the same time. The
+// server does so (see server.Database).
+func (s *Store) SetLogger(log *slog.Logger) { s.log = log }
+
+func (s *Store) logger() *slog.Logger {
+	if s.log == nil {
+		return slog.Default()
+	}
+	return s.log
 }
 
 func (s *Store) Ping(ctx context.Context) error { return s.client.Ping(ctx, readpref.Primary()) }

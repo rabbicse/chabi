@@ -195,6 +195,52 @@ service AuthService {
   // unless CHABI_OPAQUE_KEY is set.
   rpc FinishOPAQUERegister(FinishOPAQUERegisterRequest) returns (FinishOPAQUERegisterResponse);
 
+  // InspectInvitation says what an invitation token is for, before the person
+  // accepts. It does not use the token up. Use the application's credentials as
+  // for Register.
+  //
+  // The token is a secret: send it only in the request, and never log it. Every
+  // token that does not work, whether unknown, used, expired, revoked, replaced
+  // or of another tenant, gets the same answer here and in the other RPCs for the
+  // invited person. So does one that would give the permission "chabi:admin" when
+  // the one who sent it is no administrator any more. The answer is
+  // INVALID_ARGUMENT, reason "invalid_verification_token". New, not
+  // independently reviewed.
+  rpc InspectInvitation(InspectInvitationRequest) returns (InspectInvitationResponse);
+
+  // AcceptInvitation creates the invited user, with the roles, the groups and
+  // the field values of the invitation, and uses the token up. It works also
+  // while the tenant has closed sign-up. It does not sign the user in. The
+  // address counts as verified if Chabi mailed the token; otherwise the
+  // verification email is sent, as by Register.
+  //
+  // The token is judged before the password. A password, name or field that is
+  // refused (INVALID_ARGUMENT, "validation_failed") does not use the token up.
+  // If the address got an account meanwhile, it is ALREADY_EXISTS "email_taken"
+  // and that account is left alone. While another call is accepting the same
+  // invitation, it can be ALREADY_EXISTS "invitation_in_progress". New, not
+  // independently reviewed.
+  rpc AcceptInvitation(AcceptInvitationRequest) returns (AcceptInvitationResponse);
+
+  // StartOPAQUEInvitation starts accepting an invitation with OPAQUE. It checks
+  // what AcceptInvitation does, except the password, which never reaches the
+  // server: the application must apply its own password rules. An address that
+  // got an account meanwhile is ALREADY_EXISTS "email_taken" here already.
+  // Nothing is used
+  // up. Finish with FinishOPAQUEInvitation within expires_in seconds.
+  // Experimental, off by default, not independently reviewed; NOT_FOUND unless
+  // CHABI_OPAQUE_KEY is set.
+  rpc StartOPAQUEInvitation(StartOPAQUEInvitationRequest) returns (StartOPAQUEInvitationResponse);
+
+  // FinishOPAQUEInvitation creates the user with the record the client made, and
+  // answers as AcceptInvitation does. Send the token the start was made with; it
+  // is checked again. A registration_id that is invalid, expired or was started
+  // with another token is INVALID_ARGUMENT "invalid_input" and does not use the
+  // token up: start again.
+  // Experimental, off by default, not independently reviewed; NOT_FOUND unless
+  // CHABI_OPAQUE_KEY is set.
+  rpc FinishOPAQUEInvitation(FinishOPAQUEInvitationRequest) returns (FinishOPAQUEInvitationResponse);
+
   // StartOPAQUEReset starts a password reset with OPAQUE, with the token from
   // the reset email (ForgotPassword). Use the application's credentials as
   // for ForgotPassword. The token is not used up until the finish:
@@ -320,7 +366,8 @@ message ListSignUpFieldsResponse {
 
 // SignUpField is what a sign-up form needs to know about a user field.
 message SignUpField {
-  // The key in the fields of RegisterRequest and StartOPAQUERegisterRequest.
+  // The key in the fields of RegisterRequest, StartOPAQUERegisterRequest,
+  // AcceptInvitationRequest and StartOPAQUEInvitationRequest.
   string name = 1;
   // The text to show next to the input.
   string label = 2;
@@ -540,6 +587,95 @@ message FinishOPAQUERegisterRequest {
 // Experimental, off by default, not independently reviewed; NOT_FOUND unless
 // CHABI_OPAQUE_KEY is set.
 message FinishOPAQUERegisterResponse {
+  User user = 1;
+}
+
+// New, not independently reviewed.
+message InspectInvitationRequest {
+  // Application credentials, unless sent as Basic authorization metadata.
+  string client_id = 1;
+  string client_secret = 2;
+  // The token of the invitation, a secret.
+  string token = 3;
+}
+
+// New, not independently reviewed.
+message InspectInvitationResponse {
+  string tenant_name = 1;
+  string email = 2;
+  // The name in the invitation; can be empty.
+  string name = 3;
+  google.protobuf.Timestamp expires_at = 4;
+}
+
+// New, not independently reviewed.
+message AcceptInvitationRequest {
+  // Application credentials, unless sent as Basic authorization metadata.
+  string client_id = 1;
+  string client_secret = 2;
+  // The token of the invitation, a secret.
+  string token = 3;
+  string password = 4;
+  // Unset keeps the name in the invitation; an empty name replaces it with none.
+  optional string name = 5;
+  // Values of the tenant's user fields, by name; only the fields whose edit is
+  // "user" can be sent. A field that is not here keeps the value in the
+  // invitation, and null_value clears it. One with required_at_sign_up needs a
+  // value, here or in the invitation. See FieldValue.
+  map<string, FieldValue> fields = 6;
+}
+
+// New, not independently reviewed.
+message AcceptInvitationResponse {
+  User user = 1;
+}
+
+// Experimental, off by default, not independently reviewed; NOT_FOUND unless
+// CHABI_OPAQUE_KEY is set.
+message StartOPAQUEInvitationRequest {
+  // Application credentials, unless sent as Basic authorization metadata.
+  string client_id = 1;
+  string client_secret = 2;
+  // The token of the invitation, a secret.
+  string token = 3;
+  // As in AcceptInvitationRequest.
+  optional string name = 4;
+  // The client's first registration message. The OPAQUE message, as bytes.
+  bytes registration_request = 5;
+  // As in AcceptInvitationRequest. The values are checked here, not at the
+  // finish.
+  map<string, FieldValue> fields = 6;
+}
+
+// Experimental, off by default, not independently reviewed; NOT_FOUND unless
+// CHABI_OPAQUE_KEY is set.
+message StartOPAQUEInvitationResponse {
+  // Names this registration in FinishOPAQUEInvitation.
+  string registration_id = 1;
+  // The server's answer for the client. The OPAQUE message, as bytes.
+  bytes registration_response = 2;
+  // Seconds left to finish.
+  int64 expires_in = 3;
+}
+
+// Experimental, off by default, not independently reviewed; NOT_FOUND unless
+// CHABI_OPAQUE_KEY is set.
+message FinishOPAQUEInvitationRequest {
+  // Application credentials, unless sent as Basic authorization metadata.
+  string client_id = 1;
+  string client_secret = 2;
+  // The token the start was made with, a secret.
+  string token = 3;
+  // From StartOPAQUEInvitation.
+  string registration_id = 4;
+  // What the client made from registration_response. The OPAQUE message, as
+  // bytes.
+  bytes record = 5;
+}
+
+// Experimental, off by default, not independently reviewed; NOT_FOUND unless
+// CHABI_OPAQUE_KEY is set.
+message FinishOPAQUEInvitationResponse {
   User user = 1;
 }
 

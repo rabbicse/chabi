@@ -71,7 +71,9 @@ type Deps struct {
 	Version string
 }
 
-// Database is a store that an Extension provides.
+// Database is a store that an Extension provides. If it also has the method
+// SetLogger(*slog.Logger), it is given the server's logger once, right after it was
+// opened and before anything else is called.
 type Database interface {
 	store.Store
 	// Migrate prepares the database, or updates it, and returns the names of
@@ -336,6 +338,9 @@ func openExtensionStore(ctx context.Context, cfg *config.Config, log *slog.Logge
 	if err != nil {
 		return nil, err
 	}
+	if l, ok := st.(interface{ SetLogger(*slog.Logger) }); ok {
+		l.SetLogger(log)
+	}
 	if cfg.AutoMigrate || forceMigrate {
 		err = migrate(ctx, st, log)
 	} else {
@@ -407,7 +412,7 @@ func Run(ctx context.Context, cfg *config.Config, version string, log *slog.Logg
 	if cfg.Mailer == "smtp" {
 		mail = mailer.SMTP{Host: cfg.SMTPHost, Port: cfg.SMTPPort, Username: cfg.SMTPUsername, Password: cfg.SMTPPassword, From: cfg.SMTPFrom}
 	} else {
-		log.Warn("using the log mailer: verification and reset tokens are written to the log; set CHABI_MAILER=smtp in production")
+		log.Warn("using the log mailer: verification, reset and invitation tokens are written to the log; set CHABI_MAILER=smtp in production")
 	}
 
 	local := ratelimit.New(cfg.RateLimitPerMinute, cfg.RateLimitBurst)
@@ -424,7 +429,7 @@ func Run(ctx context.Context, cfg *config.Config, version string, log *slog.Logg
 		PasswordMinLength: cfg.PasswordMinLength, PBKDF2Iterations: cfg.PBKDF2Iterations,
 		MaxFailedLogins: cfg.MaxFailedLogins, LockoutDuration: cfg.LockoutDuration,
 		RequireEmailVerification: cfg.RequireEmailVerification,
-		EmailVerificationURL:     cfg.EmailVerificationURL, PasswordResetURL: cfg.PasswordResetURL,
+		EmailVerificationURL:     cfg.EmailVerificationURL, PasswordResetURL: cfg.PasswordResetURL, InvitationURL: cfg.InvitationURL,
 		MFAKey: cfg.MFAKey, OPAQUE: opaque, OPAQUEKey: cfg.OPAQUEKey,
 		WebAuthn: webauthn, Passkeys: cfg.Passkeys, SocialKey: cfg.SocialKey, Social: socialC, SocialOIDC: cfg.SocialOIDC,
 		SSOTTL: cfg.SSOTTL, SSOIdleTTL: cfg.SSOIdleTTL,

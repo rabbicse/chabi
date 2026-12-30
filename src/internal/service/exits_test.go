@@ -30,18 +30,20 @@ const (
 
 // userExits lists every exported function and method that gives out a user.
 var userExits = map[string]audience{
-	"Service.Register":            toUser, // the placeholder for a taken address too
-	"Service.Login":               toUser,
-	"Service.LoginMFA":            toUser,
-	"Service.LoginSecondStep":     toUser,
-	"Service.FinishPasskeyLogin":  toUser,
-	"Service.OPAQUELoginFinish":   toUser,
-	"Service.OPAQUESignUpFinish":  toUser,
-	"Service.FinishExternalLogin": toUser,
-	"Service.LegacyRegister":      toUser, // the REST answer has the ID and the username only
-	"Service.GetProfile":          toUser,
-	"Service.UpdateProfile":       toUser,
-	"Service.UserInfo":            toUser,
+	"Service.Register":               toUser, // the placeholder for a taken address too
+	"Service.Login":                  toUser,
+	"Service.LoginMFA":               toUser,
+	"Service.LoginSecondStep":        toUser,
+	"Service.FinishPasskeyLogin":     toUser,
+	"Service.OPAQUELoginFinish":      toUser,
+	"Service.OPAQUESignUpFinish":     toUser,
+	"Service.FinishExternalLogin":    toUser,
+	"Service.LegacyRegister":         toUser, // the REST answer has the ID and the username only
+	"Service.GetProfile":             toUser,
+	"Service.UpdateProfile":          toUser,
+	"Service.UserInfo":               toUser,
+	"Service.AcceptInvitation":       toUser,
+	"Service.OPAQUEInvitationFinish": toUser,
 
 	"Service.AdminCreateUser":  toAdmin,
 	"Service.GetUser":          toAdmin,
@@ -60,9 +62,16 @@ var userExits = map[string]audience{
 // opaqueExits lists the functions that give out a value whose content the types
 // do not tell (any, or raw JSON), and why no user is in it.
 var opaqueExits = map[string]string{
-	"Service.UserInfo": "the values of the fields that the application lists, chosen by tokenFields",
-	"New":              "it is given a logger and a store: log records hold any value, and the store takes the raw values of a user",
+	"Service.UserInfo":         "the values of the fields that the application lists, chosen by tokenFields",
+	"New":                      "it is given a logger and a store: log records hold any value, and the store takes the raw values of a user",
+	"Service.Store":            "the raw field values of an invitation; the store itself is internal, see userExits",
+	"Service.CreateInvitation": invitationExit,
+	"Service.GetInvitation":    invitationExit,
+	"Service.ListInvitations":  invitationExit,
+	"Service.ResendInvitation": invitationExit,
 }
+
+const invitationExit = "the values that an administrator chose for an invited person, by name, for an administrator; no user has them yet"
 
 // packageFuncs are the exported functions of the package, and otherTypes its
 // exported types with exported methods other than Service. Reflection cannot
@@ -271,8 +280,8 @@ func TestViewsAreMadeInOnePlace(t *testing.T) {
 	}
 	files := 0
 	must(t, filepath.WalkDir(filepath.Join("..", ".."), func(path string, d fs.DirEntry, err error) error {
-		if err == nil && d.IsDir() && d.Name() == "ssotest" {
-			return filepath.SkipDir // test code: the User of its world is no view
+		if err == nil && d.IsDir() && (d.Name() == "ssotest" || d.Name() == "storetest") {
+			return filepath.SkipDir // test code: the User of a world or of an acceptance is no view
 		}
 		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") ||
 			path == filepath.Join("..", "..", "internal", "service", "views.go") {

@@ -150,7 +150,7 @@ export function finishSignIn(mfaToken: string, mfaCode: string, forwarded: Forwa
 After a wrong code (`invalid_mfa_code`) the same `mfaToken` can be tried again. A tenant that
 requires MFA answers in another way for a user who has none: see
 [When the tenant requires MFA](#when-the-tenant-requires-mfa). The client
-also has `register`, `signUpFields`, `refresh`, `logout`, `profile`, `updateProfile`, `authorize`, `exchangeCode`,
+also has `register`, `signUpFields`, `inspectInvitation`, `acceptInvitation`, `refresh`, `logout`, `profile`, `updateProfile`, `authorize`, `exchangeCode`,
 `introspect` and `clientCredentials`. The last one gets a token for the application itself,
 with no user in it.
 
@@ -214,7 +214,9 @@ export function finishSetUp(enrollmentToken: string, mfaCode: string, forwarded:
   `/api/v1/auth/login/mfa`, as
   [the documentation](../../../docs/authentication.md#security-keys-webauthn) says.
 - **Passkeys, Google and GitHub, and OPAQUE** (experimental). Their routes are in
-  [the documentation](../../../docs/authentication.md) too.
+  [the documentation](../../../docs/authentication.md) too. For OPAQUE there is a package,
+  [`@chabi/opaque`](../opaque/README.md), which signs up, signs in and
+  [accepts invitations](../opaque/README.md#invitations).
 
 All of these answer in Chabi's envelope, so `request` reaches them, and the tokens come back as
 Chabi's `data`, with its names (`access_token`). The SDK's tests do not cover them.
@@ -293,7 +295,7 @@ export function changeBadge(accessToken: string, badge: number): Promise<Profile
   rule is Chabi's: `validation_failed`, with `fields.<name>` in `error.details`.
 - **`null` clears a field, `undefined` leaves it as it is.** In `register` both mean no value.
 - **Results show the values when they are printed.** `console.log` or `JSON.stringify` of a user, a
-  profile, tokens or claims has them in `fields` and in `raw`: log the ID of the user instead.
+  profile, an invitation, tokens or claims has them in `fields` and in `raw`: log the ID instead.
 - **`fields` has no prototype**, because a field may be called `constructor`. `fields.constructor`
   is the field's value or `undefined`, but `fields.hasOwnProperty` does not exist: use
   `Object.hasOwn(fields, name)`. Where a framework takes only ordinary objects, pass a copy,
@@ -338,6 +340,59 @@ export async function addToSupport(admin: string, tenantId: string, roleId: stri
 - **No `ETag` and no `If-Match`.** An update overwrites what somebody else changed in the
   meantime. `request` does not give or take these headers either: where you need them, call the
   route with `fetch`.
+
+### Invite people
+
+An administrator can invite a person by email, with roles, groups and values of user fields (new
+in Chabi, not independently reviewed). It works while the tenant has closed sign-up too:
+
+```ts
+import type { InvitationInfo } from "@chabi/sdk";
+
+/** Chabi mails the token to the address. */
+export async function invite(admin: string, tenantId: string, email: string, groupId: string): Promise<string> {
+  const { invitation } = await chabi.createInvitation(admin, tenantId, { email, groupIds: [groupId], fields: { team: "Research" } });
+  return invitation.id;
+}
+
+/** The page behind the link: whom to greet. It does not use the token up. */
+export const greet = (token: string, forwarded: Forwarded): Promise<InvitationInfo> => chabi.inspectInvitation(token, { forwarded });
+
+/** Makes the account. It does not sign the user in: call login next. */
+export function join(token: string, password: string, forwarded: Forwarded): Promise<User> {
+  return chabi.acceptInvitation({ token, password }, { forwarded });
+}
+```
+
+- **The token is a secret.** Whoever has it can create the account. A page that gets it from a link
+  should load nothing from others and take it out of the address bar. The SDK sends it in the body
+  only, and shows it in no error, as [What an error hides](#what-an-error-hides) says.
+- **With `sendEmail: false` Chabi mails nothing**, and the answer has the `token` for you to hand
+  over. The address is then not verified by the acceptance. `token` is `undefined` when Chabi mailed
+  it. It can be read as a property but is not printed: `console.log`, `JSON.stringify` and
+  `{ ...sent }` leave it out, and `raw` of this answer too.
+- `createInvitation` also takes `name`, `roleIds` and `expiresInSeconds` (from one hour to 30 days, 7
+  days unless given). What you leave out is not sent. A role or a group with the permission
+  `chabi:admin` makes the person an administrator.
+- **An open invitation of the same address is replaced**, and its token stops working. So after a
+  lost answer, call `createInvitation` again.
+- `acceptInvitation` takes `name` and `fields` too. What is left out keeps the value in the
+  invitation, and `null` clears a field.
+- **The application must be one of the invitation's tenant.** One of another tenant gets
+  `invalid_verification_token`, for a good token too.
+- Every token that is no good answers `invalid_verification_token`, whatever is wrong with it. The other
+  codes are `email_taken`, `invitation_in_progress` (try again in a minute) and, for an administrator,
+  `invitation_closed` (it was accepted or revoked) and `conflict` (somebody else acted on the same
+  invitation at the same time).
+- **After a lost answer to `acceptInvitation` the account may exist**: try to sign in.
+- An invitation that gives `chabi:admin` works only while the administrator who sent it last is one.
+  One that was sent with the root key always works.
+- **An invitation shows its field values when it is printed**, in `fields` and in `raw`, also those that
+  only administrators see. Only the token is left out: log the ID instead.
+- `createInvitation`, `listInvitations`, `getInvitation`, `resendInvitation` and `revokeInvitation` are an
+  administrator's: what [Manage groups](#manage-groups) says about the first argument, IDs and pages
+  holds here too. `listInvitations` also takes a `status`; an empty one means all.
+- `PublicClient` has `inspectInvitation` and `acceptInvitation`, and none of the administrator's.
 
 ## Sign users in without a server
 
@@ -526,9 +581,10 @@ an error when it has a value of 16 bytes or more in it, or a shorter one as a wh
 - **Which values count:** the credentials in `Authorization` (the token, or the application's
   credentials and the client secret alone), and **every text and number in the body and the query**, whatever it
   is for, except those of `client_id`, `email`, `name`, `description`, `redirect_uri`, `scope`,
-  `grant_type`, `response_type`, `code_challenge`, `code_challenge_method`, `limit` and `offset`.
+  `grant_type`, `response_type`, `code_challenge`, `code_challenge_method`, `limit`, `offset`,
+  `expires_in_seconds` and `status`.
 - **So a harmless message can be hidden too, and a short value hides many.** After `request` with the
-  body `{"status":"active"}` each message with "active" in it is hidden, and after `{"days":3}` each
+  body `{"state":"active"}` each message with "active" in it is hidden, and after `{"days":3}` each
   with a "3". In `fields` every value counts, `true` and `false` too, whatever the name of the field: after
   a registration with a field that is `true`, each message with "true" in it is hidden.
 - **The code can change.** `code` is Chabi's own unless it equals one of these values, contains one of

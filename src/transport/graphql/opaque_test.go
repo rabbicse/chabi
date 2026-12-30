@@ -373,6 +373,10 @@ func opaqueFields() []opaqueField {
 			M{"token": "chp_x", "registrationRequest": request}, "registrationRequest"},
 		{"finishOpaqueReset", finishOpaqueResetMutation, byNobody,
 			M{"token": "chp_x", "registrationId": "x", "record": record}, "record"},
+		{"startOpaqueInvitation", startOpaqueInvitationMutation, byApplication,
+			M{"token": "chi_x", "registrationRequest": request}, "registrationRequest"},
+		{"finishOpaqueInvitation", finishOpaqueInvitationMutation, byApplication,
+			M{"token": "chi_x", "registrationId": "x", "record": record}, "record"},
 		{"startOpaqueSwitch", startOpaqueSwitchMutation, byUser,
 			M{"registrationRequest": request}, "registrationRequest"},
 		{"finishOpaqueSwitch", finishOpaqueSwitchMutation, byUser,
@@ -515,7 +519,8 @@ func TestOPAQUEGraphQLClient(t *testing.T) {
 	// From the allowed origin each field gets as far as its arguments allow:
 	// "" is an answer without errors.
 	allowed := map[string]string{"startOpaqueLogin": "", "finishOpaqueLogin": "invalid_credentials",
-		"startOpaqueRegister": "", "finishOpaqueRegister": "invalid_input", "startOpaqueReset": "invalid_verification_token"}
+		"startOpaqueRegister": "", "finishOpaqueRegister": "invalid_input", "startOpaqueReset": "invalid_verification_token",
+		"startOpaqueInvitation": "invalid_verification_token", "finishOpaqueInvitation": "invalid_verification_token"}
 	checked := 0
 	for _, f := range opaqueFields() {
 		if f.by != byApplication {
@@ -537,8 +542,8 @@ func TestOPAQUEGraphQLClient(t *testing.T) {
 			t.Errorf("%s from the allowed origin: got %s, want %s", f.name, r.Raw, want)
 		}
 	}
-	if checked != 5 {
-		t.Fatalf("checked %d fields, want the 5 that take application credentials", checked)
+	if checked != 7 {
+		t.Fatalf("checked %d fields, want the 7 that take application credentials", checked)
 	}
 
 	e.signUp("ada@example.com")

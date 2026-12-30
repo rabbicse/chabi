@@ -187,6 +187,48 @@ type groupRef struct {
 	Name string
 }
 
+// invitation is what an administrator sees. The hash of the token has no field.
+type invitation struct {
+	ID, TenantID             graphql.ID
+	Email, Name, Status      string
+	RoleIDs, GroupIDs        []graphql.ID
+	Fields                   fieldValues
+	InvitedByType, InvitedBy string
+	Mailed                   bool
+	UserID                   *graphql.ID
+	ExpiresAt                graphql.Time
+	CreatedAt, UpdatedAt     graphql.Time
+	ClosedAt                 *graphql.Time
+}
+
+func newInvitation(i *service.InvitationView) *invitation {
+	return &invitation{ID: graphql.ID(i.ID), TenantID: graphql.ID(i.TenantID), Email: i.Email, Name: i.Name, Status: i.Status,
+		RoleIDs: graphqlIDs(i.RoleIDs), GroupIDs: graphqlIDs(i.GroupIDs), Fields: i.Fields, InvitedByType: i.InvitedByType, InvitedBy: i.InvitedBy,
+		Mailed: i.Mailed, UserID: optional(graphql.ID(i.UserID)), ExpiresAt: ts(i.ExpiresAt), CreatedAt: ts(i.CreatedAt), UpdatedAt: ts(i.UpdatedAt),
+		ClosedAt: optionalTime(i.ClosedAt)}
+}
+
+func graphqlIDs(ids []string) []graphql.ID {
+	out := make([]graphql.ID, len(ids))
+	for i, id := range ids {
+		out[i] = graphql.ID(id)
+	}
+	return out
+}
+
+// invitationWithToken is returned only by createInvitation and
+// resendInvitation. Token is nil if Chabi mailed it.
+type invitationWithToken struct {
+	Invitation *invitation
+	Token      *string
+}
+
+// invitationInfo is what the invited person sees.
+type invitationInfo struct {
+	TenantName, Email, Name string
+	ExpiresAt               graphql.Time
+}
+
 type roleRef struct {
 	ID     graphql.ID
 	Name   string

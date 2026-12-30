@@ -293,6 +293,7 @@ set by `CHABI_RATE_LIMIT_PER_MINUTE` and `CHABI_RATE_LIMIT_BURST`: `register`, `
 `startExternalLink`, `finishExternalLink`, `unlinkExternalIdentity`, `startOpaqueLogin`,
 `finishOpaqueLogin`, `startOpaqueRegister`, `finishOpaqueRegister`, `startOpaqueReset`,
 `finishOpaqueReset`, `startOpaqueSwitch`, `finishOpaqueSwitch`, `testWebhook`, `redeliverWebhook`,
+`inspectInvitation`, `acceptInvitation`, `startOpaqueInvitation`, `finishOpaqueInvitation`,
 and `ssoAuthorize` and
 `ssoLogout` (single sign-on, not ready to use).
 `myExternalIdentities` is not limited, and neither are the administrator's `userPasskeys` and
@@ -894,7 +895,8 @@ users' access tokens and `userinfo`.
 
 **Values** are the scalar `UserFields`, a JSON object with the names as keys. `User`, `Profile` and
 `UserInfo` have it as `fields`, and `register`, `startOpaqueRegister`, `updateMe`, `createUser` and
-`updateUser` take it. Send it as one variable:
+`updateUser` take it, and so do `createInvitation`, `acceptInvitation` and `startOpaqueInvitation`.
+Send it as one variable:
 
 ```sh
 curl -s localhost:8080/graphql -H "Authorization: Bearer $ACCESS_TOKEN" -H "Content-Type: application/json" \
@@ -914,6 +916,44 @@ curl -s localhost:8080/graphql -H "Authorization: Bearer $ACCESS_TOKEN" -H "Cont
 - `updateMe` needs a `name` or a value in `fields`.
 - The errors include `name_taken`, `user_field_limit_reached` and `user_field_in_token`. `name` and
   `type` are not arguments of `updateUserField`, so sending one is `invalid_query`.
+
+### Invitations
+
+New, not independently reviewed. An administrator [invites a person](authentication.md#invitations) by
+email address, and the person creates the account. The rules and the error codes are those of REST.
+After `email_taken`, [read this](authentication.md#the-page-that-the-link-opens) before you give the account
+any roles: somebody else can have registered the address.
+
+| Field | REST |
+|---|---|
+| `invitations(tenantId, status, limit, offset, cursor)` | `GET /api/v1/tenants/{tenant_id}/invitations` |
+| `invitation(tenantId, id)` | `GET …/invitations/{id}` |
+| `createInvitation(tenantId, email, name, roleIds, groupIds, fields, expiresInSeconds, sendEmail)` | `POST …/invitations` |
+| `resendInvitation(tenantId, id, expiresInSeconds, sendEmail)` | `POST …/invitations/{id}/resend` |
+| `revokeInvitation(tenantId, id)` | `DELETE …/invitations/{id}` |
+| `inspectInvitation(token, clientId, clientSecret)` | `POST /api/v1/auth/invitations/inspect` |
+| `acceptInvitation(token, password, name, fields, clientId, clientSecret)` | `POST /api/v1/auth/invitations/accept` |
+| `startOpaqueInvitation(token, name, fields, registrationRequest, clientId, clientSecret)` (experimental) | `POST /api/v1/auth/opaque/invitation/start` |
+| `finishOpaqueInvitation(token, registrationId, record, clientId, clientSecret)` (experimental) | `POST /api/v1/auth/opaque/invitation/finish` |
+
+The first five need the root admin key or an administrator of the tenant. The others take the
+application's credentials, as `register` does. The OPAQUE pair is `not_found` unless the server has
+`CHABI_OPAQUE_KEY`.
+
+```sh
+curl -s localhost:8080/graphql -H "Authorization: Bearer $ADMIN_TOKEN" -H "Content-Type: application/json" \
+  -d '{"query": "mutation($t: ID!, $email: String!) { createInvitation(tenantId: $t, email: $email, sendEmail: false) { invitation { id status expiresAt } token } }",
+       "variables": {"t": "'$TENANT_ID'", "email": "grace@example.com"}}'
+```
+
+- **`token` is a secret.** `createInvitation` and `resendInvitation` answer it only with
+  `sendEmail: false`, once; otherwise it is `null`.
+- **Send the token and the password as variables,** never inside the document, which clients and proxies are
+  more likely to keep. An `invalid_query` message does not repeat either.
+- `inspectInvitation` changes nothing. It is a mutation to keep the token out of addresses and caches.
+- `createInvitation` and `resendInvitation` have no `idempotencyKey`, and `Invitation` has no `etag`.
+- **What the engine refuses is `invalid_query`,** where REST answers another code: a missing `email`,
+  `token` or `password`, and an `expiresInSeconds` that is not a 32-bit whole number.
 
 ### List users
 

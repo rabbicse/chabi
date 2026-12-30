@@ -6,11 +6,11 @@ import (
 	"strings"
 )
 
-// AdminToken is the only bearer token that the routes of groups take.
+// AdminToken is the only bearer token that the routes of groups and invitations take.
 const AdminToken = "ADMIN-TOKEN-MARKER"
 
-// groupRoutes are the routes of groups, each with the status and the data of its answer. The
-// data is fixed: the fake keeps no groups. "color" is a member that the SDK does not know.
+// groupRoutes are the routes of groups and of invitations, each with the status and the data of its answer. The
+// data is fixed: the fake keeps none of them. "color" is a member that the SDK does not know.
 var groupRoutes = map[string]struct {
 	status int
 	data   func(ids []string, body map[string]any) any
@@ -27,6 +27,12 @@ var groupRoutes = map[string]struct {
 	"PUT tenants/*/groups/*/members/*":    {204, nil},
 	"DELETE tenants/*/groups/*/members/*": {204, nil},
 	"GET tenants/*/users/*/groups":        {200, groupList},
+
+	"POST tenants/*/invitations":          {201, func(ids []string, body map[string]any) any { return sentInvitation(ids[0], "invitation-1", body) }},
+	"GET tenants/*/invitations":           {200, func(ids []string, _ map[string]any) any { return []any{invitation(ids[0], "invitation-1", nil)} }},
+	"GET tenants/*/invitations/*":         {200, func(ids []string, _ map[string]any) any { return invitation(ids[0], ids[1], nil) }},
+	"DELETE tenants/*/invitations/*":      {204, nil},
+	"POST tenants/*/invitations/*/resend": {200, func(ids []string, body map[string]any) any { return sentInvitation(ids[0], ids[1], body) }},
 }
 
 func groupList(ids []string, _ map[string]any) any { return []any{group(ids[0], "group-1", nil)} }
@@ -55,7 +61,7 @@ func member() map[string]any {
 	return map[string]any{"id": "user-1", "tenant_id": "tenant-1", "email": "ada@example.com", "name": "Ada", "email_verified": true, "status": "active", "fields": map[string]any{"badge": 9007199254740991}}
 }
 
-// groups answers a route of groups, and is nil for any other. An ID is one segment of the
+// groups answers a route of groups or of invitations, and is nil for any other. An ID is one segment of the
 // path as it was sent, so an encoded slash is a part of it.
 func (c *Chabi) groups(r *http.Request, body map[string]any, badBody bool) *answer {
 	path, found := strings.CutPrefix(r.URL.EscapedPath(), "/api/v1/")
@@ -66,7 +72,8 @@ func (c *Chabi) groups(r *http.Request, body map[string]any, badBody bool) *answ
 	for i := 1; i < len(segments); i += 2 {
 		ids, segments[i] = append(ids, segments[i]), "*"
 	}
-	route, found := groupRoutes[r.Method+" "+strings.Join(segments, "/")]
+	key := r.Method + " " + strings.Join(segments, "/")
+	route, found := groupRoutes[key]
 	if !found {
 		return nil
 	}
@@ -76,8 +83,12 @@ func (c *Chabi) groups(r *http.Request, body map[string]any, badBody bool) *answ
 	if takesBody := r.Method == http.MethodPost || r.Method == http.MethodPatch; badBody || takesBody != (r.ContentLength != 0) {
 		return refuse(400, "invalid_json", "request body must be a valid JSON object: malformed JSON")
 	}
+	known := invitationMembers[key]
+	if known == nil {
+		known = []string{"name", "description"}
+	}
 	for name := range body {
-		if !slices.Contains([]string{"name", "description"}, name) {
+		if !slices.Contains(known, name) {
 			return refuse(400, "invalid_json", "request body must be a valid JSON object: unknown field")
 		}
 	}

@@ -169,6 +169,7 @@ jobs:
             TestInstancesShareState TestInstancesShareStateMySQL TestInstancesShareStateMongoDB \
             TestInstancesShareState/SSO TestInstancesShareStateMySQL/SSO TestInstancesShareStateMongoDB/SSO \
             TestInstancesShareState/UserFields TestInstancesShareStateMySQL/UserFields TestInstancesShareStateMongoDB/UserFields \
+            TestInstancesShareState/Invitations TestInstancesShareStateMySQL/Invitations TestInstancesShareStateMongoDB/Invitations \
             TestMySQLConformance TestMySQLConcurrentMigration TestMySQLMigrationResumes \
             TestMySQLSchema TestMySQLRejectsTextItCannotStore TestMySQLRetriesDeadlocks \
             TestMongoConformance TestMongoNothingOutlivesItsParent TestMongoDeletesAreAllOrNothing \
@@ -239,6 +240,11 @@ jobs:
             TestMySQLConformance/UserFields TestMySQLConformance/UserFieldValues TestMySQLConformance/ApplicationTokenFields TestMongoConformance/UserFields TestMongoConformance/UserFieldValues TestMongoConformance/ApplicationTokenFields \
             TestMySQLUserFieldsMigrationResumes TestMySQLUserFieldsMigrationResumes/after_0_statements TestMySQLUserFieldsMigrationResumes/after_1_statements TestMySQLUserFieldsMigrationResumes/after_2_statements \
             TestMySQLUserFieldsMigrationKeepsData TestPostgresUserFieldsMigrationKeepsData TestMongoOldRecordsHaveNoUserFields \
+            TestPostgresConformance/Invitations TestPostgresConformance/InvitationIsolation TestPostgresConformance/InvitationReplaceRace TestPostgresConformance/InvitationAccept TestPostgresConformance/InvitationAcceptRace TestPostgresConformance/InvitationRevokeRace TestPostgresConformance/InvitationResendRace TestPostgresConformance/InvitationAddressTaken TestPostgresConformance/InvitationSkipsDeleted TestPostgresConformance/InvitationPurge TestPostgresConformance/RepresentationsRoundTrip/invitation \
+            TestPgBouncerConformance/Invitations TestPgBouncerConformance/InvitationIsolation TestPgBouncerConformance/InvitationReplaceRace TestPgBouncerConformance/InvitationAccept TestPgBouncerConformance/InvitationAcceptRace TestPgBouncerConformance/InvitationRevokeRace TestPgBouncerConformance/InvitationResendRace TestPgBouncerConformance/InvitationAddressTaken TestPgBouncerConformance/InvitationSkipsDeleted TestPgBouncerConformance/InvitationPurge TestPgBouncerConformance/RepresentationsRoundTrip/invitation \
+            TestMySQLConformance/Invitations TestMySQLConformance/InvitationIsolation TestMySQLConformance/InvitationReplaceRace TestMySQLConformance/InvitationAccept TestMySQLConformance/InvitationAcceptRace TestMySQLConformance/InvitationRevokeRace TestMySQLConformance/InvitationResendRace TestMySQLConformance/InvitationAddressTaken TestMySQLConformance/InvitationSkipsDeleted TestMySQLConformance/InvitationPurge TestMySQLConformance/RepresentationsRoundTrip/invitation \
+            TestPostgresInvitationRoleDeletedMeanwhile TestMySQLInvitationRoleDeletedMeanwhile \
+            TestMySQLInvitationsMigrationResumes TestMySQLInvitationsMigrationResumes/after_0_statements TestMySQLInvitationsMigrationResumes/after_1_statements \
             TestMongoConformance/TenantPolicy TestMongoConformance/TenantSignUp TestMongoConformance/SessionAuthMethods TestMongoConformance/SSOSessionAuthMethods TestMongoOldTenantHasNoPolicy TestMongoTenantWithoutSignUp TestMongoOldSessionHasNoAuthMethods \
             TestPostgresConformance/WebhookEndpoints TestPostgresConformance/WebhookEndpointIsolation TestPostgresConformance/WebhookEndpointResults TestPostgresConformance/WebhookDisableRace TestPostgresConformance/WebhookOutbox TestPostgresConformance/WebhookEventClaimRace TestPostgresConformance/WebhookDeliveries TestPostgresConformance/WebhookDeliveryClaimRace TestPostgresConformance/WebhookLeaseFencesOldToken TestPostgresConformance/WebhookDeletes TestPostgresConformance/WebhookExpiry TestPostgresConformance/WebhookTiedPages TestPostgresConformance/WebhookClaimOrder TestPostgresConformance/WebhookClaimSkipsTenants TestPostgresConformance/WebhookClaimBehindBacklog TestPostgresConformance/WebhookFinishClearsLease TestPostgresConformance/WebhookFinishedClaimRace TestPostgresConformance/WebhookRequeueRace TestPostgresConformance/WebhookEndpointDeleteRace TestPostgresConformance/WebhookDeliveryTenant TestPostgresConformance/WebhookDeleteDuringExpiry \
             TestPgBouncerConformance/WebhookEndpoints TestPgBouncerConformance/WebhookEndpointIsolation TestPgBouncerConformance/WebhookEndpointResults TestPgBouncerConformance/WebhookDisableRace TestPgBouncerConformance/WebhookOutbox TestPgBouncerConformance/WebhookEventClaimRace TestPgBouncerConformance/WebhookDeliveries TestPgBouncerConformance/WebhookDeliveryClaimRace TestPgBouncerConformance/WebhookLeaseFencesOldToken TestPgBouncerConformance/WebhookDeletes TestPgBouncerConformance/WebhookExpiry TestPgBouncerConformance/WebhookTiedPages TestPgBouncerConformance/WebhookClaimOrder TestPgBouncerConformance/WebhookClaimSkipsTenants TestPgBouncerConformance/WebhookClaimBehindBacklog TestPgBouncerConformance/WebhookFinishClearsLease TestPgBouncerConformance/WebhookFinishedClaimRace TestPgBouncerConformance/WebhookRequeueRace TestPgBouncerConformance/WebhookEndpointDeleteRace TestPgBouncerConformance/WebhookDeliveryTenant TestPgBouncerConformance/WebhookDeleteDuringExpiry \
@@ -247,6 +253,13 @@ jobs:
             TestMongoWebhookDocKeys TestMongoWebhookDeliveryOnAnEndpointBeingDeleted TestMongoWebhookClaimKeepsWhatItTook TestMongoWebhookAuditStaysWithoutOutbox TestMongoNothingOutlivesItsParent/delivery_and_endpoint TestMongoNothingOutlivesItsParent/delivery_by_fan-out_and_endpoint TestMongoWebhookClaimsUseAnIndex TestMongoWebhookClaimReadsAreBounded TestMongoWebhookRepeatedFanOutRemovesFromAClosedEndpoint TestMongoWebhookFanOutKeepsWhatItCannotCheck TestMongoWebhookClosedEndpointIsNotActive \
             TestMongoConformance/Groups TestMongoConformance/GroupRoles TestMongoConformance/GroupMembers TestMongoConformance/EffectiveUserRoles TestMongoConformance/GroupsStayInTheirTenant TestMongoConformance/GroupDeletes TestMongoConformance/GroupLimits TestMongoConformance/GroupLimitRace TestMongoConformance/GroupDeleteRace TestMongoConformance/ConditionalUpdate/group TestMongoConformance/RepresentationsRoundTrip/group \
             TestMongoOldUserHasNoGroups TestMongoGroupLeftoversAreIgnored TestMongoGroupLeftoversDoNotCountTowardLimits TestMongoGroupsStayInTheirTenant TestMongoGroupSlots TestMongoGroupSameAssignmentAtOnce TestMongoGroupMembersUseTheirIndex TestMongoGroupReadsAskForNoMoreThanTheyNeed TestMongoGroupRoomIsUsed TestMongoGroupDuplicateWithoutKeys TestMongoUserUpdateKeepsGroups \
+            TestMongoConformance/Invitations TestMongoConformance/InvitationIsolation TestMongoConformance/InvitationReplaceRace TestMongoConformance/InvitationAccept TestMongoConformance/InvitationAcceptRace TestMongoConformance/InvitationRevokeRace TestMongoConformance/InvitationResendRace TestMongoConformance/InvitationAddressTaken TestMongoConformance/InvitationSkipsDeleted TestMongoConformance/InvitationPurge TestMongoConformance/RepresentationsRoundTrip/invitation \
+            TestMongoInvitationHalfFinished TestMongoInvitationLostClaim TestMongoInvitationRevokeAfterCrash TestMongoInvitationPurgeAfterCrash TestMongoInvitationSettledByOther TestMongoInvitationRoleDeletedDuringAccept TestMongoInvitationClaimIsReleased \
+            TestMongoInvitationFailedRecovery TestMongoInvitationFailedRecovery/before_the_insert TestMongoInvitationFailedRecovery/after_a_duplicate TestMongoInvitationFailedRecovery/before_the_insert_of_the_same_registration TestMongoInvitationFailedRecovery/after_a_duplicate_of_the_same_registration TestMongoInvitationDuplicateIsRecovered TestMongoInvitationLateUser TestMongoInvitationLateUser/revoke TestMongoInvitationLateUser/purge TestMongoInvitationGoneKeepsUser TestMongoInvitationPurgeKeepsUnsettled TestMongoInvitationPurgeUnreadable \
+            TestMongoInvitationSameRegistration TestMongoInvitationSameRegistration/at_once TestMongoInvitationSameRegistration/one_after_the_other TestMongoInvitationSameRegistration/after_a_crash_between_insert_and_close TestMongoInvitationSameRegistration/refused_by_the_user_of_the_other TestMongoInvitationSameRegistration/the_slow_one_inserts_first TestMongoInvitationSameRegistration/withdrawn_during_the_recovery \
+            TestMongoInvitationSettledIsLogged TestMongoInvitationSettledIsLogged/revoke TestMongoInvitationSettledIsLogged/revoke_without_a_user TestMongoInvitationSettledIsLogged/resend TestMongoInvitationSettledIsLogged/resend_without_a_user TestMongoInvitationSettledIsLogged/replace TestMongoInvitationSettledIsLogged/replace_without_a_user TestMongoInvitationSettledIsLogged/purge TestMongoInvitationSettledIsLogged/purge_without_a_user TestMongoInvitationSettledIsLogged/accept TestMongoInvitationSettledIsLogged/accept_without_a_user \
+            TestMongoInvitationHalfFinished/after_the_claim TestMongoInvitationHalfFinished/after_the_insert TestMongoInvitationHalfFinished/after_the_insert,_with_a_new_address TestMongoInvitationLostClaim/the_address_is_taken TestMongoInvitationLostClaim/the_address_is_free_again TestMongoInvitationLostClaim/the_user_is_withdrawn_during_the_recovery \
+            TestMongoInvitationRevokeAfterCrash/revoke_with_the_user TestMongoInvitationRevokeAfterCrash/revoke_without_the_user TestMongoInvitationRevokeAfterCrash/resend_with_the_user TestMongoInvitationRevokeAfterCrash/resend_without_the_user TestMongoInvitationRevokeAfterCrash/replace_with_the_user TestMongoInvitationRevokeAfterCrash/replace_without_the_user \
             TestPostgresWebhookAuditIsAtomic TestPgBouncerWebhookAuditIsAtomic TestMySQLWebhookAuditIsAtomic TestPostgresWebhookClaimReadsAreBounded TestMySQLWebhookClaimReadsAreBounded TestMySQLWebhookClaimPlans TestMySQLWebhookClaimsMigrationResumes \
             TestWebhookInstancesShareDeliveries TestWebhookInstancesShareDeliveries/postgres TestWebhookInstancesShareDeliveries/mysql TestWebhookInstancesShareDeliveries/mongodb \
             TestMySQLWebhooksMigrationResumes TestMySQLWebhooksMigrationResumes/after_0_statements TestMySQLWebhooksMigrationResumes/after_1_statements TestMySQLWebhooksMigrationResumes/after_2_statements TestMySQLWebhooksMigrationResumes/after_3_statements \
@@ -264,6 +277,9 @@ jobs:
             TestRedisWithEachDatabase/postgres/cache-aside TestRedisWithEachDatabase/postgres/write-through \
             TestRedisWithEachDatabase/mysql/cache-aside TestRedisWithEachDatabase/mysql/write-through \
             TestRedisWithEachDatabase/mongodb/cache-aside TestRedisWithEachDatabase/mongodb/write-through \
+            TestRedisWithEachDatabase/postgres/cache-aside/Invitations TestRedisWithEachDatabase/postgres/write-through/Invitations \
+            TestRedisWithEachDatabase/mysql/cache-aside/Invitations TestRedisWithEachDatabase/mysql/write-through/Invitations \
+            TestRedisWithEachDatabase/mongodb/cache-aside/Invitations TestRedisWithEachDatabase/mongodb/write-through/Invitations \
             TestRedisWithEachDatabase/postgres/cache-aside/SSO TestRedisWithEachDatabase/postgres/cache-aside/SSOIgnoresAnOldCopy TestRedisWithEachDatabase/postgres/cache-aside/SSORedisOutage \
             TestRedisWithEachDatabase/postgres/write-through/SSO TestRedisWithEachDatabase/postgres/write-through/SSOIgnoresAnOldCopy TestRedisWithEachDatabase/postgres/write-through/SSORedisOutage \
             TestRedisWithEachDatabase/mysql/cache-aside/SSO TestRedisWithEachDatabase/mysql/cache-aside/SSOIgnoresAnOldCopy TestRedisWithEachDatabase/mysql/cache-aside/SSORedisOutage \
@@ -363,7 +379,7 @@ jobs:
           make -C src test-interop | tee "$log"
           .github/scripts/require-passed.sh "$log" TestOPAQUEInterop \
             TestOPAQUEInterop/ts_sign_up_go_sign_in TestOPAQUEInterop/go_sign_up_ts_sign_in \
-            TestOPAQUEInterop/ts_reset_go_sign_in TestOPAQUEInterop/ts_switch_go_sign_in \
+            TestOPAQUEInterop/ts_accept_invitation_go_sign_in TestOPAQUEInterop/ts_reset_go_sign_in TestOPAQUEInterop/ts_switch_go_sign_in \
             TestOPAQUEInterop/wrong_password TestOPAQUEInterop/unknown_email TestOPAQUEInterop/replayed_ke3 \
             TestOPAQUEInterop/locked_account TestOPAQUEInterop/mfa_after_the_proof \
             TestOPAQUEInterop/authorization_code TestOPAQUEInterop/unicode_password
@@ -403,7 +419,7 @@ jobs:
       - name: Create the example tenant and application
         run: ./examples/setup.sh
       - name: Live tests
-        # A test that did not run is a failure too: all thirteen names must pass.
+        # A test that did not run is a failure too: all fourteen names must pass.
         run: |
           set -eo pipefail
           log="$RUNNER_TEMP/sdk-go-live.log"
@@ -413,7 +429,8 @@ jobs:
             TestLiveARealIDTokenIsRefused TestLiveTamperedTokensAreRefused \
             TestLiveRefreshRotatesAndReuseEndsTheSession TestLiveIntrospectionSeesASignOut \
             TestLiveClientCredentials TestLivePKCESignIn TestLiveFiftyGoroutinesCauseOneRefresh \
-            TestLiveTheMFAStepWithARecoveryCode TestLiveTheSetUpOfMFAThatATenantRequires TestLiveUserFields
+            TestLiveTheMFAStepWithARecoveryCode TestLiveTheSetUpOfMFAThatATenantRequires TestLiveUserFields \
+            TestLiveInvitations
       - name: Start the contract application
         run: |
           set -a; . examples/.env; set +a

@@ -43,11 +43,12 @@ export function writeFields(given: unknown): UserFieldValues | undefined {
 }
 
 /**
- * The values of user fields in a body, as text. Chabi matches the names of members without
- * regard to case, so a caller of a transport can spell `fields` in another way too.
+ * The values of the members with these names (in upper case) in a body, as text: those of user
+ * fields, unless told otherwise. Chabi matches the names of members without regard to case, so a
+ * caller of a transport can spell them in another way too.
  */
-export function valuesIn(body: Readonly<Record<string, unknown>>): string[] {
-  const left = Object.entries(body).flatMap(([name, value]) => (name.toUpperCase() === "FIELDS" ? [value] : []));
+export function valuesIn(body: Readonly<Record<string, unknown>>, names: readonly string[] = ["FIELDS"]): string[] {
+  const left = Object.entries(body).flatMap(([name, value]) => (names.includes(name.toUpperCase()) ? [value] : []));
   const found: string[] = [];
   // Not a function that calls itself: a body can be nested deeply.
   while (left.length > 0) {

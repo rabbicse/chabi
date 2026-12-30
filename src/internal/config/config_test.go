@@ -79,6 +79,24 @@ func TestValidation(t *testing.T) {
 			t.Errorf("%v: got error %v, want one mentioning %s", vars, err, want)
 		}
 	}
+	for template, ok := range map[string]bool{
+		"": true, "https://app.example.com/i?t={token}": true, "https://{tenant}.example.com/i?t={token}": true,
+		"https://app.example.com/{tenant}/{token}#{token}": true, "myapp://invite/{token}": true, "com.example.app:/invite/{token}": true,
+		"https://app.example.com/hunter2": false, "https://{tenant}.example.com/hunter2": false,
+		"https://hunter2.example.com/{x}/{token}": false, "https://hunter2.example.com/{token}{": false, "https://hunter2.example.com/}{token}": false,
+		"https://hunter2.example.com/{{token}}": false, "/hunter2/{token}": false, "hunter2.example.com/{token}": false, "//hunter2.example.com/{token}": false,
+		"https://hunter2.example.com/my app/{token}": false, "https://hunter2.example.com/{token}\u00a0x": false, "https://:8080/hunter2/{token}": false,
+		"https://{token}.example.com/hunter2": false, "myapp://{token}/hunter2": false, "http://hunter2:80{token}/": false,
+		"localhost:3000/hunter2/{token}": false, "https:///hunter2/{token}": false, "https://hunter2 .example.com/{token}": false,
+	} {
+		c, err := load(env(map[string]string{"CHABI_INVITATION_URL": template}))
+		if (err == nil) != ok || ok && c.InvitationURL != template {
+			t.Errorf("invitation URL %q: got error %v", template, err)
+		}
+		if err != nil && (!strings.Contains(err.Error(), "CHABI_INVITATION_URL") || strings.Contains(err.Error(), "hunter2")) {
+			t.Errorf("invitation URL %q: unhelpful or unsafe error %v", template, err)
+		}
+	}
 	// 32 characters is the shortest MFA key.
 	if _, err := load(env(map[string]string{"CHABI_MFA_KEY": strings.Repeat("k", 31)})); err == nil || !strings.Contains(err.Error(), "CHABI_MFA_KEY") {
 		t.Errorf("a 31-character MFA key: got error %v", err)

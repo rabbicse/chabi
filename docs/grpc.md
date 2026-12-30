@@ -225,6 +225,10 @@ Registration, sign-in and tokens. Caller: an application.
 | `FinishOPAQUELogin` | `POST /api/v1/auth/opaque/login/finish` |
 | `StartOPAQUERegister` | `POST /api/v1/auth/opaque/register/start` |
 | `FinishOPAQUERegister` | `POST /api/v1/auth/opaque/register/finish` |
+| `InspectInvitation` (new, not independently reviewed) | `POST /api/v1/auth/invitations/inspect` |
+| `AcceptInvitation` (new, not independently reviewed) | `POST /api/v1/auth/invitations/accept` |
+| `StartOPAQUEInvitation` (experimental) | `POST /api/v1/auth/opaque/invitation/start` |
+| `FinishOPAQUEInvitation` (experimental) | `POST /api/v1/auth/opaque/invitation/finish` |
 | `StartOPAQUEReset` | `POST /api/v1/auth/opaque/reset/start` |
 | `FinishOPAQUEReset` | `POST /api/v1/auth/opaque/reset/finish` |
 | `StartExternalLogin` | `POST /api/v1/auth/external/{provider}/start` |
@@ -590,12 +594,39 @@ reasons `name_taken`, `user_field_limit_reached` and `user_field_in_token`.
 
 **Values** are a `map<string, FieldValue>` with the names as keys, in `fields` of `User` and
 `UserInfoResponse`, and of the requests `Register`, `StartOPAQUERegister`, `UpdateMe`, `CreateUser` and
-`UpdateUser`. A `FieldValue` is a `string_value`, an `integer_value` or a `boolean_value`. In a
+`UpdateUser`. [Invitations](#invitationservice) have them too: `Invitation`, and the requests
+`CreateInvitation`, `AcceptInvitation` and `StartOPAQUEInvitation`. A `FieldValue` is a
+`string_value`, an `integer_value` or a `boolean_value`. In a
 request, `null_value` clears the value, and a name that is left out keeps it. A `FieldValue` with
 nothing set is `INVALID_ARGUMENT` (`validation_failed`) on `fields.<name>`.
 
 `token_fields` of an `Application` lists the names whose values go into its users' access tokens and
 `UserInfo`. `UpdateApplicationRequest` takes it as a `StringList`.
+
+### InvitationService
+
+New, not independently reviewed. An administrator [invites a person](authentication.md#invitations) by
+email address. The person's side is in [AuthService](#authservice).
+
+| RPC | REST |
+|---|---|
+| `CreateInvitation` | `POST …/invitations` |
+| `ListInvitations` | `GET …/invitations` |
+| `GetInvitation` | `GET …/invitations/{id}` |
+| `ResendInvitation` | `POST …/invitations/{id}/resend` |
+| `RevokeInvitation` | `DELETE …/invitations/{id}` |
+
+- **`token` is a secret.** It is set only in the responses of `CreateInvitation` and `ResendInvitation`,
+  only if `send_email` was `false`, and once. Do not log or cache these responses.
+- **Leaving out `send_email` means `true`,** and leaving out `expires_in_seconds` means 7 days. An
+  `expires_in_seconds` of 0 is refused.
+- `name` in `AcceptInvitationRequest` is `optional`: unset keeps the name in the invitation, and `""`
+  removes it.
+- `email_taken`, `invitation_closed`, `invitation_in_progress` and `conflict` are `ALREADY_EXISTS`. Every
+  token that does not work is `INVALID_ARGUMENT` with the reason `invalid_verification_token`.
+- After `email_taken`, [read this](authentication.md#the-page-that-the-link-opens) before you give the
+  account any roles: somebody else can have registered the address.
+- `CreateInvitation` and `ResendInvitation` have no `idempotency_key`, and `Invitation` has no `etag`.
 
 ### SessionService
 
@@ -667,7 +698,7 @@ those of the [REST routes](api.md#webhooks), and
   ([API reference](api.md#pagination-and-filtering)): an empty, malformed or foreign
   cursor, or one together with a nonzero `offset`, is `INVALID_ARGUMENT` (`validation_failed`). The
   filters are those of the REST API: `email` and `status` for users, `user_id` and
-  `active_only` for sessions, `type` and `actor_id` for audit events.
+  `active_only` for sessions, `status` for invitations, `type` and `actor_id` for audit events.
 - **Partial updates** (`UpdateTenant`, `UpdateApplication`, `UpdateUser`, `UpdateRole`,
   `UpdateGroup`, `UpdateUserField`, `UpdateWebhook`) change only the fields that are set in the
   request. Scalar fields

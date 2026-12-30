@@ -470,8 +470,8 @@ func TestOPAQUERoutesCheckTheOrigin(t *testing.T) {
 			t.Errorf("%s refuses an allowed origin: %s", rq.path, r.Raw)
 		}
 	}
-	if checked != 5 {
-		t.Fatalf("checked %d routes, want the 5 that take application credentials", checked)
+	if checked != 7 {
+		t.Fatalf("checked %d routes, want the 7 that take application credentials", checked)
 	}
 }
 
@@ -526,6 +526,8 @@ func opaqueRequests(client string) []struct {
 		{opaqueLoginFinish, client, M{"login_id": "chl_x", "ke3": b64(bytes.Repeat([]byte{0xfb}, 32))}, "ke3"},
 		{opaqueSignUpStart, client, M{"email": "ada@example.com", "registration_request": b64(regRequest)}, "registration_request"},
 		{opaqueSignUpEnd, client, M{"registration_id": "x", "record": b64([]byte("rec:\xfb\xff"))}, "record"},
+		{opaqueInviteStart, client, M{"token": "chi_x", "registration_request": b64(regRequest)}, "registration_request"},
+		{opaqueInviteEnd, client, M{"token": "chi_x", "registration_id": "x", "record": b64([]byte("rec:\xfb\xff"))}, "record"},
 		{opaqueResetStart, client, M{"token": "chp_x", "registration_request": b64(regRequest)}, "registration_request"},
 		{opaqueResetFinish, "", M{"token": "chp_x", "registration_id": "x", "record": b64([]byte("rec:\xfb\xff"))}, "record"},
 		{opaqueSwitchStart, "bearer", M{"registration_request": b64(regRequest)}, "registration_request"},

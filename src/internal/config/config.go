@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/rabbicse/chabi/src/jwt"
 )
@@ -78,6 +79,7 @@ type Config struct {
 	RequireEmailVerification bool
 	EmailVerificationURL     string
 	PasswordResetURL         string
+	InvitationURL            string
 
 	// SSOTTL is how long a shared sign-in lasts after the user signed in.
 	// Using it never extends that. SSOIdleTTL ends it sooner if it is not
@@ -185,6 +187,7 @@ func load(get func(string) string) (*Config, error) {
 		RequireEmailVerification: l.bool("CHABI_REQUIRE_EMAIL_VERIFICATION", false),
 		EmailVerificationURL:     l.str("CHABI_EMAIL_VERIFICATION_URL", ""),
 		PasswordResetURL:         l.str("CHABI_PASSWORD_RESET_URL", ""),
+		InvitationURL:            l.str("CHABI_INVITATION_URL", ""),
 		SSOTTL:                   l.dur("CHABI_SSO_TTL", 8*time.Hour),
 		SSOIdleTTL:               l.dur("CHABI_SSO_IDLE_TTL", time.Hour),
 
@@ -360,7 +363,30 @@ func (c *Config) validate() []error {
 			bad("email link templates must contain the {token} placeholder")
 		}
 	}
+	if !validInvitationURL(c.InvitationURL) {
+		bad("CHABI_INVITATION_URL must be an absolute URL such as https://app.example.com/invite?token={token}, with {token} after the host, at most {tenant} beside it, and no spaces")
+	}
 	return errs
+}
+
+// validInvitationURL checks the link template of invitation mails. A custom
+// scheme is allowed, for app links. An opaque URL is not: it is how
+// localhost:3000/invite parses, which lacks its scheme. Mail programs end a link
+// at white space, and a host name ignores case, which a token does not.
+func validInvitationURL(template string) bool {
+	if template == "" {
+		return true
+	}
+	const token = "chi_sample"
+	sample := strings.NewReplacer("{token}", token, "{tenant}", "acme").Replace(template)
+	u, err := url.Parse(sample)
+	if err != nil || !u.IsAbs() || u.Opaque != "" || strings.Contains(u.Host, token) {
+		return false
+	}
+	if (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() == "" {
+		return false
+	}
+	return strings.Contains(template, "{token}") && !strings.ContainsAny(sample, "{}") && !strings.ContainsFunc(sample, unicode.IsSpace)
 }
 
 // legacySQLite returns the DSN of a keyora.db that sits where the DSN's

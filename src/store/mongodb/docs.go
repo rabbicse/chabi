@@ -61,11 +61,12 @@ type applicationDoc struct {
 }
 
 // userDoc leaves out these fields, which user updates never touch:
-//   - "roles", a list of {role_id, created_at}. Only AssignRole, UnassignRole,
-//     DeleteRole, ListUserRoles and ListEffectiveUserRoles use it.
+//   - "roles", a list of {role_id, created_at}. Only AssignRole, AcceptInvitation,
+//     UnassignRole, DeleteRole, ListUserRoles and ListEffectiveUserRoles use it.
 //   - "groups", a list of {group_id, created_at}, the groups the user is in. A
-//     missing field means none. It is written only by $push and $pull, in
-//     AddGroupMember, RemoveGroupMember and DeleteGroup.
+//     missing field means none. AddGroupMember, RemoveGroupMember and
+//     DeleteGroup write it with $push and $pull, and AcceptInvitation as part
+//     of a new user (see invitedUserDoc).
 //   - "mfa", an mfaDoc. Only the MFA methods use it. Keeping it inside the user
 //     means it can never outlive them.
 //   - "opaque", an opaqueRecordDoc. Only the OPAQUE methods use it, for the
@@ -519,4 +520,69 @@ type userFieldDoc struct {
 	RequiredAtSignUp bool      `bson:"required_at_sign_up"`
 	CreatedAt        time.Time `bson:"created_at"`
 	UpdatedAt        time.Time `bson:"updated_at"`
+}
+
+// invitationDoc leaves out the fields that only the store needs:
+//   - "open_key" (see newInvitationDoc).
+//   - The claim of an acceptance (see claimedInvitationDoc).
+type invitationDoc struct {
+	ID            string                     `bson:"_id"`
+	TenantID      string                     `bson:"tenant_id"`
+	Email         string                     `bson:"email"`
+	Name          string                     `bson:"name"`
+	TokenHash     string                     `bson:"token_hash"`
+	RoleIDs       []string                   `bson:"role_ids"`
+	GroupIDs      []string                   `bson:"group_ids"`
+	Fields        map[string]json.RawMessage `bson:"fields"` // as in userDoc
+	Status        string                     `bson:"status"`
+	InvitedByType string                     `bson:"invited_by_type"`
+	InvitedBy     string                     `bson:"invited_by"`
+	Mailed        bool                       `bson:"mailed"`
+	UserID        string                     `bson:"user_id"`
+	ExpiresAt     time.Time                  `bson:"expires_at"`
+	CreatedAt     time.Time                  `bson:"created_at"`
+	UpdatedAt     time.Time                  `bson:"updated_at"`
+	ClosedAt      *time.Time                 `bson:"closed_at"`
+	DeleteAt      time.Time                  `bson:"delete_at"`
+}
+
+// newInvitationDoc is an invitation as it is first written. OpenKey is the
+// address while it is pending and its own ID once it is closed. It is unique in
+// the tenant, so an address has one pending invitation at most. An ID has no
+// "@", so it never equals an address.
+type newInvitationDoc struct {
+	Invitation invitationDoc `bson:",inline"`
+	OpenKey    string        `bson:"open_key"`
+}
+
+// claimedInvitationDoc is an invitation with its claim (see invitationClaim).
+// Without one, claim_token, claim_until and claim_user_id are missing.
+// ClaimedUserIDs has the user IDs of its claims. It stays when a claim ends, so
+// that a user who was inserted late is still found. An ID is taken out when its
+// user is about to be removed, or was not created and the claim is still there to
+// say so. One that stays without a user does no harm.
+type claimedInvitationDoc struct {
+	Invitation     invitationDoc `bson:",inline"`
+	ClaimToken     string        `bson:"claim_token"`
+	ClaimUntil     time.Time     `bson:"claim_until"`
+	ClaimedUserIDs []string      `bson:"claimed_user_ids"`
+}
+
+// invitedUserDoc is a user as AcceptInvitation writes it, in one document. Lists
+// without entries are left out: $push cannot add to null.
+type invitedUserDoc struct {
+	User   userDoc          `bson:",inline"`
+	Roles  []roleOfUserDoc  `bson:"roles,omitempty"`
+	Groups []groupOfUserDoc `bson:"groups,omitempty"`
+	OPAQUE *opaqueRecordDoc `bson:"opaque,omitempty"`
+}
+
+type roleOfUserDoc struct {
+	RoleID    string    `bson:"role_id"`
+	CreatedAt time.Time `bson:"created_at"`
+}
+
+type groupOfUserDoc struct {
+	GroupID   string    `bson:"group_id"`
+	CreatedAt time.Time `bson:"created_at"`
 }

@@ -85,7 +85,7 @@ test("the calls for groups are the administrator's", () =>
       }
     }
     assert.equal(chabi.requests.length, 12);
-    const routes = ROUTES.filter(([, path]) => path.includes("/tenants/")).map(([method, path]) => `${method} ${path.replace(/\{\w+\}/g, "{}")}`);
+    const routes = ROUTES.filter(([, path]) => path.includes("/tenants/") && !path.includes("/invitations")).map(([method, path]) => `${method} ${path.replace(/\{\w+\}/g, "{}")}`);
     assert.deepEqual(CALLS.map((call) => `${call.method} ${call.path}`), routes);
     for (const { name } of CALLS) assert.equal(name in PublicClient.prototype, false, `the public client has ${name}`);
   }));

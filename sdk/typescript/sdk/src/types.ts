@@ -152,3 +152,91 @@ export interface Page {
   limit?: number;
   offset?: number;
 }
+
+/** An invitation as an administrator sees it. It never has the token. */
+export interface Invitation {
+  id: string;
+  tenantId: string;
+  email: string;
+  /** Empty when none was given. */
+  name: string;
+  status: "pending" | "accepted" | "revoked" | "expired" | (string & {});
+  /** The roles and groups that the person gets. They can name ones that were deleted since. */
+  roleIds: string[];
+  groupIds: string[];
+  /** The values that the person gets; empty unless the status is `pending`. */
+  fields: UserFields;
+  invitedByType: "root" | "user" | (string & {});
+  /** Who sent it last: a user ID when `invitedByType` is `user`. */
+  invitedBy: string;
+  /** Whether Chabi mailed the current token, and so gave it to nobody else. */
+  mailed: boolean;
+  /** The user it created, once it is accepted. */
+  userId?: string;
+  /** As Chabi sent it (RFC 3339), and so are the other times. */
+  expiresAt: string;
+  createdAt: string;
+  updatedAt: string;
+  /** When it was accepted or revoked. */
+  closedAt?: string;
+  raw: Record<string, unknown>;
+}
+
+/**
+ * The answer to sending an invitation. `token` and `raw` can be read as properties only: they
+ * are not printed, and a copy (`{ ...sent }`) or JSON does not have them.
+ */
+export interface SentInvitation {
+  invitation: Invitation;
+  /**
+   * There only when Chabi did not mail it (`sendEmail: false`), and only this once. It is a
+   * secret: whoever has it can create the account.
+   */
+  readonly token?: string;
+  readonly raw: Record<string, unknown>;
+}
+
+/** How an invitation is sent. */
+export interface InvitationSending {
+  /** How long the token works: from 3600 to 2592000 seconds (30 days), and 604800 (7 days) unless given. */
+  expiresInSeconds?: number;
+  /** With `false` Chabi mails nothing, and the answer has the token. */
+  sendEmail?: boolean;
+}
+
+export interface InvitationInput extends InvitationSending {
+  email: string;
+  name?: string;
+  /** At most 50 roles, and as many groups. */
+  roleIds?: string[];
+  groupIds?: string[];
+  /** Values of any field of the tenant, also of those that only administrators see. */
+  fields?: UserFieldsInput;
+}
+
+/** One page of a list of invitations, or of those with one status. */
+export interface InvitationPage extends Page {
+  /** Only those with this status; left out or empty, all of them. */
+  status?: "pending" | "accepted" | "revoked" | "expired" | "";
+}
+
+/** What the invited person may see before accepting. */
+export interface InvitationInfo {
+  tenantName: string;
+  email: string;
+  /** Empty when the administrator gave none. */
+  name: string;
+  /** As Chabi sent it (RFC 3339). */
+  expiresAt: string;
+  raw: Record<string, unknown>;
+}
+
+export interface InvitationAcceptance {
+  /** The token of the invitation. */
+  token: string;
+  password: string;
+  /** Left out, the name in the invitation stays. */
+  name?: string;
+  /** Values of the fields that users edit. What is left out keeps the value in the invitation, and `null` clears it. */
+  fields?: UserFieldsInput;
+}

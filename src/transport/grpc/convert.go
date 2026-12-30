@@ -26,6 +26,14 @@ func optionalTimestamp(t *time.Time) *timestamppb.Timestamp {
 	return timestamppb.New(*t)
 }
 
+// optionalString leaves the field unset for "".
+func optionalString(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
 // unixTimestamp converts a JWT NumericDate, leaving the field unset for 0.
 func unixTimestamp(secs int64) *timestamppb.Timestamp {
 	if secs == 0 {
@@ -118,6 +126,16 @@ func groupMsg(g *domain.Group) *chabipb.Group {
 	return &chabipb.Group{
 		Id: g.ID, TenantId: g.TenantID, Name: g.Name, Description: g.Description,
 		CreatedAt: timestamp(g.CreatedAt), UpdatedAt: timestamp(g.UpdatedAt), Etag: service.ETag(g),
+	}
+}
+
+// invitationMsg has no field for the token or its hash.
+func invitationMsg(i *service.InvitationView) *chabipb.Invitation {
+	return &chabipb.Invitation{
+		Id: i.ID, TenantId: i.TenantID, Email: i.Email, Name: i.Name, Status: i.Status, RoleIds: i.RoleIDs, GroupIds: i.GroupIDs,
+		Fields: fieldValuesMsg(i.Fields), InvitedByType: i.InvitedByType, InvitedBy: i.InvitedBy, Mailed: i.Mailed,
+		UserId: optionalString(i.UserID), ExpiresAt: timestamp(i.ExpiresAt), CreatedAt: timestamp(i.CreatedAt),
+		UpdatedAt: timestamp(i.UpdatedAt), ClosedAt: optionalTimestamp(i.ClosedAt),
 	}
 }
 

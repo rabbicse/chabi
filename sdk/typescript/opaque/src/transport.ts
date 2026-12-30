@@ -9,10 +9,12 @@ export type Operation =
   | "register/finish"
   | "reset/start"
   | "reset/finish"
+  | "invitation/start"
+  | "invitation/finish"
   | "me/start"
   | "me/finish";
 
-/** What a transport sends as JSON. Only `fields`, in `register/start`, is not a string. */
+/** What a transport sends as JSON. Only `fields`, in `register/start` and `invitation/start`, is not a string. */
 export type TransportBody = Readonly<Record<string, string | UserFieldValues>>;
 
 export type Transport = (
@@ -28,6 +30,8 @@ export const CHABI_PATHS: Readonly<Record<Operation, string>> = Object.freeze({
   "register/finish": "/api/v1/auth/opaque/register/finish",
   "reset/start": "/api/v1/auth/opaque/reset/start",
   "reset/finish": "/api/v1/auth/opaque/reset/finish",
+  "invitation/start": "/api/v1/auth/opaque/invitation/start",
+  "invitation/finish": "/api/v1/auth/opaque/invitation/finish",
   "me/start": "/api/v1/users/me/opaque/start",
   "me/finish": "/api/v1/users/me/opaque/finish",
 });
@@ -45,6 +49,8 @@ const WITH_CLIENT_ID: ReadonlySet<Operation> = new Set<Operation>([
   "register/start",
   "register/finish",
   "reset/start",
+  "invitation/start",
+  "invitation/finish",
 ]);
 
 /**
@@ -103,8 +109,8 @@ export function fetchTransport(options: FetchTransportOptions): Transport {
     if (obj.error !== undefined && obj.error !== null) {
       const code = obj.error.code ?? "unexpected";
       const message = obj.error.message ?? "The Chabi server reported an error.";
-      // What answered may be a proxy that repeats the request: no error shows a value of a user field.
-      const values = valuesIn(body);
+      // What answered may be a proxy that repeats the request: no error shows a value of a user field, or the token of an invitation.
+      const values = valuesIn(body, op.startsWith("invitation/") ? ["FIELDS", "TOKEN"] : undefined);
       throw new ChabiOpaqueError(
         res.status,
         isCode(String(code), values) ? code : "unexpected",

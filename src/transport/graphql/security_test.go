@@ -97,6 +97,11 @@ var managementFields = []struct {
 	{query: `mutation($t: ID!) { createUserField(tenantId: $t, name: "evil", label: "Evil", type: "string") { id } }`},
 	{query: `mutation($t: ID!, $id: ID!) { updateUserField(tenantId: $t, id: $id, label: "x") { id } }`},
 	{query: `mutation($t: ID!, $id: ID!) { deleteUserField(tenantId: $t, id: $id) }`},
+	{query: `query($t: ID!) { invitations(tenantId: $t) { total } }`},
+	{query: `query($t: ID!, $id: ID!) { invitation(tenantId: $t, id: $id) { id } }`},
+	{query: `mutation($t: ID!) { createInvitation(tenantId: $t, email: "evil@example.com", sendEmail: false) { token } }`},
+	{query: `mutation($t: ID!, $id: ID!) { resendInvitation(tenantId: $t, id: $id, sendEmail: false) { token } }`},
+	{query: `mutation($t: ID!, $id: ID!) { revokeInvitation(tenantId: $t, id: $id) }`},
 	{query: `{ tenants { total } }`, rootOnly: true},
 	{query: `mutation { createTenant(slug: "mine", name: "Mine") { id } }`, rootOnly: true},
 	{query: `mutation($t: ID!) { updateTenant(id: $t, status: "suspended") { id } }`, rootOnly: true},
@@ -133,6 +138,7 @@ func TestEveryManagementFieldIsCovered(t *testing.T) {
 		"beginPasskeyLogin": true, "finishPasskeyLogin": true,
 		"startOpaqueLogin": true, "finishOpaqueLogin": true, "startOpaqueRegister": true, "finishOpaqueRegister": true,
 		"startOpaqueReset": true, "finishOpaqueReset": true, "startOpaqueSwitch": true, "finishOpaqueSwitch": true,
+		"inspectInvitation": true, "acceptInvitation": true, "startOpaqueInvitation": true, "finishOpaqueInvitation": true,
 		// Not_found while passkeys are off, which is how this test serves; TestPasskeyGraphQLAdmin covers their privileges.
 		"userPasskeys": true, "removeUserPasskey": true,
 		"startExternalLogin": true, "finishExternalLogin": true, "myExternalIdentities": true, "startExternalLink": true,
@@ -608,6 +614,10 @@ func TestEveryCredentialFieldIsThrottled(t *testing.T) {
 		`mutation { finishOpaqueReset(token: "x", registrationId: "y", record: "z") }`,
 		`mutation { startOpaqueSwitch(registrationRequest: "x") { registrationId } }`,
 		`mutation { finishOpaqueSwitch(registrationId: "x", record: "y") }`,
+		`mutation { inspectInvitation(token: "x") { email } }`,
+		`mutation { acceptInvitation(token: "x", password: "p") { id } }`,
+		`mutation { startOpaqueInvitation(token: "x", registrationRequest: "y") { registrationId } }`,
+		`mutation { finishOpaqueInvitation(token: "x", registrationId: "y", record: "z") { id } }`,
 		`mutation { changePassword(currentPassword: "p", newPassword: "q") }`,
 		`mutation { refresh(refreshToken: "x") { accessToken } }`,
 		`mutation { logout }`,
@@ -656,6 +666,7 @@ func TestEveryCredentialFieldIsThrottled(t *testing.T) {
 		"startExternalLogin", "finishExternalLogin", "startExternalLink", "finishExternalLink", "unlinkExternalIdentity",
 		"startOpaqueLogin", "finishOpaqueLogin", "startOpaqueRegister", "finishOpaqueRegister",
 		"startOpaqueReset", "finishOpaqueReset", "startOpaqueSwitch", "finishOpaqueSwitch",
+		"inspectInvitation", "acceptInvitation", "startOpaqueInvitation", "finishOpaqueInvitation",
 		"testWebhook", "redeliverWebhook"}
 	for _, name := range credential {
 		if !strings.Contains(strings.Join(fields, "\n"), " "+name) {
@@ -739,6 +750,9 @@ func TestSchemaExposesNoStoredSecrets(t *testing.T) {
 			}
 			if strings.Trim(f.Type.String(), "[]!") == "WebhookWithSecret" && f.Name != "createWebhook" && f.Name != "rotateWebhookSecret" {
 				t.Errorf("%s.%s returns a webhook signing secret", typeName, f.Name)
+			}
+			if strings.Trim(f.Type.String(), "[]!") == "InvitationWithToken" && f.Name != "createInvitation" && f.Name != "resendInvitation" {
+				t.Errorf("%s.%s returns the token of an invitation", typeName, f.Name)
 			}
 		}
 	}

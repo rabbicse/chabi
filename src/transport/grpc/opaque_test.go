@@ -284,6 +284,16 @@ func opaqueRPCs() []opaqueRPC {
 				RegistrationId: "x", Record: []byte("rec:\xfb\xff")})
 			return err
 		}, codes.InvalidArgument, "invalid_input"},
+		{"StartOPAQUEInvitation", byApplication, func(h *harness, ctx context.Context, c client) error {
+			_, err := h.auth.StartOPAQUEInvitation(ctx, &chabipb.StartOPAQUEInvitationRequest{ClientId: c.id, ClientSecret: c.secret,
+				Token: "chi_x", RegistrationRequest: paketest.RegistrationRequest()})
+			return err
+		}, codes.InvalidArgument, "invalid_verification_token"},
+		{"FinishOPAQUEInvitation", byApplication, func(h *harness, ctx context.Context, c client) error {
+			_, err := h.auth.FinishOPAQUEInvitation(ctx, &chabipb.FinishOPAQUEInvitationRequest{ClientId: c.id, ClientSecret: c.secret,
+				Token: "chi_x", RegistrationId: "x", Record: []byte("rec:\xfb\xff")})
+			return err
+		}, codes.InvalidArgument, "invalid_verification_token"},
 		{"StartOPAQUEReset", byApplication, func(h *harness, ctx context.Context, c client) error {
 			_, err := h.auth.StartOPAQUEReset(ctx, &chabipb.StartOPAQUEResetRequest{ClientId: c.id, ClientSecret: c.secret,
 				Token: "chp_x", RegistrationRequest: paketest.RegistrationRequest()})
@@ -485,8 +495,8 @@ func TestOPAQUEGRPCClient(t *testing.T) {
 		refused("another origin", rpc.call(h, h.ctx("origin", "https://evil.example"), spa), codes.PermissionDenied, "origin_not_allowed")
 		accepted("the allowed origin", rpc.call(h, h.ctx("origin", rpOrigin), spa))
 	}
-	if checked != 5 {
-		t.Fatalf("checked %d RPCs, want the 5 that take application credentials", checked)
+	if checked != 7 {
+		t.Fatalf("checked %d RPCs, want the 7 that take application credentials", checked)
 	}
 
 	h.opaqueSignUp(c, "ada@example.com")

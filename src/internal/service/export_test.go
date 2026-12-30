@@ -109,3 +109,10 @@ var (
 	AdminUserViewsOf   = (*Service).adminUserViews
 	ApplicationViewsOf = (*Service).applicationViews
 )
+
+// InvitationGrantsAdmin and SenderIsAdmin expose the two checks behind an
+// invitation that gives chabi:admin.
+var (
+	InvitationGrantsAdmin = (*Service).invitationGrantsAdmin
+	SenderIsAdmin         = (*Service).senderIsAdmin
+)

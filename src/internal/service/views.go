@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
 )
@@ -155,14 +156,20 @@ func withoutFields(u *domain.User) *domain.User {
 // returns an error: only values that validValue accepts leave the service.
 func namedValues(u *domain.User, declared []*domain.UserField, show func(*domain.UserField) bool,
 	onDamaged func(*domain.User, *domain.UserField) error) (map[string]json.RawMessage, error) {
+	return valuesByName(u.Fields, declared, show, func(f *domain.UserField) error { return onDamaged(u, f) })
+}
+
+// valuesByName is namedValues for stored values that belong to no user yet.
+func valuesByName(values map[string]json.RawMessage, declared []*domain.UserField, show func(*domain.UserField) bool,
+	onDamaged func(*domain.UserField) error) (map[string]json.RawMessage, error) {
 	out := map[string]json.RawMessage{}
 	for _, f := range declared {
-		value, ok := u.Fields[f.ID]
+		value, ok := values[f.ID]
 		if !ok || !show(f) {
 			continue
 		}
 		if !validValue(f, value) {
-			if err := onDamaged(u, f); err != nil {
+			if err := onDamaged(f); err != nil {
 				return nil, err
 			}
 			continue
@@ -219,4 +226,46 @@ func (s *Service) declarations(ctx context.Context, tenantID string, needed bool
 		return nil, nil
 	}
 	return s.store.ListUserFields(ctx, tenantID)
+}
+
+// InvitationView is an invitation as an administrator of the tenant sees it.
+// The Invitation in it is a copy without its Fields and its TokenHash.
+type InvitationView struct {
+	*domain.Invitation
+	// Status is worked out: a pending invitation can be expired.
+	Status string
+	// Fields are the values by the name of the field; never nil.
+	Fields map[string]json.RawMessage
+}
+
+// invitationViewFrom is the view at a moment, with declarations that are
+// already read. A damaged value is left out and logged by the IDs of the
+// invitation and the field: it must not stop an administrator, and an accepting
+// person is refused it.
+func (s *Service) invitationViewFrom(inv *domain.Invitation, declared []*domain.UserField, now time.Time) *InvitationView {
+	c := *inv
+	c.Status, c.Fields, c.TokenHash = inv.StatusAt(now), nil, ""
+	fields, _ := valuesByName(inv.Fields, declared, everyField, func(f *domain.UserField) error {
+		s.log.Error("a damaged field value is left out of an answer", "invitation_id", inv.ID, "field_id", f.ID)
+		return nil
+	})
+	return &InvitationView{Invitation: &c, Status: c.Status, Fields: fields}
+}
+
+// invitationViews makes the views of invitations of one tenant, with one read of
+// the declarations.
+func (s *Service) invitationViews(ctx context.Context, tenantID string, invs []*domain.Invitation, now time.Time) ([]*InvitationView, error) {
+	filled := false
+	for _, inv := range invs {
+		filled = filled || len(inv.Fields) > 0
+	}
+	declared, err := s.declarations(ctx, tenantID, filled)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*InvitationView, len(invs))
+	for i, inv := range invs {
+		out[i] = s.invitationViewFrom(inv, declared, now)
+	}
+	return out, nil
 }

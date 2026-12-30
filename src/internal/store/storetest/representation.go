@@ -21,7 +21,7 @@ func sameJSON(t *testing.T, what string, written, read any) {
 }
 
 // testRepresentationsRoundTrip checks that a tenant, an application, a user, a
-// role and a group read back with exactly the JSON they were written with, through
+// role, a group and an invitation read back with exactly the JSON they were written with, through
 // every read. The API's entity tags are hashes of that JSON, and the tag a
 // write answers is computed from the record the service wrote, so any field
 // whose form changes in the store (an empty list read back as null, a time in
@@ -158,6 +158,35 @@ func testRepresentationsRoundTrip(t *testing.T, f fixture) {
 			g.Description, g.UpdatedAt = "changed", at.Add(time.Millisecond)
 			must(t, f.st.UpdateGroup(ctx, g, at))
 			checkGroup("an updated group")
+		}
+	})
+
+	t.Run("invitation", func(t *testing.T) {
+		f := fixture{t: t, st: f.st}
+		for _, ids := range [][]string{{}, {"b", "a"}} {
+			inv := newInvitation(tn.ID, security.NewID()+"@example.com", at)
+			inv.RoleIDs, inv.GroupIDs = ids, ids
+			f.invite(inv)
+			check := func(what string) {
+				t.Helper()
+				f.checkInvitation(what+" (GetInvitation)", inv, at)
+				list, _, err := f.st.ListInvitations(ctx, tn.ID, store.InvitationFilter{Now: at}, store.Page{Limit: 10})
+				must(t, err)
+				for _, x := range list {
+					if x.ID == inv.ID {
+						sameInvitation(t, what+" (ListInvitations)", inv, x)
+						return
+					}
+				}
+				t.Fatalf("%s: not listed", what)
+			}
+			check("an invitation")
+			byHash, err := f.st.GetInvitationByTokenHash(ctx, inv.TokenHash, at)
+			must(t, err)
+			sameInvitation(t, "an invitation (GetInvitationByTokenHash)", inv, byHash)
+			must(t, f.st.RevokeInvitation(ctx, tn.ID, inv.ID, at.Add(time.Millisecond)))
+			inv = closed(inv, domain.InvitationRevoked, "", at.Add(time.Millisecond))
+			check("a revoked invitation")
 		}
 	})
 }

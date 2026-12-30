@@ -32,7 +32,7 @@ var (
 		chabipb.File_chabi_v1_role_proto, chabipb.File_chabi_v1_session_proto, chabipb.File_chabi_v1_audit_proto,
 		chabipb.File_chabi_v1_identity_provider_proto,
 		chabipb.File_chabi_v1_device_proto, chabipb.File_chabi_v1_webhook_proto, chabipb.File_chabi_v1_group_proto,
-		chabipb.File_chabi_v1_user_field_proto,
+		chabipb.File_chabi_v1_user_field_proto, chabipb.File_chabi_v1_invitation_proto,
 	}
 	allFiles = append(append(append([]protoreflect.FileDescriptor{chabipb.File_chabi_v1_types_proto},
 		credentialFiles...), accountFiles...), managementFiles...)
@@ -81,8 +81,8 @@ func TestPrivilegeChecks(t *testing.T) {
 	adminRole := h.adminRole(tid)
 
 	management := methodsOf(managementFiles)
-	if len(management) != 76 {
-		t.Fatalf("the management API has %d RPCs, want 76", len(management))
+	if len(management) != 81 {
+		t.Fatalf("the management API has %d RPCs, want 81", len(management))
 	}
 	// An ordinary user is refused by every management RPC of their own
 	// tenant, and so is anyone without a valid credential.
@@ -538,13 +538,14 @@ func TestCrossTenantAccessIsDenied(t *testing.T) {
 // TestNoStoredSecretInTheAPI checks the API definition itself: no message
 // can carry a hash, and secrets and passwords only ever travel towards the
 // server, except for the two responses that hand out a new client secret, the two
-// that hand out a new webhook signing secret and
+// that hand out a new webhook signing secret, the two that can hand out the token
+// of an invitation and
 // the two that hand out a new authenticator app secret. password_min_length
 // is a tenant's policy: a length, or its range.
 func TestNoStoredSecretInTheAPI(t *testing.T) {
 	secretResponses := map[protoreflect.Name]bool{"CreateApplicationResponse": true, "RotateApplicationSecretResponse": true}
 	policyMessages := map[protoreflect.Name]bool{"Tenant": true, "TenantPolicy": true, "TenantPolicyValues": true, "TenantPolicyLimits": true}
-	seen, totpSecrets, hookSecrets := 0, 0, 0
+	seen, totpSecrets, hookSecrets, inviteTokens := 0, 0, 0, 0
 	for _, f := range allFiles {
 		for i := 0; i < f.Messages().Len(); i++ {
 			msg := f.Messages().Get(i)
@@ -558,6 +559,10 @@ func TestNoStoredSecretInTheAPI(t *testing.T) {
 					t.Errorf("%s.%s: a delivery's lease is the workers' own", msg.Name(), field)
 				case (msg.Name() == "CreateWebhookResponse" || msg.Name() == "RotateWebhookSecretResponse") && field == "secret":
 					hookSecrets++
+				case (msg.Name() == "CreateInvitationResponse" || msg.Name() == "ResendInvitationResponse") && field == "token":
+					inviteTokens++
+				case strings.Contains(string(msg.Name()), "Invitation") && !isRequest && strings.Contains(field, "token"):
+					t.Errorf("%s.%s: only create and resend may return the token of an invitation", msg.Name(), field)
 				case msg.Name() == "Webhook" && field == "previous_secret_until": // a time: when the old secret ends
 				case (msg.Name() == "BeginTOTPResponse" || msg.Name() == "BeginMFAEnrollmentResponse") && field == "secret":
 					totpSecrets++
@@ -581,6 +586,9 @@ func TestNoStoredSecretInTheAPI(t *testing.T) {
 	}
 	if hookSecrets != 2 {
 		t.Fatal("CreateWebhookResponse or RotateWebhookSecretResponse has no secret field")
+	}
+	if inviteTokens != 2 {
+		t.Fatal("CreateInvitationResponse or ResendInvitationResponse has no token field")
 	}
 	if totpSecrets != 2 {
 		t.Fatal("BeginTOTPResponse or BeginMFAEnrollmentResponse has no secret field")
@@ -613,8 +621,8 @@ func TestCredentialRPCsAreThrottled(t *testing.T) {
 	// With the budget spent, every RPC that takes credentials is refused
 	// before it looks at them...
 	credential := methodsOf(credentialFiles)
-	if len(credential) != 29 {
-		t.Fatalf("AuthService, OAuthService and SSOService have %d RPCs, want 29", len(credential))
+	if len(credential) != 33 {
+		t.Fatalf("AuthService, OAuthService and SSOService have %d RPCs, want 33", len(credential))
 	}
 	services := len(credential)
 	if m := chabipb.File_chabi_v1_oauth_proto.Services().ByName("OAuthService").Methods().ByName("Revoke"); m == nil {

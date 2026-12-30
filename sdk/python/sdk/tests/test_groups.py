@@ -204,7 +204,7 @@ class GroupsTest(unittest.TestCase):
             self.assertEqual(len(fake.requests), 2 * 12)
 
     def test_the_calls_are_all_there_are(self) -> None:
-        routes = [(method, re.sub(r"\{\w+\}", "{}", path)) for method, path in _ops.ROUTES if "/tenants/" in path]
+        routes = [(method, re.sub(r"\{\w+\}", "{}", path)) for method, path in _ops.ROUTES if "groups" in path]
         self.assertEqual([(call.method, call.path) for call in CALLS], routes)
 
     def test_an_id_is_one_path_segment(self) -> None:

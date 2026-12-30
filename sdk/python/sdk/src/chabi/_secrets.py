@@ -29,6 +29,8 @@ _PUBLIC = frozenset(
         "description",
         "limit",
         "offset",
+        "expires_in_seconds",
+        "status",
     }
 )
 
