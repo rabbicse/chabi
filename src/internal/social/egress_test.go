@@ -94,6 +94,8 @@ func TestIssuerRules(t *testing.T) {
 		"https://login.example.com",
 		"https://login.example.com/tenant/v2.0",
 		"https://login.example.com:8443/realms/a",
+		"https://login.example.com:1",
+		"https://login.example.com:65535",
 		base + strings.Repeat("a", 255-len(base)),
 	} {
 		if err := strict.CheckIssuer(issuer); err != nil {
@@ -106,6 +108,10 @@ func TestIssuerRules(t *testing.T) {
 		"ftp://x",
 		"https://",
 		"https://:443",
+		"https://login.example.com:0",
+		"https://login.example.com:00",
+		"https://login.example.com:65536",
+		"https://login.example.com:99999999999999999999",
 		"https:login.example.com",
 		"https://user:pw@login.example.com",
 		"https://user@login.example.com",
@@ -137,7 +143,7 @@ func TestGuardedClientRefusesNonPublicAddresses(t *testing.T) {
 	s, n := counted(t, nil)
 	port := portOf(t, s)
 	strict := New(Production, 5*time.Second)
-	for _, host := range []string{"127.0.0.1", "localhost", "[::ffff:127.0.0.1]", "[::1]"} {
+	for _, host := range []string{"127.0.0.1", "localhost", "[::ffff:127.0.0.1]"} {
 		t.Run(host, func(t *testing.T) {
 			wantReason(t, guardedGet(strict, "http://"+host+":"+port+"/"), ReasonAddressBlocked)
 		})
@@ -153,7 +159,12 @@ func TestGuardedClientRefusesNonPublicAddresses(t *testing.T) {
 	if n.Load() != 1 {
 		t.Fatalf("requests = %d, want 1", n.Load())
 	}
-	wantReason(t, guardedGet(allowed, "http://[::1]:"+port+"/"), ReasonAddressBlocked)
+	// IPv6 loopback, asked of the dialer's check so the host needs no IPv6.
+	for name, c := range map[string]*Client{"strict": strict, "allowing 127.0.0.1": allowed} {
+		if err := c.control("tcp6", "[::1]:80", nil); !errors.Is(err, errAddressBlocked) {
+			t.Errorf("%s: control([::1]) = %v, want errAddressBlocked", name, err)
+		}
+	}
 
 	// An address the dialer cannot read is refused, whatever Allow says.
 	open := NewWithEgress(Production, time.Second, Egress{Allow: func(netip.Addr) bool { return true }})
@@ -205,6 +216,10 @@ func TestGuardedClientLimits(t *testing.T) {
 	if tr.TLSClientConfig.MinVersion != tls.VersionTLS12 || tr.TLSClientConfig.InsecureSkipVerify {
 		t.Fatal("TLS settings are not strict")
 	}
+	// Tenants name the hosts, so idle connections must not pile up.
+	if tr.IdleConnTimeout != 30*time.Second || tr.MaxIdleConns != 100 {
+		t.Fatalf("idle connections: timeout %v, max %d", tr.IdleConnTimeout, tr.MaxIdleConns)
+	}
 }
 
 // Task 4 adds the half that runs a whole exchange.
@@ -217,7 +232,7 @@ func TestDefaultClientIsStrict(t *testing.T) {
 }
 
 func TestNoConfigurationRelaxesEgress(t *testing.T) {
-	for _, dir := range []string{"../config", "../server", "../service"} {
+	for _, dir := range []string{"../config", "../server", "../service", "../../cmd/chabi"} {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			t.Fatal(err)
@@ -253,5 +268,56 @@ func TestExistingClientIsUnchanged(t *testing.T) {
 	}
 	if n.Load() != 1 {
 		t.Fatalf("requests = %d, want 1", n.Load())
+	}
+}
+
+// After a 101 the body is the raw connection, which neither the context nor
+// Client.Timeout interrupts: reading it from a silent server would never end.
+func TestSwitchingProtocolsDoesNotHang(t *testing.T) {
+	strictAllowed, builtIn := loopbackOnly(), New(Production, 5*time.Second)
+	for name, head := range map[string]string{
+		"upgrade": "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: x\r\n\r\n",
+		"bare":    "HTTP/1.1 101 Switching Protocols\r\n\r\n",
+	} {
+		for client, get := range map[string]func(string) *Failure{
+			"guarded": func(u string) *Failure { return guardedGet(strictAllowed, u) },
+			"built-in": func(u string) *Failure {
+				_, f := builtIn.do(context.Background(), http.MethodGet, u, nil, nil)
+				return f
+			},
+		} {
+			t.Run(client+" "+name, func(t *testing.T) {
+				closed, release := make(chan struct{}), make(chan struct{})
+				s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					conn, _, err := w.(http.Hijacker).Hijack()
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					defer conn.Close()
+					_, _ = conn.Write([]byte(head))
+					go func() { <-release; conn.Close() }()
+					// Silent until the client hangs up.
+					_, _ = conn.Read(make([]byte, 1))
+					close(closed)
+				}))
+				defer s.Close()
+				defer close(release)
+
+				done := make(chan *Failure, 1)
+				go func() { done <- get(s.URL) }()
+				select {
+				case f := <-done:
+					wantReason(t, f, "provider_status")
+				case <-time.After(3 * time.Second):
+					t.Fatal("the request hangs")
+				}
+				select {
+				case <-closed:
+				case <-time.After(3 * time.Second):
+					t.Fatal("the connection is left open")
+				}
+			})
+		}
 	}
 }

@@ -16,9 +16,12 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/rabbicse/chabi/src/internal/netguard"
 )
 
 // Egress relaxes the rules for tenant-named URLs, for tests. The zero value is
@@ -38,39 +41,9 @@ const maxIssuerLen = 255
 
 var errAddressBlocked = errors.New("social: address not allowed")
 
-// nonPublic are the ranges PublicAddress refuses on top of the ones netip
-// names.
-var nonPublic = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),
-	netip.MustParsePrefix("100.64.0.0/10"),
-	netip.MustParsePrefix("192.0.0.0/24"),
-	netip.MustParsePrefix("192.0.2.0/24"),
-	netip.MustParsePrefix("198.18.0.0/15"),
-	netip.MustParsePrefix("198.51.100.0/24"),
-	netip.MustParsePrefix("203.0.113.0/24"),
-	netip.MustParsePrefix("240.0.0.0/4"),
-	netip.MustParsePrefix("64:ff9b::/96"),
-	netip.MustParsePrefix("64:ff9b:1::/48"),
-	netip.MustParsePrefix("2001:db8::/32"),
-	netip.MustParsePrefix("2002::/16"),
-}
-
-// PublicAddress reports whether a is an address on the public internet.
-func PublicAddress(a netip.Addr) bool {
-	a = a.Unmap()
-	// A prefix never contains a zoned address, so a zone would pass the list.
-	if !a.IsValid() || a.Zone() != "" || a.IsUnspecified() || a.IsLoopback() || a.IsPrivate() ||
-		a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsInterfaceLocalMulticast() ||
-		a.IsMulticast() {
-		return false
-	}
-	for _, p := range nonPublic {
-		if p.Contains(a) {
-			return false
-		}
-	}
-	return true
-}
+// PublicAddress reports whether a is an address on the public internet, by the
+// rule in netguard.
+func PublicAddress(a netip.Addr) bool { return netguard.Public(a) }
 
 // checkURL reports whether raw is a URL the guarded client may be asked for.
 func (c *Client) checkURL(raw string, max int) bool {
@@ -83,6 +56,12 @@ func (c *Client) checkURL(raw string, max int) bool {
 	}
 	if u.Scheme != "https" && (u.Scheme != "http" || !c.egress.AllowHTTP) {
 		return false
+	}
+	// url.Parse takes any digits as a port.
+	if p := u.Port(); p != "" {
+		if n, err := strconv.ParseUint(p, 10, 16); err != nil || n == 0 {
+			return false
+		}
 	}
 	return u.Opaque == "" && u.Host != "" && u.Hostname() != "" && u.User == nil && u.Fragment == ""
 }
@@ -128,6 +107,9 @@ func (c *Client) newGuarded(timeout time.Duration) *http.Client {
 			MaxResponseHeaderBytes: 64 << 10,
 			TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12},
 			ForceAttemptHTTP2:      true,
+			// Tenants name the hosts, so idle connections must not pile up.
+			IdleConnTimeout: 30 * time.Second,
+			MaxIdleConns:    100,
 		},
 	}
 }

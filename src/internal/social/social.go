@@ -196,6 +196,8 @@ func (c *Client) doWith(hc *http.Client, ctx context.Context, method, endpoint s
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		return nil, fail("provider_redirect")
 	}
+	// This also refuses 101, whose body is the raw connection: no timeout
+	// interrupts reading it, so nothing may read it before this.
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return nil, fail("provider_status")
 	}
