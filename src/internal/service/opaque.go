@@ -172,6 +172,7 @@ func (s *Service) OPAQUELoginFinish(ctx context.Context, app *domain.Application
 	if err := s.checkIssuance(app, m); err != nil {
 		return nil, nil, err
 	}
+	m.answersUser = true
 	u, m, err := s.verifyOPAQUE(ctx, app, loginID, ke3, m)
 	if err != nil {
 		return nil, nil, err

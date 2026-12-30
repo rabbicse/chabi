@@ -148,7 +148,8 @@ type Meta struct {
 	// before its first step; nil when it is the one the user signs in to.
 	tokenFor *domain.Application
 	// answersUser is set by a sign-in that answers with the user, for the step
-	// that follows to make view before it uses anything up (prepareView).
+	// that completes it to make view before it uses anything up or records the
+	// sign-in (prepareView).
 	answersUser bool
 	view        *UserView
 	// recoveryCodes are the codes of an enrolment this sign-in finished, to
