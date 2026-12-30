@@ -505,6 +505,17 @@ func testIdentityProviderOIDCFields(t *testing.T, f fixture) {
 	must(t, f.st.PutIdentityProvider(ctx, first, store.PutCondition{}))
 	check("put", first)
 
+	// The store keeps its own copy of the scopes: a caller that changes its
+	// slice, given to Put or returned by Get, does not change the record.
+	given := f.genericIdP(tn.ID, "own-copy")
+	must(t, f.st.PutIdentityProvider(ctx, given, store.PutCondition{}))
+	given.Scopes[0] = "changed"
+	check("changed after Put", f.genericIdP(tn.ID, "own-copy"))
+	read, err := f.st.GetIdentityProvider(ctx, tn.ID, "own-copy")
+	must(t, err)
+	read.Scopes[0] = "changed"
+	check("changed after Get", f.genericIdP(tn.ID, "own-copy"))
+
 	// Every kind of update writes the new fields.
 	conditional := change(first, 1)
 	must(t, f.st.PutIdentityProvider(ctx, conditional, store.PutCondition{Expect: first.UpdatedAt}))
