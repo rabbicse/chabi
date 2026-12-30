@@ -3,9 +3,10 @@
 //
 // It supports exactly what Chabi issues: compact JWS with RSASSA-PKCS1-v1_5
 // and SHA-256, SHA-384 or SHA-512 (RS256, RS384 and RS512, the default).
-// "none", HMAC and every other algorithm are rejected outright, which removes
-// the algorithm-confusion class of attacks by construction. A key published
-// for one algorithm never verifies another.
+// DPoP proofs, and only those, are verified with ES256 by VerifyDPoP. For
+// tokens, "none", HMAC and every other algorithm are rejected outright, which
+// removes the algorithm-confusion class of attacks by construction. A key
+// published for one algorithm never verifies another.
 package jwt
 
 import (
@@ -84,6 +85,10 @@ type Claims struct {
 	// Scope is set on a client-credentials token that carries permissions:
 	// the names in Permissions, joined with spaces.
 	Scope string `json:"scope,omitempty"`
+	// Confirmation binds a sender-constrained token to a client's key. Verify
+	// does not check it: whoever accepts the token must ask for a DPoP proof
+	// made with that key.
+	Confirmation *Confirmation `json:"cnf,omitempty"`
 
 	// TokenUse is "access" for access tokens and "id" for OpenID Connect ID
 	// tokens. Both are signed by the same keys for the same audience, so an
