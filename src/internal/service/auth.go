@@ -842,7 +842,7 @@ func (s *Service) Introspect(ctx context.Context, app *domain.Application, token
 		SessionID: c.SessionID, Issuer: c.Issuer, ExpiresAt: c.ExpiresAt, IssuedAt: c.IssuedAt,
 		Audience: []string(c.Audience), NotBefore: c.NotBefore, TokenID: c.ID, TokenType: "Bearer"}
 	if c.SessionID == "" {
-		// Client-credentials token: valid while its application is.
+		// Client-credentials token: valid while its application and tenant are.
 		owner, err := s.store.GetApplicationByClientID(ctx, c.ClientID)
 		if errors.Is(err, domain.ErrNotFound) {
 			return inactive, nil

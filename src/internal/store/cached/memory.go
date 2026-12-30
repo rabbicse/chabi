@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -48,7 +49,7 @@ type Memory struct {
 	entries map[memoryKey]*list.Element
 	// byExpiry holds the same entries, the one that expires first in front.
 	byExpiry *list.List
-	bytes    int // the size of the records held
+	bytes    int // the size of the records and keys held
 	// writes counts the writes that have ended. A load during which it changed
 	// may have read an old record, so its result is not kept.
 	writes uint64
@@ -65,6 +66,9 @@ type memoryEntry struct {
 	// The tenant and ID of an application, to find the copy by.
 	tenantID, appID string
 }
+
+// size is what an entry counts towards the limits.
+func (e *memoryEntry) size() int { return len(e.raw) + len(e.key.id) }
 
 // NewMemory returns st with a memory cache for Lookup.
 func NewMemory(st store.Store, opt MemoryOptions) *Memory {
@@ -146,9 +150,12 @@ func (m *Memory) get(key memoryKey) []byte {
 // put keeps a copy that was loaded after the given number of writes, unless a
 // write has ended since or the record is too large.
 func (m *Memory) put(e *memoryEntry, writes uint64) {
-	if len(e.raw) > maxRecordBytes || len(e.raw) > m.maxBytes {
+	if e.size() > maxRecordBytes || e.size() > m.maxBytes {
 		return
 	}
+	// The caller's ID can be a slice of a whole request body, which keeping it
+	// would keep alive.
+	e.key.id = strings.Clone(e.key.id)
 	if e.key.kind == ApplicationKind {
 		var rec struct {
 			ID       string `json:"id"`
@@ -166,7 +173,7 @@ func (m *Memory) put(e *memoryEntry, writes uint64) {
 	}
 	m.removeExpired()
 	m.remove(m.entries[e.key])
-	for len(m.entries) >= m.opt.MaxEntries || m.bytes+len(e.raw) > m.maxBytes {
+	for len(m.entries) >= m.opt.MaxEntries || m.bytes+e.size() > m.maxBytes {
 		m.remove(m.byExpiry.Front())
 	}
 	// Loads can end out of order, but rarely by much, so look from the back.
@@ -179,7 +186,7 @@ func (m *Memory) put(e *memoryEntry, writes uint64) {
 	} else {
 		m.entries[e.key] = m.byExpiry.InsertAfter(e, after)
 	}
-	m.bytes += len(e.raw)
+	m.bytes += e.size()
 }
 
 // removeExpired frees every copy that has expired, whatever its key. The
@@ -198,7 +205,7 @@ func (m *Memory) remove(el *list.Element) {
 	}
 	e := m.byExpiry.Remove(el).(*memoryEntry)
 	delete(m.entries, e.key)
-	m.bytes -= len(e.raw)
+	m.bytes -= e.size()
 }
 
 // forgetApp removes the copy of an application known only by its ID, and keeps

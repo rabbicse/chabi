@@ -266,8 +266,8 @@ In rare cases, [an old copy can then be used](../deployment.md#if-redis-fails) f
 when their copy expires, after up to `CHABI_MEMORY_CACHE_TTL`.
 
 This timing is for user tokens. A client credentials token has no session. Introspection
-reports it as active while its application is active, and Chabi's user and management
-APIs never accept it.
+reports it as active while its application and its tenant are active, and Chabi's user
+and management APIs never accept it.
 
 By default, locally checked user tokens keep working for **up to 15 minutes** after one
 of these changes. Each application can have a different access-token lifetime. Use

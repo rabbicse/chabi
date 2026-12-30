@@ -247,7 +247,7 @@ There is a single `store.Store` interface, with these properties:
   MongoDB store returns the same errors.
 - **One conformance suite** (`storetest`) runs against the memory store, SQLite, MySQL,
   MongoDB, PostgreSQL, and PostgreSQL through PgBouncer in transaction-pooling mode. It also runs
-  with the cache in both modes. A new backend must pass it.
+  with the Redis cache in both modes, and with the memory cache. A new backend must pass it.
 
 **Cached reads are kept apart.** `cached.Store` (Redis) and `cached.Memory` (the
 instance's own memory) can add a cache to any store, one at a time, but their own methods

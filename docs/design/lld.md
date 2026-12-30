@@ -1696,7 +1696,9 @@ Instances do not tell each other about writes: a copy expires by itself. See
 [what this means](../deployment.md#memory-cache).
 
 A tenant's administrator decides how large an application is, so the cache is bounded in
-bytes as well as in records: at most 10,000 records and 64 MiB, and no record over 64 KiB.
+bytes as well as in records: at most 10,000 records and 64 MiB of encoded records and keys,
+and no record over 64 KiB. A key is a copy of the ID, because the caller's string can be a
+slice of a large request body.
 The entries are also listed by expiry time. Every lookup and fill first frees the expired
 ones, whatever their key, and a full cache then drops the one that expires soonest.
 

@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/service/ssotest"
@@ -398,6 +399,51 @@ func TestMemoryExpiredCopiesGoBeforeLiveOnes(t *testing.T) {
 	appBy(t, s, "client-4")
 	if n := e.reads(func() { appBy(t, s, "client-2"); appBy(t, s, "client-3"); appBy(t, s, "client-4") }); n != 0 {
 		t.Errorf("%d live records were evicted while an expired one could go", n)
+	}
+}
+
+// On a form endpoint the ID can be a slice of the whole request body, which a
+// stored key must not keep alive.
+func TestMemoryKeysDoNotKeepTheCallersString(t *testing.T) {
+	e := newEnv(t)
+	s := e.local(e.db, 0)
+	body := strings.Repeat("client-1&ten_1&", 1<<16)
+	clientID, tenantID := body[:len("client-1")], body[len("client-1&"):len("client-1&ten_1")]
+	appBy(t, s, clientID)
+	tenantBy(t, s, tenantID)
+	ids := s.StoredIDs()
+	if len(ids) != 4 { // each of the two records, in the map and in the list
+		t.Fatalf("stored IDs: %q", ids)
+	}
+	for _, id := range ids {
+		from := clientID
+		if id == tenantID {
+			from = tenantID
+		}
+		if unsafe.StringData(id) == unsafe.StringData(from) {
+			t.Errorf("the key %q still points into the caller's string", id)
+		}
+	}
+}
+
+func TestMemoryByteBudgetCountsKeys(t *testing.T) {
+	e := newEnv(t)
+	s := e.local(e.db, 0)
+	appBy(t, s, "client-1")
+	tenantBy(t, s, "ten_1")
+	if got, want := s.Bytes(), s.RecordBytes()+len("client-1")+len("ten_1"); got != want {
+		t.Errorf("%d bytes counted, want %d", got, want)
+	}
+	// Removing an entry gives back all of it.
+	if err := s.DeleteApplication(t.Context(), "ten_1", "app_1"); err != nil {
+		t.Fatal(err)
+	}
+	e.clock.Advance(memoryTTL)
+	if _, err := s.Lookup().GetApplicationByClientID(t.Context(), "client-1"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("got %v", err)
+	}
+	if n := s.Bytes(); n != 0 {
+		t.Errorf("%d bytes counted for an empty cache", n)
 	}
 }
 
