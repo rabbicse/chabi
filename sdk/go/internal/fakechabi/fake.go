@@ -127,6 +127,8 @@ type Chabi struct {
 	refreshTokens map[string]*refreshToken
 	codes         map[string]*grant
 	devices       map[string]string // device token -> ID
+	// invitationUsed says that InvitationToken has been accepted.
+	invitationUsed bool
 }
 
 type failure struct {
@@ -540,9 +542,11 @@ func next[T any](lists map[string][]T, route string) (first T, ok bool) {
 // members are what each JSON route reads. Chabi refuses a body with any other member
 // (400 invalid_json; src/internal/httpapi/respond.go, decode), and so does the fake.
 var members = map[string][]string{
-	Register: {"client_id", "client_secret", "email", "password", "name", "fields"},
-	Me:       {"name", "fields"},
-	Login:    {"client_id", "client_secret", "email", "password", "device_token"},
+	Register:          {"client_id", "client_secret", "email", "password", "name", "fields"},
+	Me:                {"name", "fields"},
+	InspectInvitation: {"client_id", "client_secret", "token"},
+	AcceptInvitation:  {"client_id", "client_secret", "token", "password", "name", "fields"},
+	Login:             {"client_id", "client_secret", "email", "password", "device_token"},
 	LoginMFA: {
 		"client_id", "client_secret", "mfa_token", "mfa_code", "webauthn_challenge_id", "webauthn_credential",
 		"device_token", "remember_device",
@@ -586,18 +590,20 @@ func (c *Chabi) answer(r *http.Request, body map[string]any, badBody bool) *answ
 	}
 
 	handler := map[string]func(*http.Request, map[string]any) *answer{
-		"GET " + JWKS:         c.jwks,
-		"POST " + Register:    c.register,
-		"POST " + Login:       c.login,
-		"POST " + LoginMFA:    c.loginMFA,
-		"POST " + Refresh:     c.refresh,
-		"POST " + Logout:      c.logout,
-		"POST " + Introspect:  c.introspect,
-		"GET " + Me:           c.me,
-		"PATCH " + Me:         c.updateMe,
-		"GET " + SignUpFields: c.signUpFields,
-		"POST " + Authorize:   c.authorize,
-		"POST " + Token:       c.token,
+		"GET " + JWKS:               c.jwks,
+		"POST " + Register:          c.register,
+		"POST " + Login:             c.login,
+		"POST " + LoginMFA:          c.loginMFA,
+		"POST " + Refresh:           c.refresh,
+		"POST " + Logout:            c.logout,
+		"POST " + Introspect:        c.introspect,
+		"GET " + Me:                 c.me,
+		"PATCH " + Me:               c.updateMe,
+		"GET " + SignUpFields:       c.signUpFields,
+		"POST " + Authorize:         c.authorize,
+		"POST " + Token:             c.token,
+		"POST " + InspectInvitation: c.inspectInvitation,
+		"POST " + AcceptInvitation:  c.acceptInvitation,
 	}[r.Method+" "+route]
 	if handler == nil {
 		if a := c.groups(r, body, badBody); a != nil {

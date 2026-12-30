@@ -564,7 +564,7 @@ func shorten(text string) string {
 var publicMembers = map[string]bool{
 	"client_id": true, "email": true, "name": true, "redirect_uri": true, "scope": true, "grant_type": true, "response_type": true,
 	"code_challenge": true, "code_challenge_method": true,
-	"description": true, "limit": true, "offset": true,
+	"description": true, "limit": true, "offset": true, "status": true, "expires_in_seconds": true,
 }
 
 // secrets are the values a request sent that no error may show. kept are those that the application

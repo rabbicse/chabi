@@ -38,6 +38,13 @@ func sharedCases(t *testing.T) (cases struct {
 		Name, Bearer, Path string
 		Shown              bool
 	} `json:"error_paths"`
+	Requests []struct {
+		Name, Method, Path, Message string
+		Body                        json.RawMessage
+		MessageShown                bool   `json:"message_shown"`
+		RequestID                   string `json:"request_id"`
+		RequestIDShown              bool   `json:"request_id_shown"`
+	}
 	Fields struct {
 		Malformed []string
 		Repeats   []struct {
@@ -61,7 +68,7 @@ func sharedCases(t *testing.T) (cases struct {
 		t.Fatal(err)
 	}
 	if len(cases.Paths.Refused) == 0 || len(cases.Paths.Sent) == 0 || len(cases.IDs.Refused) == 0 || len(cases.Repeats) == 0 ||
-		len(cases.NoRepeats) == 0 || len(cases.ErrorPaths) == 0 || len(cases.Fields.Malformed) == 0 || len(cases.Fields.Repeats) == 0 ||
+		len(cases.NoRepeats) == 0 || len(cases.ErrorPaths) == 0 || len(cases.Requests) == 0 || len(cases.Fields.Malformed) == 0 || len(cases.Fields.Repeats) == 0 ||
 		len(cases.Fields.Bodies) == 0 || len(cases.Fields.RequestIDs) == 0 {
 		t.Fatal("a part of the shared cases is missing")
 	}
@@ -130,6 +137,27 @@ func TestSharedErrorPaths(t *testing.T) {
 		path, _, _ := strings.Cut(c.Path, "?")
 		if e := failed(t, err, ErrUnavailable, CodeUnavailable); strings.Contains(e.Error(), path) != c.Shown {
 			t.Errorf("%s: got %v", c.Name, e)
+		}
+	}
+}
+
+func TestSharedRequests(t *testing.T) {
+	for _, c := range sharedCases(t).Requests {
+		r := request{method: c.Method, path: c.Path}
+		if c.Body != nil {
+			r.json = c.Body
+		}
+		answer := must(json.Marshal(map[string]any{"error": map[string]any{"code": "invalid_input", "message": c.Message}, "meta": map[string]any{"request_id": c.RequestID}}))(t)
+		_, err := mustTransport(t, "https://id.example.com", httpOptions{client: canned(400, nil, string(answer))}).call(t.Context(), r)
+		message, id := "status 400; the message repeats a secret of the request and is not shown", ""
+		if c.MessageShown {
+			message = c.Message
+		}
+		if c.RequestIDShown {
+			id = c.RequestID
+		}
+		if e := failed(t, err, ErrAPI, CodeInvalidInput); e.Message != message || e.RequestID != id {
+			t.Errorf("%s: got the message %q and the request ID %q", c.Name, e.Message, e.RequestID)
 		}
 	}
 }

@@ -75,6 +75,11 @@ func callsOf(t *testing.T, c *fakechabi.Chabi, client *ConfidentialClient) []con
 			_, err := client.Register(ctx, Registration{Email: "new@example.com", Password: NewSecret(goodPassword)})
 			return err
 		}, true, false, map[string]any{"email": "new@example.com", "password": goodPassword}},
+		{fakechabi.InspectInvitation, func(ctx context.Context) error { _, err := client.InspectInvitation(ctx, invitationToken); return err }, true, false, map[string]any{"token": fakechabi.InvitationToken}},
+		{fakechabi.AcceptInvitation, func(ctx context.Context) error {
+			_, err := client.AcceptInvitation(ctx, InvitationAcceptance{Token: invitationToken, Password: invitedPassword})
+			return err
+		}, true, false, map[string]any{"token": fakechabi.InvitationToken, "password": invitedPassword.Reveal()}},
 		{fakechabi.Login, func(ctx context.Context) error { _, err := client.Login(ctx, credentialsOf(c.User)); return err }, true, false, password},
 		{fakechabi.LoginMFA, func(ctx context.Context) error {
 			_, err := client.LoginMFA(ctx, MFAStep{Token: mfaToken, Code: NewSecret(c.MFAUser.MFACode)})
@@ -134,10 +139,10 @@ func TestTheConfidentialClientUsesHTTPBasic(t *testing.T) {
 	if body := lastTo(t, c, fakechabi.Authorize).Body; body["client_id"] != c.ClientID {
 		t.Errorf("asked for a code with %v", body)
 	}
-	for _, name := range []string{"Register", "Login", "LoginMFA", "Introspect", "Profile", "UpdateProfile", "SignUpFields", "Refresh", "Logout", "Authorize", "ExchangeCode", "ClientCredentials", "Request"} {
+	for _, name := range []string{"Register", "Login", "LoginMFA", "Introspect", "InspectInvitation", "AcceptInvitation", "Profile", "UpdateProfile", "SignUpFields", "Refresh", "Logout", "Authorize", "ExchangeCode", "ClientCredentials", "Request"} {
 		methods[name] = true
 	}
-	for _, g := range groupCalls() { // see groups_test.go
+	for _, g := range managementCalls() { // see groups_test.go and invitations_test.go
 		methods[g.name] = true
 	}
 	for m := range reflect.TypeFor[*ConfidentialClient]().Methods() {
