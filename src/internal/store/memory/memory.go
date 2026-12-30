@@ -41,6 +41,7 @@ type Store struct {
 	extIdentities      map[string]*domain.ExternalIdentity   // by ID
 	extLogins          map[string]*domain.ExternalLogin      // by ID
 	idempotency        map[string]*domain.IdempotencyRecord  // by ID
+	webhookEndpoints   map[string]*domain.WebhookEndpoint    // by ID
 	audit              []*domain.AuditEvent
 }
 
@@ -73,6 +74,7 @@ func New() *Store {
 		extIdentities:      map[string]*domain.ExternalIdentity{},
 		extLogins:          map[string]*domain.ExternalLogin{},
 		idempotency:        map[string]*domain.IdempotencyRecord{},
+		webhookEndpoints:   map[string]*domain.WebhookEndpoint{},
 	}
 }
 

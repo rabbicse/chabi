@@ -99,6 +99,49 @@ type AuditFilter struct {
 	Until   time.Time
 }
 
+// WebhookResult is the outcome of one delivery attempt, as
+// RecordWebhookResult applies it to the endpoint. A failure disables an active
+// endpoint that has been failing since DisableIfFailingSince or longer and has
+// MinFailures or more in a row; a zero DisableIfFailingSince never does.
+type WebhookResult struct {
+	Success               bool
+	At                    time.Time
+	DisableIfFailingSince time.Time
+	MinFailures           int
+}
+
+// Webhooks is the persistence of webhooks. It is not part of Store until every
+// backend has it (webhooks plan Task 14 embeds it).
+//
+// Every method that takes a tenant ID matches it exactly: "" selects
+// server-wide records only, never a tenant's, and the other way round.
+type Webhooks interface {
+	// CreateWebhookEndpoint returns domain.ErrNotFound if e.TenantID is set
+	// and there is no such tenant, and domain.ErrConflict on a duplicate ID.
+	CreateWebhookEndpoint(ctx context.Context, e *domain.WebhookEndpoint) error
+	GetWebhookEndpoint(ctx context.Context, tenantID, id string) (*domain.WebhookEndpoint, error)
+	ListWebhookEndpoints(ctx context.Context, tenantID string, p Page) ([]*domain.WebhookEndpoint, int, error)
+	// ListActiveWebhookEndpoints returns the active endpoints of the tenant
+	// and the active server-wide ones.
+	ListActiveWebhookEndpoints(ctx context.Context, tenantID string) ([]*domain.WebhookEndpoint, error)
+	// UpdateWebhookEndpoint writes URL, Description, EventTypes, Secret,
+	// PreviousSecret, PreviousSecretUntil, Status, DisabledReason and
+	// UpdatedAt, never the failure fields. It is compare-and-swap on expect,
+	// as the updates of Store are.
+	UpdateWebhookEndpoint(ctx context.Context, e *domain.WebhookEndpoint, expect time.Time) error
+	// ClearWebhookFailures zeroes ConsecutiveFailures and FailingSince.
+	ClearWebhookFailures(ctx context.Context, tenantID, id string) error
+	// RecordWebhookResult applies one attempt. A success zeroes
+	// ConsecutiveFailures, clears FailingSince and sets LastSuccessAt. A
+	// failure counts up atomically, sets FailingSince if empty and
+	// LastFailureAt, and then disables the endpoint as WebhookResult says, in
+	// one conditional write that also sets UpdatedAt. disabled is true for
+	// exactly the caller whose write did that.
+	RecordWebhookResult(ctx context.Context, tenantID, id string, r WebhookResult) (disabled bool, err error)
+	// DeleteWebhookEndpoint also deletes the endpoint's deliveries.
+	DeleteWebhookEndpoint(ctx context.Context, tenantID, id string) error
+}
+
 // Lookup holds the reads that sign-in makes on almost every request. It may
 // return a cached copy that is slightly out of date, so never change a record
 // from a Lookup and write it back: that could undo someone else's change.
