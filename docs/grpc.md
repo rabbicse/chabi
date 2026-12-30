@@ -663,7 +663,8 @@ New. They work as in the [REST API](api.md#conditional-requests), with fields in
 headers.
 
 - **`etag`** is a field of `Tenant`, `Application`, `User`, `Role`, `Group`, `Webhook` and
-  `IdentityProvider`, a quoted string.
+  `IdentityProvider`, a quoted string. In the answer of `FinishOPAQUERegister` (experimental) it is
+  that of the answer, not of the stored user: read the user before a conditional update.
 - **`optional string if_match`** is on `UpdateTenant`, `UpdateApplication`, `UpdateUser`,
   `UpdateRole`, `UpdateGroup`, `SetRolePermissions`, `UpdateMe`, `UpdateWebhook` and
   `SetIdentityProvider`. Send an `etag` you read, a comma-separated list, or `"*"`. A stale tag

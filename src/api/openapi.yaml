@@ -285,7 +285,9 @@ paths:
         When the server requires email verification (`CHABI_REQUIRE_EMAIL_VERIFICATION=true`),
         registering an address that already has an account returns the same `201` response
         with a placeholder user that is not stored, and the owner of the address is emailed
-        instead, so the endpoint does not reveal which addresses are registered. Otherwise
+        instead, so this answer does not say which addresses are registered (a sign-in after it,
+        with the password just chosen, still can: `email_not_verified` for a new address,
+        `invalid_credentials` for a taken one). Otherwise
         the conflict is reported as `409 email_taken`.
 
         When the tenant has closed sign-up (`sign_up` is `invited`, see `TenantPolicy`),

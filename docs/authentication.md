@@ -1955,13 +1955,17 @@ t=3, m=65536 KiB and p=4. Binary fields are base64url without padding.
   `login_id` works once, whether or not the proof was right.
 - **The `registration_id` of a sign-up works once,** whether the address was new or taken. It is
   used up when the finish passes the checks of the request itself (sign-up is open, the
-  `registration_id` and the `record` are valid). Every later finish answers `400 invalid_input`.
+  `registration_id` and the `record` are valid). Every later finish answers `400 invalid_input`,
+  or `403 sign_up_closed` once the tenant has closed sign-up.
   If a finish fails after that, with a `5xx` or `409 conflict`, or its answer is lost, start the
-  sign-up again.
+  sign-up again. If the first finish had created the account, that is a taken address: sign in,
+  or reset the password, and do not rely on the ID in the answer.
 - **The user in the answer to a sign-up has the same `updated_at` as `created_at`,** also when the
   stored user has a later one. With required email verification, a later one would show that the
   address was new. The `etag` in the GraphQL and gRPC answers is that of the user in the answer,
   so read the user before you send an `If-Match`.
+- **Only the answer to the sign-up is alike** for a new address and a taken one. A sign-in after
+  it [still shows the difference](security.md#known-trade-offs).
 - **Each start counts as a failed attempt until the proof is right,** because the answer
   to it lets the client check one password guess. A right proof resets the count, even
   when the sign-in is then refused (`account_disabled`, `email_not_verified`). A locked

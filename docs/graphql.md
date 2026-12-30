@@ -244,7 +244,9 @@ The tag of `me` is the profile's: it covers the user and their live roles and
 permissions, and changes when a role is assigned, a role's permissions change, or a group
 gives the user other roles or permissions. It is
 `Profile.etag`. `updateMe` returns a `User`, and only there `User.etag` is the profile
-tag, so you can pass it back as `ifMatch`; everywhere else `User.etag` is the plain user
+tag, so you can pass it back as `ifMatch`. The `etag` in the answer of `finishOpaqueRegister`
+(experimental) is that of the answer, not of the stored user: read the user before a
+conditional update. Everywhere else `User.etag` is the plain user
 tag, the one `updateUser` compares. A user's tag also changes when they sign in
 (`lastLoginAt` is part of it), and setting a role's permissions changes the role's
 `updatedAt` and tag.

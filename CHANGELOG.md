@@ -121,7 +121,18 @@ breaking changes; they are marked **Breaking**.
     finish answers `invalid_input`, also where it answered `email_taken` before, and after the user
     was deleted. If a finish fails with a `5xx` or `409 conflict`, start the sign-up again.
   - There is no new migration: a used `registration_id` is kept, as a hash, in the table of used DPoP
-    proofs. During a rolling upgrade, instances on the old version still answer as before.
+    proofs. During a rolling upgrade, instances on the old version still answer as before, and a
+    sign-up finished on an old instance can be finished again on a new one, as for a taken address:
+    no second user is made.
+- **`created_at` in the answer to a sign-up is read at the same point for a new address and a taken
+  one,** at registration with a password and at OPAQUE sign-up. With
+  `CHABI_REQUIRE_EMAIL_VERIFICATION=true`, it was read a little later for a taken address, after
+  Chabi had looked the account up. The difference was less than a millisecond in a test with SQLite
+  on one machine.
+- The documents said that registration does not reveal who has an account when email verification is
+  required. That is true only of the answer to the registration: a sign-in after it, with the
+  password just chosen, still shows whether the address was new. They now say so. See [known
+  trade-offs](docs/security.md#known-trade-offs).
 
 ## [0.3.0] - 2026-12-30
 
