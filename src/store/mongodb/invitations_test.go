@@ -360,6 +360,134 @@ func TestMongoInvitationPurgeAfterCrash(t *testing.T) {
 	}
 }
 
+// TestMongoInvitationFailedRecovery: an acceptance that cannot find out whether
+// an earlier one created its user leaves that to the next call. The look for the
+// earlier user fails because their document cannot be decoded for a while.
+func TestMongoInvitationFailedRecovery(t *testing.T) {
+	st, s := stoppable(t)
+	ctx := t.Context()
+	// checkAndSettle has the second acceptance fail, and then a revoke find the
+	// invitation accepted with the user of the first.
+	checkAndSettle := func(t *testing.T, inv *domain.Invitation, first store.InvitationAcceptance, second func() error) {
+		t.Helper()
+		created := func(v any) {
+			t.Helper()
+			must(t, update(ctx, st.users, owned(inv.TenantID, first.User.ID), set(eq("created_at", v))))
+		}
+		created("not a time")
+		err := second()
+		for _, known := range []error{nil, domain.ErrConflict, domain.ErrNotFound, store.ErrInvitationBusy} {
+			if errors.Is(err, known) {
+				t.Fatalf("the second acceptance: got %v, want the error of the look for the earlier user", err)
+			}
+		}
+		// The claim is still there but has run out, and names the first user only.
+		if n := count(t, st.invitations, bson.D{eq("_id", inv.ID), eq("claim_token", bson.D{eq("$ne", nil)}),
+			eq("claim_until", now.Add(time.Minute)), eq("claimed_user_ids", bson.A{first.User.ID})}); n != 1 {
+			t.Fatal("the claim was given back although an earlier user may exist")
+		}
+		created(first.User.CreatedAt)
+		wantErr(t, "a revoke", st.RevokeInvitation(ctx, inv.TenantID, inv.ID, now.Add(time.Minute)), domain.ErrNotFound)
+		wantAccepted(t, st, inv, first)
+	}
+
+	t.Run("before the insert", func(t *testing.T) {
+		inv := invite(t, st)
+		first := acceptance(inv, now)
+		resume := s.run(t, afterUser, accept(t, st, first))
+		checkAndSettle(t, inv, first, accept(t, st, acceptance(inv, now.Add(time.Minute))))
+		must(t, resume())
+		wantAccepted(t, st, inv, first)
+	})
+
+	t.Run("after a duplicate", func(t *testing.T) {
+		inv := invite(t, st)
+		first := acceptance(inv, now)
+		resumeFirst := s.run(t, beforeUser, accept(t, st, first))
+		resumeSecond := s.run(t, beforeUser, accept(t, st, acceptance(inv, now.Add(time.Minute))))
+		resumeFirst = s.run(t, beforeClose, resumeFirst)
+		checkAndSettle(t, inv, first, resumeSecond)
+		must(t, resumeFirst())
+		wantAccepted(t, st, inv, first)
+	})
+}
+
+// TestMongoInvitationDuplicateIsRecovered: the user of the first acceptance is
+// inserted after the second one has looked for them. The second finds them when
+// its own insert is refused, and closes the invitation with them.
+func TestMongoInvitationDuplicateIsRecovered(t *testing.T) {
+	st, s := stoppable(t)
+	inv := invite(t, st)
+	first := acceptance(inv, now)
+	resumeFirst := s.run(t, beforeUser, accept(t, st, first))
+	var out store.InvitationOutcome
+	resumeSecond := s.run(t, beforeUser, func() (err error) {
+		out, err = st.AcceptInvitation(t.Context(), acceptance(inv, now.Add(time.Minute)))
+		return err
+	})
+	resumeFirst = s.run(t, beforeClose, resumeFirst)
+	wantErr(t, "the second acceptance", resumeSecond(), domain.ErrConflict)
+	if out.RecoveredUserID != first.User.ID {
+		t.Fatalf("recovered user %q, want %q", out.RecoveredUserID, first.User.ID)
+	}
+	wantAccepted(t, st, inv, first)
+	must(t, resumeFirst())
+	wantAccepted(t, st, inv, first)
+}
+
+// TestMongoInvitationLateUser: a resend drops the claim of an acceptance that
+// had no user yet. The user is inserted after that, and the acceptance stops.
+// The invitation has no claim any more, but a revoke and a purge still find the
+// user.
+func TestMongoInvitationLateUser(t *testing.T) {
+	st, s := stoppable(t)
+	ctx := t.Context()
+	at := now.Add(2 * time.Minute)
+	for name, settle := range map[string]func(t *testing.T, inv *domain.Invitation){
+		"revoke": func(t *testing.T, inv *domain.Invitation) {
+			wantErr(t, "the revoke", st.RevokeInvitation(ctx, inv.TenantID, inv.ID, at), domain.ErrNotFound)
+		},
+		"purge": func(t *testing.T, inv *domain.Invitation) {
+			if n, err := st.PurgeInvitations(ctx, at); err != nil || n != 0 {
+				t.Fatalf("purge: %d deleted, %v", n, err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inv := invite(t, st)
+			a := acceptance(inv, now)
+			resume := s.run(t, beforeUser, accept(t, st, a))
+			again := *inv
+			again.TokenHash, again.UpdatedAt = security.NewID(), now.Add(time.Minute)
+			must(t, st.ResendInvitation(ctx, &again, inv.TokenHash))
+			resume = s.run(t, beforeClose, resume)
+			settle(t, inv)
+			wantAccepted(t, st, inv, a)
+			must(t, resume())
+			wantAccepted(t, st, inv, a)
+		})
+	}
+}
+
+// TestMongoInvitationGoneKeepsUser: the invitation was settled with the user and
+// purged a month later, before the acceptance went on. It must not delete an
+// account that has been in use since.
+func TestMongoInvitationGoneKeepsUser(t *testing.T) {
+	st, s := stoppable(t)
+	ctx := t.Context()
+	inv := invite(t, st)
+	a := acceptance(inv, now)
+	resume := s.run(t, afterUser, accept(t, st, a))
+	wantErr(t, "a revoke after the minute", st.RevokeInvitation(ctx, inv.TenantID, inv.ID, now.Add(time.Minute)), domain.ErrNotFound)
+	if n, err := st.PurgeInvitations(ctx, now.Add(domain.InvitationRetention)); err != nil || n != 1 {
+		t.Fatalf("purge: %d deleted, %v, want 1", n, err)
+	}
+	wantErr(t, "the acceptance", resume(), errInvitationGone)
+	if _, err := st.GetUser(ctx, inv.TenantID, a.User.ID); err != nil {
+		t.Fatalf("the user: %v", err)
+	}
+}
+
 // TestMongoInvitationSettledByOther: the acceptance finds that somebody has
 // closed the invitation with its user. That is a success, reported like any
 // other.
