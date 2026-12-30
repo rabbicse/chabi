@@ -95,7 +95,7 @@ func (a *api) StartOPAQUERegister(ctx context.Context, req *chabipb.StartOPAQUER
 	if err != nil {
 		return nil, err
 	}
-	reg, err := a.svc.OPAQUESignUpStart(ctx, app, req.GetEmail(), req.GetName(), req.GetRegistrationRequest(), meta(ctx))
+	reg, err := a.svc.OPAQUESignUpStart(ctx, app, service.OPAQUESignUpInput{Email: req.GetEmail(), Name: req.GetName()}, req.GetRegistrationRequest(), meta(ctx))
 	if err != nil {
 		return nil, err
 	}

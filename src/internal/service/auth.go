@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sort"
 	"strings"
@@ -179,6 +180,8 @@ type RegisterInput struct {
 	Email    string
 	Password string
 	Name     string
+	// Fields are the values of the tenant's fields, as JSON by name.
+	Fields map[string]json.RawMessage
 }
 
 // Register creates a user in the application's tenant.
@@ -196,27 +199,36 @@ func (s *Service) Register(ctx context.Context, app *domain.Application, in Regi
 	if err := s.checkSignUpOpen(ctx, app.TenantID); err != nil {
 		return nil, err
 	}
-	u, err := s.createUser(ctx, app.TenantID, in.Email, in.Password, in.Name, false)
+	n, err := s.checkNewUser(ctx, app.TenantID, in, editorUser)
+	if err != nil {
+		return nil, err
+	}
+	u, err := s.createUser(ctx, security.NewID(), app.TenantID, n)
 	if errors.Is(err, domain.ErrEmailTaken) && s.opt.RequireEmailVerification {
-		return s.registerTaken(ctx, app, in, m)
+		return s.registerTaken(ctx, app, n, m)
 	}
 	if err != nil {
 		return nil, err
 	}
+	s.registered(ctx, app, u, n, m)
+	return userViewFrom(u, n.fields.declared), nil
+}
+
+// registered audits a sign-up and sends the verification email.
+func (s *Service) registered(ctx context.Context, app *domain.Application, u *domain.User, n *newUser, m Meta) {
 	m.ActorType, m.ActorID = "user", u.ID
-	s.audit(ctx, u.TenantID, "user.registered", m, u.ID, map[string]string{"client_id": app.ClientID})
+	s.audit(ctx, u.TenantID, "user.registered", m, u.ID,
+		auditFields(map[string]string{"client_id": app.ClientID}, n.fields.names(n.values)))
 	s.sendVerification(ctx, u)
-	return s.userView(ctx, u)
 }
 
 // registerTaken handles a registration for an address that has an account.
 // The input was fully validated (and the password hashed, or the OPAQUE
 // upload checked) before the conflict was found, so the work done matches a
-// real sign-up.
-func (s *Service) registerTaken(ctx context.Context, app *domain.Application, in RegisterInput, m Meta) (*UserView, error) {
-	email, _ := normalizeEmail(in.Email)
-	name, _ := validateDisplayName("name", in.Name, false)
-	existing, err := s.store.GetUserByEmail(ctx, app.TenantID, email)
+// real sign-up. The answer has the values that were sent, as a new user's has;
+// the values of the account's owner are neither read nor changed.
+func (s *Service) registerTaken(ctx context.Context, app *domain.Application, n *newUser, m Meta) (*UserView, error) {
+	existing, err := s.store.GetUserByEmail(ctx, app.TenantID, n.email)
 	if err != nil {
 		return nil, err
 	}
@@ -233,12 +245,24 @@ func (s *Service) registerTaken(ctx context.Context, app *domain.Application, in
 	}
 	s.audit(ctx, app.TenantID, "user.register.duplicate", m, existing.ID, map[string]string{"client_id": app.ClientID})
 	now := s.now()
-	return s.userView(ctx, &domain.User{ID: security.NewID(), TenantID: app.TenantID, Email: email, Name: name,
-		Status: domain.StatusActive, CreatedAt: now, UpdatedAt: now})
+	return userViewFrom(&domain.User{ID: security.NewID(), TenantID: app.TenantID, Email: n.email, Name: n.name,
+		Status: domain.StatusActive, CreatedAt: now, UpdatedAt: now, Fields: n.values}, n.fields.declared), nil
 }
 
-func (s *Service) createUser(ctx context.Context, tenantID, rawEmail, password, rawName string, verified bool) (*domain.User, error) {
-	email, err := normalizeEmail(rawEmail)
+// newUser is what a new user is made of, already checked.
+type newUser struct {
+	email, name string
+	hash        string // the password hash, or an OPAQUE record's marker; "" for none
+	verified    bool
+	values      map[string]json.RawMessage // by the ID of the field
+	fields      *fieldSet                  // what values were checked against
+}
+
+// checkNewUser checks everything about a new user with a password, in the order
+// name, email, password, fields, and hashes the password. Nothing is looked up
+// about the address, so an error does not tell whether it has an account.
+func (s *Service) checkNewUser(ctx context.Context, tenantID string, in RegisterInput, by fieldEditor) (*newUser, error) {
+	email, name, err := checkEmailAndName(in.Email, in.Name)
 	if err != nil {
 		return nil, err
 	}
@@ -246,39 +270,38 @@ func (s *Service) createUser(ctx context.Context, tenantID, rawEmail, password, 
 	if err != nil {
 		return nil, err
 	}
-	if err := s.validatePassword(password, email, p.PasswordMinLength); err != nil {
+	if err := s.validatePassword(in.Password, email, p.PasswordMinLength); err != nil {
 		return nil, err
 	}
-	email, name, err := newUserFields(email, rawName)
+	fields, values, err := s.checkFields(ctx, tenantID, in.Fields, by, by == editorUser)
 	if err != nil {
 		return nil, err
 	}
-	hash, err := s.hasher.Hash(password)
+	hash, err := s.hasher.Hash(in.Password)
 	if err != nil {
 		return nil, err
 	}
-	return s.createUserWithHash(ctx, security.NewID(), tenantID, email, name, hash, verified)
+	return &newUser{email: email, name: name, hash: hash, values: values, fields: fields}, nil
 }
 
-// newUserFields checks the email and name of a new user, as every way of
+// checkEmailAndName checks the email and name of a new user, as every way of
 // signing up does.
-func newUserFields(rawEmail, rawName string) (email, name string, err error) {
-	if email, err = normalizeEmail(rawEmail); err != nil {
+func checkEmailAndName(rawEmail, rawName string) (email, name string, err error) {
+	if name, err = validateDisplayName("name", rawName, false); err != nil {
 		return "", "", err
 	}
-	if name, err = validateDisplayName("name", rawName, false); err != nil {
+	if email, err = normalizeEmail(rawEmail); err != nil {
 		return "", "", err
 	}
 	return email, name, nil
 }
 
-// createUserWithHash stores a new user with the given ID and a password hash
-// that is already made. The email and name must have passed newUserFields.
-// Any conflict, of the email or the ID, is ErrEmailTaken.
-func (s *Service) createUserWithHash(ctx context.Context, id, tenantID, email, name, hash string, verified bool) (*domain.User, error) {
+// createUser stores a new user with the given ID. Any conflict, of the email or
+// the ID, is ErrEmailTaken.
+func (s *Service) createUser(ctx context.Context, id, tenantID string, n *newUser) (*domain.User, error) {
 	now := s.now()
-	u := &domain.User{ID: id, TenantID: tenantID, Email: email, Name: name, PasswordHash: hash,
-		Status: domain.StatusActive, EmailVerified: verified, CreatedAt: now, UpdatedAt: now}
+	u := &domain.User{ID: id, TenantID: tenantID, Email: n.email, Name: n.name, PasswordHash: n.hash,
+		Status: domain.StatusActive, EmailVerified: n.verified, CreatedAt: now, UpdatedAt: now, Fields: n.values}
 	if err := s.store.CreateUser(ctx, u); err != nil {
 		if errors.Is(err, domain.ErrConflict) {
 			return nil, domain.ErrEmailTaken

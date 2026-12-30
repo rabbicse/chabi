@@ -2,7 +2,10 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -444,42 +447,63 @@ type UserInput struct {
 	Name          *string
 	Status        *string
 	EmailVerified *bool
+	// Fields are the values of the tenant's fields, as JSON by name: null clears
+	// one, and one that is not there stays as it is. They are left out of a
+	// create's fingerprint when not sent, so that one made before they existed
+	// still matches.
+	Fields map[string]json.RawMessage `json:"fields,omitempty"`
 }
 
 // AdminCreateUser creates a user on behalf of an administrator.
 // m.IdempotencyKey makes it idempotent; the password is left out of the
 // request's fingerprint, so a retry that differs only in it replays.
 func (s *Service) AdminCreateUser(ctx context.Context, tenantID string, in UserInput, m Meta) (*AdminUserView, error) {
+	// The fingerprint is made of the fields too, before they are checked.
+	for _, name := range slices.Sorted(maps.Keys(in.Fields)) {
+		if !json.Valid(in.Fields[name]) {
+			key := "fields"
+			if fieldNameRe.MatchString(name) {
+				key += "." + name
+			}
+			return nil, domain.Invalid(key, "must be valid JSON")
+		}
+	}
 	scrubbed := in
 	scrubbed.Password = nil
-	var u *domain.User
+	var v *AdminUserView
 	err := s.idempotent(ctx, m, opUserCreate, tenantID, scrubbed,
 		func() (id string, err error) {
-			if u, err = s.adminCreateUser(ctx, tenantID, in, m); err != nil {
+			if v, err = s.adminCreateUser(ctx, tenantID, in, m); err != nil {
 				return "", err
 			}
-			return u.ID, nil
+			return v.ID, nil
 		},
 		func(id string) (err error) {
-			u, err = s.store.GetUser(ctx, tenantID, id)
+			v, err = s.GetUser(ctx, tenantID, id)
 			return err
 		})
 	if err != nil {
 		return nil, err
 	}
-	return s.adminUserView(ctx, u)
+	return v, nil
 }
 
-func (s *Service) adminCreateUser(ctx context.Context, tenantID string, in UserInput, m Meta) (*domain.User, error) {
+func (s *Service) adminCreateUser(ctx context.Context, tenantID string, in UserInput, m Meta) (*AdminUserView, error) {
 	if _, err := s.store.GetTenant(ctx, tenantID); err != nil {
 		return nil, err
 	}
-	u, err := s.createUser(ctx, tenantID, deref(in.Email), deref(in.Password), deref(in.Name), in.EmailVerified != nil && *in.EmailVerified)
+	n, err := s.checkNewUser(ctx, tenantID, RegisterInput{Email: deref(in.Email), Password: deref(in.Password),
+		Name: deref(in.Name), Fields: in.Fields}, editorAdmin)
 	if err != nil {
 		return nil, err
 	}
-	s.audit(ctx, tenantID, "user.created", m, u.ID, nil)
-	return u, nil
+	n.verified = in.EmailVerified != nil && *in.EmailVerified
+	u, err := s.createUser(ctx, security.NewID(), tenantID, n)
+	if err != nil {
+		return nil, err
+	}
+	s.audit(ctx, tenantID, "user.created", m, u.ID, auditFields(nil, n.fields.names(n.values)))
+	return adminUserViewFrom(u, n.fields.declared), nil
 }
 
 func (s *Service) GetUser(ctx context.Context, tenantID, id string) (*AdminUserView, error) {
@@ -508,24 +532,38 @@ func (s *Service) ListUsers(ctx context.Context, tenantID string, f store.UserFi
 // devices. Shared sign-ins are ended on every update that leaves the user
 // disabled, so that saving again finishes an end that failed.
 func (s *Service) UpdateUser(ctx context.Context, tenantID, id string, in UserInput, m Meta) (*AdminUserView, error) {
-	u, err := s.updateUser(ctx, tenantID, id, in, m, func(u *domain.User) (any, error) { return s.adminUserView(ctx, u) })
-	if err != nil {
-		return nil, err
-	}
-	return s.adminUserView(ctx, u)
+	return updateUser(ctx, s, tenantID, id, in, editorAdmin, m, func(u *domain.User, fields *fieldSet) (*AdminUserView, error) {
+		return adminUserViewFrom(u, fields.declared), nil
+	})
 }
 
-// updateUser is UpdateUser with If-Match compared against view(u), the
-// representation the caller's API returns for the user read.
-func (s *Service) updateUser(ctx context.Context, tenantID, id string, in UserInput, m Meta, view func(*domain.User) (any, error)) (*domain.User, error) {
-	var u *domain.User
-	disabled := false
+// updateUser is UpdateUser for the caller by. view makes the representation
+// that the caller's API returns: If-Match is compared against the one of the
+// user read, and the one of the changed user, made before the write so that a
+// failed read cannot follow it, is the answer.
+func updateUser[V any](ctx context.Context, s *Service, tenantID, id string, in UserInput, by fieldEditor, m Meta,
+	view func(*domain.User, *fieldSet) (V, error)) (V, error) {
+	var (
+		u        *domain.User
+		answer   V
+		none     V
+		changed  []string
+		disabled bool
+	)
 	err := writeCAS(m.IfMatch != "", func() (err error) {
 		if u, err = s.store.GetUser(ctx, tenantID, id); err != nil {
 			return err
 		}
+		// After the user, and again if the user has to be read again: merge
+		// takes a value whose field is not in fields for one of a deleted field.
+		fields := &fieldSet{}
+		if len(in.Fields) > 0 || len(u.Fields) > 0 {
+			if fields, err = s.declaredFields(ctx, tenantID); err != nil {
+				return err
+			}
+		}
 		if m.IfMatch != "" {
-			current, err := view(u)
+			current, err := view(u, fields)
 			if err != nil {
 				return err
 			}
@@ -550,11 +588,23 @@ func (s *Service) updateUser(ctx context.Context, tenantID, id string, in UserIn
 			disabled = *in.Status == domain.StatusDisabled && u.Status != domain.StatusDisabled
 			u.Status = *in.Status
 		}
+		set, clear, err := fields.check(in.Fields, by)
+		if err != nil {
+			return err
+		}
+		// Into the values just read, so that updates of different fields that
+		// run at the same time all survive.
+		if u.Fields, changed, err = fields.merge(u.Fields, set, clear); err != nil {
+			return err
+		}
 		u.UpdatedAt = s.touch(read)
+		if answer, err = view(u, fields); err != nil {
+			return err
+		}
 		return s.store.UpdateUser(ctx, u, read)
 	})
 	if err != nil {
-		return nil, err
+		return none, err
 	}
 	var ssoErr error
 	if u.Status == domain.StatusDisabled {
@@ -562,15 +612,15 @@ func (s *Service) updateUser(ctx context.Context, tenantID, id string, in UserIn
 	}
 	if disabled {
 		if _, err := s.store.RevokeUserSessions(ctx, tenantID, id, "", s.now()); err != nil {
-			return nil, err
+			return none, err
 		}
 		s.forgetDevices(ctx, tenantID, id, "disabled", m)
 	}
-	s.audit(ctx, tenantID, "user.updated", m, u.ID, map[string]string{"status": u.Status})
+	s.audit(ctx, tenantID, "user.updated", m, u.ID, auditFields(map[string]string{"status": u.Status}, changed))
 	if ssoErr != nil {
-		return nil, ssoErr
+		return none, ssoErr
 	}
-	return u, nil
+	return answer, nil
 }
 
 func (s *Service) DeleteUser(ctx context.Context, tenantID, id string, m Meta) error {
@@ -1019,8 +1069,9 @@ type Profile struct {
 // to a role changes it; UpdateProfile compares If-Match against it.
 func ProfileETag(p *Profile) string { return ETag(p) }
 
-// profileOf is u's profile, with u's roles and permissions read now.
-func (s *Service) profileOf(ctx context.Context, u *domain.User) (*Profile, error) {
+// profileOf is u's profile, with u's roles and permissions read now. fields are
+// the tenant's fields; they matter only if u has values.
+func (s *Service) profileOf(ctx context.Context, u *domain.User, fields *fieldSet) (*Profile, error) {
 	roles, perms, err := s.rolesOf(ctx, u.TenantID, u.ID)
 	if err != nil {
 		return nil, err
@@ -1031,11 +1082,7 @@ func (s *Service) profileOf(ctx context.Context, u *domain.User) (*Profile, erro
 	if perms == nil {
 		perms = []string{}
 	}
-	view, err := s.userView(ctx, u)
-	if err != nil {
-		return nil, err
-	}
-	return &Profile{UserView: view, Roles: roles, Permissions: perms}, nil
+	return &Profile{UserView: userViewFrom(u, fields.declared), Roles: roles, Permissions: perms}, nil
 }
 
 // GetProfile is the profile of the principal's user.
@@ -1044,20 +1091,31 @@ func (s *Service) GetProfile(ctx context.Context, p *Principal) (*Profile, error
 	if err != nil {
 		return nil, err
 	}
-	return s.profileOf(ctx, u)
+	fields := &fieldSet{}
+	if len(u.Fields) > 0 {
+		if fields, err = s.declaredFields(ctx, p.TenantID); err != nil {
+			return nil, err
+		}
+	}
+	return s.profileOf(ctx, u, fields)
 }
 
-// UpdateProfile lets a user change their own display name. m.IfMatch is
-// compared against the ProfileETag of the profile, not the user's tag, and
-// the updated profile is returned.
-func (s *Service) UpdateProfile(ctx context.Context, p *Principal, name string, m Meta) (*Profile, error) {
-	u, err := s.updateUser(ctx, p.TenantID, p.UserID, UserInput{Name: &name}, m, func(u *domain.User) (any, error) {
-		return s.profileOf(ctx, u)
-	})
-	if err != nil {
-		return nil, err
+// ProfileInput is what users change about themselves. A nil Name leaves the
+// name as it is. Fields are the values of the tenant's fields, as in UserInput.
+type ProfileInput struct {
+	Name   *string
+	Fields map[string]json.RawMessage
+}
+
+// UpdateProfile lets a user change their own display name and the fields that
+// users may edit. m.IfMatch is compared against the ProfileETag of the profile,
+// not the user's tag, and the updated profile is returned.
+func (s *Service) UpdateProfile(ctx context.Context, p *Principal, in ProfileInput, m Meta) (*Profile, error) {
+	if in.Name == nil && len(in.Fields) == 0 {
+		return nil, domain.Invalid("name", "is required")
 	}
-	return s.profileOf(ctx, u)
+	return updateUser(ctx, s, p.TenantID, p.UserID, UserInput{Name: in.Name, Fields: in.Fields}, editorUser, m,
+		func(u *domain.User, fields *fieldSet) (*Profile, error) { return s.profileOf(ctx, u, fields) })
 }
 
 func deref(s *string) string {

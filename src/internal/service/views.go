@@ -52,8 +52,14 @@ func (s *Service) userView(ctx context.Context, u *domain.User) (*UserView, erro
 	if err != nil {
 		return nil, err
 	}
+	return userViewFrom(u, declared), nil
+}
+
+// userViewFrom is userView with declarations that are already read. A write
+// reads them first, so that nothing can fail once it has stored the user.
+func userViewFrom(u *domain.User, declared []*domain.UserField) *UserView {
 	return &UserView{User: withoutFields(u),
-		Fields: namedValues(u, declared, func(f *domain.UserField) bool { return f.VisibleToUser })}, nil
+		Fields: namedValues(u, declared, func(f *domain.UserField) bool { return f.VisibleToUser })}
 }
 
 // signedIn takes over what recording the sign-in changed in u after v was made.
@@ -92,10 +98,15 @@ func (s *Service) adminUserViews(ctx context.Context, tenantID string, us []*dom
 	}
 	out := make([]*AdminUserView, len(us))
 	for i, u := range us {
-		out[i] = &AdminUserView{User: withoutFields(u),
-			Fields: namedValues(u, declared, func(*domain.UserField) bool { return true })}
+		out[i] = adminUserViewFrom(u, declared)
 	}
 	return out, nil
+}
+
+// adminUserViewFrom is adminUserView as userViewFrom is userView.
+func adminUserViewFrom(u *domain.User, declared []*domain.UserField) *AdminUserView {
+	return &AdminUserView{User: withoutFields(u),
+		Fields: namedValues(u, declared, func(*domain.UserField) bool { return true })}
 }
 
 func withoutFields(u *domain.User) *domain.User {

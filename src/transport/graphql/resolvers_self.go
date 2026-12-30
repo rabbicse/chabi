@@ -36,7 +36,7 @@ func (r *resolver) UpdateMe(ctx context.Context, args struct {
 	if _, err := (condition{IfMatch: args.IfMatch}).apply(&m); err != nil {
 		return nil, err
 	}
-	pr, err := r.svc.UpdateProfile(ctx, p, args.Name, m)
+	pr, err := r.svc.UpdateProfile(ctx, p, service.ProfileInput{Name: &args.Name}, m)
 	if err != nil {
 		return nil, err
 	}

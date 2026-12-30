@@ -204,7 +204,7 @@ func TestExitsShowWhatTheirReaderMaySee(t *testing.T) {
 	pr, err := w.Svc.GetProfile(ctx, p)
 	must(t, err)
 	wantValues(t, "GetProfile", pr.Fields, seenByUser)
-	pr, err = w.Svc.UpdateProfile(ctx, p, "Ada L", service.Meta{IfMatch: service.ProfileETag(pr)})
+	pr, err = w.Svc.UpdateProfile(ctx, p, service.ProfileInput{Name: ptr("Ada L")}, service.Meta{IfMatch: service.ProfileETag(pr)})
 	must(t, err)
 	wantValues(t, "UpdateProfile", pr.Fields, seenByUser)
 
