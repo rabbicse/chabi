@@ -539,7 +539,8 @@ func TestTokenFieldsOverREST(t *testing.T) {
 
 // TestADamagedValueStaysInTheStore: a stored value that no write lets in is
 // neither answered nor logged. What would show it to its user is refused, before
-// a session is opened or a refresh token is spent, and a list goes without it.
+// a session is opened or a refresh token is spent. A list goes without it, and it
+// does not stop an administrator, who can also mend it, except with If-Match.
 func TestADamagedValueStaysInTheStore(t *testing.T) {
 	for what, c := range map[string]struct {
 		field, stored string
@@ -620,6 +621,62 @@ func TestADamagedValueStaysInTheStore(t *testing.T) {
 				t.Errorf("want ada in the list with her badge only: %s", list.Raw)
 			}
 			answers["users"] = list
+
+			// An administrator can still change and unlock her. The value stays as it
+			// is and is left out, and the log says so each time.
+			user, id := w.base+"/users/"+w.id, w.fieldIDs[c.field]
+			stored := func() string {
+				t.Helper()
+				u, err := w.env.Store.GetUser(context.Background(), w.tenantID, w.id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(u.Fields[id])
+			}
+			update := func(body M, headers ...string) response { return w.do("PATCH", user, adminKey, body, headers...) }
+			leftOut := `"user_id":"` + w.id + `","field_id":"` + id + `"`
+			for what, send := range map[string]func() response{
+				"admin update": func() response { return update(M{"name": "Ada L", "fields": M{"badge": "silver"}}) },
+				"admin unlock": func() response { return w.do("POST", user+"/unlock", adminKey, nil) },
+			} {
+				seen := len(logs.String())
+				r := w.expect(send(), 200, "")
+				answers[what] = r
+				if strings.Contains(fieldsIn(t, r), c.field) || !strings.Contains(fieldsIn(t, r), `"badge"`) {
+					t.Errorf("%s: want the badge only: %s", what, r.Raw)
+				}
+				if !strings.Contains(logs.String()[seen:], leftOut) {
+					t.Errorf("%s: the log does not name the user and the field", what)
+				}
+				if stored() != c.stored {
+					t.Errorf("%s changes the stored value to %s", what, stored())
+				}
+			}
+			// With If-Match nothing goes through, whatever the tag: a tag covers
+			// every value, and there is none for a damaged one.
+			for _, tag := range []string{"*", `"stale"`, answers["admin update"].Header.Get("ETag")} {
+				r := update(M{"name": "Not written", "fields": M{c.field: nil}}, "If-Match", tag)
+				answers["admin update with If-Match "+tag] = w.expect(r, 500, "internal_error")
+			}
+			if u, err := w.env.Store.GetUser(context.Background(), w.tenantID, w.id); err != nil || u.Name != "Ada L" || stored() != c.stored {
+				t.Errorf("an update with If-Match was written: %v, %v", u, err)
+			}
+			// She can be mended: the value is cleared, or replaced.
+			mended := map[string]string{"note": `"mended"`, "points": "7", "news": "true"}[c.field]
+			for _, value := range []string{"null", mended} {
+				store(json.RawMessage(c.stored))
+				r := w.expect(update(M{"fields": raw(`{"` + c.field + `":` + value + `}`)}), 200, "")
+				answers["mended with "+value] = r
+				want := value
+				if value == "null" {
+					want = ""
+				}
+				if stored() != want || strings.Contains(fieldsIn(t, r), `"`+c.field+`":`+value) != (value == mended) {
+					t.Errorf("%s: stored %q, answered %s", value, stored(), r.Raw)
+				}
+				w.expect(w.do("GET", user, adminKey, nil), 200, "")
+				w.expect(signIn(), 200, "")
+			}
 
 			for _, secret := range append(c.secrets, "invalid character") {
 				for what, r := range answers {
