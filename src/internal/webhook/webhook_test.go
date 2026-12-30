@@ -24,6 +24,12 @@ func TestPublicAddressTable(t *testing.T) {
 		"fe80::1%eth0", "2606:4700:4700::1111%eth0",
 		// Outside 2000::/3, so not IPv6 global unicast, or a newer documentation range.
 		"::7f00:1", "fec0::1", "100::1", "5f00::1", "4000::1", "3fff::1",
+		"168.63.129.16", "::ffff:168.63.129.16", "192.88.99.0",
+		// The far end of each refused range, to pin its width.
+		"0.255.255.255", "10.255.255.255", "127.255.255.255", "169.254.255.255", "192.0.0.255",
+		"192.0.2.255", "192.88.99.255", "192.168.255.255", "198.51.100.255", "203.0.113.255",
+		"239.255.255.255", "248.0.0.1", "2001:20::1", "2001:1ff:ffff:ffff:ffff:ffff:ffff:ffff",
+		"2001:db8:ffff:ffff:ffff:ffff:ffff:ffff", "2002:ffff:ffff:ffff:ffff:ffff:ffff:ffff", "3fff:fff::1",
 	}
 	for _, s := range refused {
 		if Public(netip.MustParseAddr(s)) {
@@ -33,6 +39,8 @@ func TestPublicAddressTable(t *testing.T) {
 	allowed := []string{
 		"1.1.1.1", "8.8.8.8", "100.63.255.255", "100.128.0.0", "172.15.255.255", "172.32.0.1",
 		"2606:4700:4700::1111", "2a00:1450:4001::1", "::ffff:8.8.8.8",
+		// Next to a refused range.
+		"168.63.129.15", "168.63.129.17", "192.88.98.255", "192.88.100.0", "2001:200::1", "3fff:1000::1",
 	}
 	for _, s := range allowed {
 		if !Public(netip.MustParseAddr(s)) {
@@ -65,6 +73,9 @@ func TestCheckURL(t *testing.T) {
 		{"https:a.example", noHost},
 		{"https://", noHost},
 		{"https://:443/", noHost},
+		{"https://%ff.example/", noHost},
+		{"https://\uff11\uff12\uff17.0.0.1/", noHost},
+		{"https://b\u00fccher.example/", noHost},
 		{"https://user:pw@a.example/", userInfo},
 		{"https://user@a.example/", userInfo},
 		{"https://@a.example/", userInfo},
@@ -100,6 +111,7 @@ func TestCheckURL(t *testing.T) {
 	for _, raw := range []string{
 		"https://hooks.example/x?y=1", "https://hooks.example:8443/", "https://1.1.1.1/",
 		"https://[2606:4700:4700::1111]/", long(2048),
+		"https://xn--bcher-kva.example/", "https://hooks.example/b\u00fccher",
 	} {
 		if err := CheckURL(raw, false, Public); err != nil {
 			t.Errorf("CheckURL(%q) = %v, want nil", raw, err)

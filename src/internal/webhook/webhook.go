@@ -59,8 +59,9 @@ type Sender interface {
 }
 
 // CheckURL applies the rules for registering a target. allow is the address
-// rule for an IP literal. A host name is not resolved here: what it resolves to
-// is checked when it is called.
+// rule for an IP literal and must not be nil. A host must be plain ASCII (an
+// internationalised name is given as punycode). A host name is not resolved
+// here: what it resolves to is checked when it is called.
 func CheckURL(raw string, allowHTTP bool, allow func(netip.Addr) bool) error {
 	refuse := func(message string) error { return domain.Invalid("url", message) }
 	const notHTTPS = "must be an https URL"
@@ -78,7 +79,7 @@ func CheckURL(raw string, allowHTTP bool, allow func(netip.Addr) bool) error {
 	if strings.Contains(raw, "#") {
 		return refuse("must not contain a fragment")
 	}
-	if u.Hostname() == "" {
+	if u.Hostname() == "" || !plainASCII(u.Hostname()) {
 		return refuse("must name a host")
 	}
 	if p := u.Port(); p != "" {
@@ -90,6 +91,16 @@ func CheckURL(raw string, allowHTTP bool, allow func(netip.Addr) bool) error {
 		return refuse("must not be a private, loopback or link-local address")
 	}
 	return nil
+}
+
+// plainASCII reports whether s holds printable ASCII only.
+func plainASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] <= ' ' || s[i] > '~' {
+			return false
+		}
+	}
+	return true
 }
 
 // Signature returns the Chabi-Signature header: the time of the attempt and,
