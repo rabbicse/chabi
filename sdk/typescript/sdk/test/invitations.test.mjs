@@ -155,12 +155,12 @@ test("an invitation is sent with what is given, and nothing else", () =>
 
 test("a list takes a limit, an offset and a status", () =>
   withClient(async (chabi, client) => {
-    for (const [page, query] of [[undefined, ""], [{}, ""], [{ limit: 7 }, "?limit=7"], [{ status: "expired" }, "?status=expired"], [{ offset: 0, status: "a&limit=1" }, "?offset=0&status=a%26limit%3D1"]]) {
+    for (const [page, query] of [[undefined, ""], [{}, ""], [{ limit: 7 }, "?limit=7"], [{ status: "expired" }, "?status=expired"], [{ status: "" }, ""], [{ limit: 7, status: "" }, "?limit=7"], [{ offset: 0, status: "a&limit=1" }, "?offset=0&status=a%26limit%3D1"]]) {
       await client.listInvitations(ADMIN_TOKEN, "tenant-1", page);
       assert.equal(chabi.requests.at(-1).url, "/api/v1/tenants/tenant-1/invitations" + query);
     }
     const before = chabi.requests.length;
-    for (const page of [null, 7, { limit: "1" }, { offset: null }, { status: "" }, { status: null }, { status: 7 }]) {
+    for (const page of [null, 7, { limit: "1" }, { offset: null }, { status: null }, { status: 7 }]) {
       assert.ok((await rejection(client.listInvitations(ADMIN_TOKEN, "tenant-1", page))) instanceof TypeError);
     }
     assert.equal(chabi.requests.length, before);
@@ -200,7 +200,7 @@ test("an answer about invitations has to be one", async () => {
     for (const name of ["id", "tenant_id", "email", "status", "invited_by_type", "mailed", "expires_at", "created_at", "updated_at"]) {
       for (const value of [undefined, 7]) await refused(call, JSON.stringify({ data: wrap[call.name]({ ...INVITATION, [name]: value }) }));
     }
-    for (const [name, value] of [["name", 7], ["role_ids", "MARKER"], ["group_ids", [7]], ["user_id", 7], ["closed_at", 7], ["invited_by", 7], ["mailed", "true"]]) {
+    for (const [name, value] of [["name", 7], ["role_ids", undefined], ["role_ids", null], ["role_ids", "MARKER"], ["group_ids", undefined], ["group_ids", null], ["group_ids", [7]], ["user_id", 7], ["closed_at", 7], ["invited_by", 7], ["mailed", "true"]]) {
       await refused(call, JSON.stringify({ data: wrap[call.name]({ ...INVITATION, [name]: value }) }));
     }
     for (const fields of MALFORMED) {
@@ -351,10 +351,10 @@ test("the administrator's token is in no error, and without one nothing is sent"
 test("the codes of invitations arrive as they are", () =>
   withClient(async (chabi, client) => {
     assert.deepEqual(
-      [Codes.signUpClosed, Codes.invitationClosed, Codes.invitationInProgress, Codes.invalidVerificationToken],
-      ["sign_up_closed", "invitation_closed", "invitation_in_progress", "invalid_verification_token"],
+      [Codes.signUpClosed, Codes.invitationClosed, Codes.invitationInProgress, Codes.invalidVerificationToken, Codes.conflict],
+      ["sign_up_closed", "invitation_closed", "invitation_in_progress", "invalid_verification_token", "conflict"],
     );
-    for (const [name, code] of [["createInvitation", "email_taken"], ["createInvitation", "invitation_in_progress"], ["resendInvitation", "invitation_closed"], ["revokeInvitation", "invitation_closed"]]) {
+    for (const [name, code] of [["createInvitation", "email_taken"], ["createInvitation", "invitation_in_progress"], ["resendInvitation", "conflict"], ["resendInvitation", "invitation_closed"], ["revokeInvitation", "invitation_closed"]]) {
       const call = CALLS.find((one) => one.name === name);
       chabi.failNext(pathOf(call), 409, { code });
       const error = await rejection(use(client, call));

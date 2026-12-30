@@ -406,7 +406,8 @@ export class ConfidentialClient {
    *
    * An open invitation of the same address is replaced, and its token stops working. So after a
    * lost answer, call it again: the token of the last call is the good one. An address with an
-   * account in the tenant is `email_taken`.
+   * account in the tenant is `email_taken`. When the open one is being accepted it is
+   * `invitation_in_progress`, and when others invite the same address at the same time `conflict`.
    *
    * With a role or a group that has the permission `chabi:admin`, the person becomes an
    * administrator of the tenant.
@@ -427,7 +428,8 @@ export class ConfidentialClient {
 
   /**
    * Makes the token of an open or expired invitation stop working. One that was accepted or
-   * revoked before is `invitation_closed`, and one that is being accepted `invitation_in_progress`.
+   * revoked before is `invitation_closed`, one that is being accepted `invitation_in_progress`,
+   * and one that somebody resends at the same time `conflict`.
    */
   async revokeInvitation(bearer: string, tenantId: string, invitationId: string, call?: Call): Promise<void> {
     await manage(this.#api, REVOKE_INVITATION, bearer, { tenantId, invitationId }, {}, extraOf(call));
@@ -437,6 +439,10 @@ export class ConfidentialClient {
    * Gives an open or expired invitation a new token and a new lifetime, and makes the caller its
    * sender. The old token stops working. The token is mailed or answered as by
    * `createInvitation`. The field values of an expired invitation are gone, and stay so.
+   *
+   * One that was accepted or revoked is `invitation_closed`, one whose address has an account by
+   * now `email_taken`, one that is being accepted `invitation_in_progress`, and one that somebody
+   * else resends at the same time `conflict`: then their token is the one that works.
    */
   async resendInvitation(bearer: string, tenantId: string, invitationId: string, input?: InvitationSending, call?: Call): Promise<SentInvitation> {
     return toSentInvitation(await manage(this.#api, RESEND_INVITATION, bearer, { tenantId, invitationId }, { body: sending(input) }, extraOf(call)));

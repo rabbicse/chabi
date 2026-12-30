@@ -39,6 +39,12 @@ export function newInvitation(given: InvitationInput): Record<string, unknown> {
   return { ...body, ...sending(given) };
 }
 
+/** Chabi always sends both lists. Without one, an administrator would take "not known" for "none". */
+function idsIn(raw: Record<string, unknown>, name: string): string[] {
+  if (raw[name] === undefined || raw[name] === null) throw invalid(name);
+  return texts(raw, name);
+}
+
 export function toInvitation(answer: unknown): Invitation {
   const raw = objectOf(answer, "the invitation");
   const fields = readFields(raw["fields"]);
@@ -50,8 +56,8 @@ export function toInvitation(answer: unknown): Invitation {
     email: text(raw, "email"),
     name: optionalText(raw, "name") ?? "",
     status: text(raw, "status"),
-    roleIds: texts(raw, "role_ids"),
-    groupIds: texts(raw, "group_ids"),
+    roleIds: idsIn(raw, "role_ids"),
+    groupIds: idsIn(raw, "group_ids"),
     fields,
     invitedByType: text(raw, "invited_by_type"),
     invitedBy: optionalText(raw, "invited_by") ?? "",

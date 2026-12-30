@@ -70,6 +70,9 @@ also while the tenant has closed sign-up. It does not sign the user in.
 - `name` and `fields` are optional. What is left out keeps the value in the invitation, and `null`
   clears a field. `fields` follows the rules above.
 - `fetchTransport` shows the token in no error, as it does with the values of fields.
+- The application must be one of the invitation's tenant: one of another tenant gets
+  `invalid_verification_token`, for a good token too. After a lost answer the account may exist: try to
+  sign in.
 - A transport of your own gets the operations `invitation/start` and `invitation/finish`. Both take
   the application's credentials.
 - To show whom an invitation is for, call `inspectInvitation` of

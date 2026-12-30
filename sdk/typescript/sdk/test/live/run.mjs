@@ -30,6 +30,7 @@ const REQUIRED = [
   "live: the MFA step with a recovery code",
   "live: the set-up of MFA that a tenant requires",
   "live: user fields",
+  "live: an invitation while sign-up is closed",
 ];
 
 function stop(...lines) {

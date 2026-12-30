@@ -27,7 +27,7 @@ function segment(value: unknown, name: string): string {
   return encodeURIComponent(id);
 }
 
-/** The query of a list. `filters` are the members of the page that this list takes as a text. */
+/** The query of a list. `filters` are the members of the page that this list takes as a text; an empty one filters nothing. */
 function pageQuery(page: Page | undefined, filters: readonly string[] = []): string {
   if (page === undefined) return "";
   const from = input(page);
@@ -38,7 +38,10 @@ function pageQuery(page: Page | undefined, filters: readonly string[] = []): str
     if (!Number.isSafeInteger(value)) throw new TypeError(`${name} must be a whole number`);
     query.set(name, String(value));
   }
-  for (const name of filters) if (from[name] !== undefined) query.set(name, need(from[name], name));
+  for (const name of filters) {
+    const value = from[name];
+    if (value !== undefined && value !== "") query.set(name, need(value, name));
+  }
   return query.size === 0 ? "" : `?${query}`;
 }
 

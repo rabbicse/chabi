@@ -216,7 +216,8 @@ export interface InvitationInput extends InvitationSending {
 
 /** One page of a list of invitations, or of those with one status. */
 export interface InvitationPage extends Page {
-  status?: "pending" | "accepted" | "revoked" | "expired";
+  /** Only those with this status; left out or empty, all of them. */
+  status?: "pending" | "accepted" | "revoked" | "expired" | "";
 }
 
 /** What the invited person may see before accepting. */

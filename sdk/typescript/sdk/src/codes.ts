@@ -29,6 +29,7 @@ export const Codes = Object.freeze({
   notFound: "not_found",
   emailTaken: "email_taken",
   nameTaken: "name_taken",
+  conflict: "conflict",
   groupLimitReached: "group_limit_reached",
   groupRoleLimitReached: "group_role_limit_reached",
   userGroupLimitReached: "user_group_limit_reached",

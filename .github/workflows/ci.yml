@@ -375,7 +375,7 @@ jobs:
           make -C src test-interop | tee "$log"
           .github/scripts/require-passed.sh "$log" TestOPAQUEInterop \
             TestOPAQUEInterop/ts_sign_up_go_sign_in TestOPAQUEInterop/go_sign_up_ts_sign_in \
-            TestOPAQUEInterop/ts_reset_go_sign_in TestOPAQUEInterop/ts_switch_go_sign_in \
+            TestOPAQUEInterop/ts_accept_invitation_go_sign_in TestOPAQUEInterop/ts_reset_go_sign_in TestOPAQUEInterop/ts_switch_go_sign_in \
             TestOPAQUEInterop/wrong_password TestOPAQUEInterop/unknown_email TestOPAQUEInterop/replayed_ke3 \
             TestOPAQUEInterop/locked_account TestOPAQUEInterop/mfa_after_the_proof \
             TestOPAQUEInterop/authorization_code TestOPAQUEInterop/unicode_password
