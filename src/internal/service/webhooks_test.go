@@ -175,7 +175,7 @@ func hookInput(url string) service.WebhookInput {
 	return service.WebhookInput{URL: &url, EventTypes: &[]string{"*"}}
 }
 
-// webhookCalls is each of the six management use cases, by name.
+// webhookCalls is each of the nine management use cases, by name.
 func webhookCalls(w *world, tenantID, id string, in service.WebhookInput) map[string]func() error {
 	return map[string]func() error{
 		"create": func() error { _, _, err := w.Svc.CreateWebhook(ctx, tenantID, in, meta); return err },
@@ -187,6 +187,15 @@ func webhookCalls(w *world, tenantID, id string, in service.WebhookInput) map[st
 		"update": func() error { _, err := w.Svc.UpdateWebhook(ctx, tenantID, id, in, meta); return err },
 		"delete": func() error { return w.Svc.DeleteWebhook(ctx, tenantID, id, meta) },
 		"rotate": func() error { _, _, err := w.Svc.RotateWebhookSecret(ctx, tenantID, id, meta); return err },
+		"test":   func() error { _, err := w.Svc.TestWebhook(ctx, tenantID, id, meta); return err },
+		"deliveries": func() error {
+			_, _, err := w.Svc.ListWebhookDeliveries(ctx, tenantID, id, "", service.PageRequest{Limit: 10})
+			return err
+		},
+		"redeliver": func() error {
+			_, err := w.Svc.RedeliverWebhook(ctx, tenantID, id, "some-delivery", meta)
+			return err
+		},
 	}
 }
 
@@ -640,6 +649,283 @@ func TestWebhooksAreTenantScoped(t *testing.T) {
 			}
 		}
 	})
+
+	// setup makes an endpoint that has one delivered event of the first tenant.
+	setup := func(t *testing.T, tenantOf func(*world) string) (*world, *domain.WebhookEndpoint, *domain.WebhookDelivery) {
+		w, _ := newHookWorld(t)
+		e, _ := w.pokeHook(tenantOf(w))
+		w.emit()
+		w.pass()
+		d := w.only(e)
+		if d.State != domain.DeliveryDelivered {
+			t.Fatalf("setup: %+v", d)
+		}
+		return w, e, d
+	}
+	refused := func(t *testing.T, w *world, what, tenantID, endpointID, deliveryID string) {
+		t.Helper()
+		if list, info, err := w.Svc.ListWebhookDeliveries(ctx, tenantID, endpointID, "", service.PageRequest{Limit: 10}); !errors.Is(err, domain.ErrNotFound) || len(list) != 0 || info.Total != 0 {
+			t.Errorf("%s: list: %d, %v", what, len(list), err)
+		}
+		if _, err := w.Svc.TestWebhook(ctx, tenantID, endpointID, meta); !errors.Is(err, domain.ErrNotFound) {
+			t.Errorf("%s: test: %v", what, err)
+		}
+		if _, err := w.Svc.RedeliverWebhook(ctx, tenantID, endpointID, deliveryID, meta); !errors.Is(err, domain.ErrNotFound) {
+			t.Errorf("%s: redeliver: %v", what, err)
+		}
+	}
+	t.Run("deliveries", func(t *testing.T) {
+		w, e, d := setup(t, func(w *world) string { return w.tenant.ID })
+		b, _, _ := w.newTenant("globex")
+		refused(t, w, "another tenant", b.ID, e.ID, d.ID)
+		refused(t, w, "server-wide scope", "", e.ID, d.ID)
+		refused(t, w, "unknown tenant", "no-such-tenant", e.ID, d.ID)
+		// The caller's own endpoint does not open another one's delivery.
+		for _, tenantID := range []string{w.tenant.ID, b.ID, ""} {
+			own, _ := w.pokeHook(tenantID)
+			_, err := w.Svc.RedeliverWebhook(ctx, tenantID, own.ID, d.ID, meta)
+			wantErr(t, err, domain.ErrNotFound)
+		}
+		if got := w.only(e); !reflect.DeepEqual(got, d) {
+			t.Errorf("changed: %+v", got)
+		}
+	})
+	t.Run("server_wide_deliveries", func(t *testing.T) {
+		w, e, d := setup(t, func(*world) string { return "" })
+		if !strings.Contains(d.Payload, w.tenant.ID) {
+			t.Fatal("setup: not an event of the tenant")
+		}
+		refused(t, w, "the tenant of the event", w.tenant.ID, e.ID, d.ID)
+		own, _ := w.pokeHook(w.tenant.ID)
+		_, err := w.Svc.RedeliverWebhook(ctx, w.tenant.ID, own.ID, d.ID, meta)
+		wantErr(t, err, domain.ErrNotFound)
+		if got := w.only(e); !reflect.DeepEqual(got, d) {
+			t.Errorf("changed: %+v", got)
+		}
+		list, _, err := w.Svc.ListWebhookDeliveries(ctx, "", e.ID, "", service.PageRequest{Limit: 10})
+		must(t, err)
+		if len(list) != 1 || list[0].ID != d.ID {
+			t.Errorf("the root administrator sees %d deliveries", len(list))
+		}
+	})
+}
+
+func TestWebhookTestEvent(t *testing.T) {
+	w, f := newHookWorld(t)
+	for _, tenantID := range []string{w.tenant.ID, ""} {
+		e, secret := w.pokeHook(tenantID) // its filter does not pass webhook.test
+		bystander, _ := w.hook(tenantID, "https://hooks.example/")
+		w.pass()
+		m := meta
+		m.ActorType, m.ActorID = "user", "admin-1"
+		sent := len(f.sent())
+		d, err := w.Svc.TestWebhook(ctx, tenantID, e.ID, m)
+		must(t, err)
+		if left := w.outbox(); len(left) != 0 {
+			t.Errorf("%d events in the outbox", len(left))
+		}
+		now := w.Clock.Now()
+		if d.State != domain.DeliveryPending || d.EventType != "webhook.test" || d.ID == "" || d.EventID == "" || d.ID == d.EventID ||
+			!d.NextAttemptAt.Equal(now) || !d.ExpiresAt.Equal(now.Add(7*24*time.Hour)) || !reflect.DeepEqual(d, w.only(e)) {
+			t.Fatalf("delivery %+v, stored %+v", d, w.only(e))
+		}
+		want, err := json.Marshal(service.AuditLine{ID: d.EventID, Type: "webhook.test", CreatedAt: now.Format("2006-01-02T15:04:05.000Z"),
+			TenantID: tenantID, ActorType: "user", ActorID: "admin-1", TargetID: e.ID, Metadata: map[string]string{}})
+		must(t, err)
+		if d.Payload != string(want) {
+			t.Errorf("payload\n got %s\nwant %s", d.Payload, want)
+		}
+		if n := w.pass(); n != 1 {
+			t.Fatalf("%d attempts, want 1", n)
+		}
+		r := f.sent()[sent]
+		if !webhook.Verify([]byte(secret), r.Header["Chabi-Signature"], r.Body, w.Clock.Now(), time.Minute) ||
+			r.Header["Chabi-Event-Type"] != "webhook.test" || !strings.Contains(string(r.Body), `"type":"webhook.test"`) {
+			t.Errorf("request %+v", r)
+		}
+		for _, d := range w.deliveriesOf(bystander) {
+			if d.EventType == "webhook.test" {
+				t.Error("another endpoint got the test event")
+			}
+		}
+		_, err = w.Svc.UpdateWebhook(ctx, tenantID, e.ID, service.WebhookInput{Enabled: ptr(false)}, meta)
+		must(t, err)
+		_, err = w.Svc.TestWebhook(ctx, tenantID, e.ID, meta)
+		wantErr(t, err, domain.ErrWebhookDisabled)
+		w.only(e)
+		must(t, w.Svc.DeleteWebhook(ctx, tenantID, bystander.ID, meta))
+		w.pass()
+	}
+}
+
+func TestWebhookDeliveryList(t *testing.T) {
+	w, f := newHookWorld(t)
+	e, _ := w.pokeHook(w.tenant.ID)
+	other, _ := w.pokeHook(w.tenant.ID)
+	var newest []string
+	for i := range 5 {
+		w.Clock.Advance(time.Second)
+		ev := w.emit()
+		f.answer(webhook.Result{})
+		if i%2 == 1 {
+			f.answer(unavailable)
+		}
+		w.pass()
+		newest = append([]string{ev.ID}, newest...)
+	}
+	list := func(state string, req service.PageRequest) ([]string, service.PageInfo) {
+		t.Helper()
+		items, info, err := w.Svc.ListWebhookDeliveries(ctx, w.tenant.ID, e.ID, state, req)
+		must(t, err)
+		ids := []string{}
+		for _, d := range items {
+			if d.EndpointID != e.ID || d.Payload == "" || state != "" && d.State != state {
+				t.Errorf("state %q lists %+v", state, d)
+			}
+			ids = append(ids, d.EventID)
+		}
+		return ids, info
+	}
+	if got, info := list("", service.PageRequest{Limit: 10}); !slices.Equal(got, newest) || info.Total != 5 || info.NextCursor != "" {
+		t.Errorf("all: %v %+v, want %v", got, info, newest)
+	}
+	var walked []string
+	cursor := ""
+	for range 5 {
+		got, info := list("", service.PageRequest{Limit: 2, Cursor: cursor})
+		walked = append(walked, got...)
+		if info.Total != 5 {
+			t.Errorf("total %d", info.Total)
+		}
+		if cursor = info.NextCursor; cursor == "" {
+			break
+		}
+	}
+	if !slices.Equal(walked, newest) {
+		t.Errorf("walked %v, want %v", walked, newest)
+	}
+	if got, info := list("pending", service.PageRequest{Limit: 10}); !slices.Equal(got, []string{newest[1], newest[3]}) || info.Total != 2 {
+		t.Errorf("pending: %v %+v", got, info)
+	}
+	if got, _ := list("failed", service.PageRequest{Limit: 10}); len(got) != 0 {
+		t.Errorf("failed: %v", got)
+	}
+	got, info := list("delivered", service.PageRequest{Limit: 1})
+	if !slices.Equal(got, newest[:1]) || info.Total != 3 || info.NextCursor == "" {
+		t.Errorf("delivered: %v %+v", got, info)
+	}
+	for _, x := range []struct{ endpointID, state string }{{e.ID, "pending"}, {e.ID, ""}, {other.ID, "delivered"}} {
+		_, _, err := w.Svc.ListWebhookDeliveries(ctx, w.tenant.ID, x.endpointID, x.state, service.PageRequest{Limit: 1, Cursor: info.NextCursor})
+		wantInvalid(t, "a cursor of another list", err, "cursor")
+	}
+	_, _, err := w.Svc.ListWebhookDeliveries(ctx, w.tenant.ID, e.ID, "banana", service.PageRequest{Limit: 1})
+	wantInvalid(t, "state banana", err, "state")
+}
+
+func TestRedeliver(t *testing.T) {
+	w, f := newHookWorld(t)
+	e, _ := w.pokeHook(w.tenant.ID)
+	w.emit()
+	f.answer(unavailable)
+	w.dispatchAll()
+	d := w.only(e)
+	redeliver := func() (*domain.WebhookDelivery, error) {
+		return w.Svc.RedeliverWebhook(ctx, w.tenant.ID, e.ID, d.ID, meta)
+	}
+	_, err := redeliver()
+	wantErr(t, err, domain.ErrConflict)
+	for w.only(e).State == domain.DeliveryPending {
+		w.deliverAll()
+		w.Clock.Advance(6 * time.Hour)
+	}
+	// More than a day of failures disabled the endpoint.
+	_, err = redeliver()
+	wantErr(t, err, domain.ErrWebhookDisabled)
+	if got := w.only(e); got.State != domain.DeliveryFailed {
+		t.Fatalf("a disabled endpoint: %+v", got)
+	}
+	_, err = w.Svc.UpdateWebhook(ctx, w.tenant.ID, e.ID, service.WebhookInput{Enabled: ptr(true)}, meta)
+	must(t, err)
+
+	f.answer(webhook.Result{})
+	for _, from := range []string{domain.DeliveryFailed, domain.DeliveryDelivered} {
+		if got := w.only(e); got.State != from {
+			t.Fatalf("state %s, want %s", got.State, from)
+		}
+		now := w.Clock.Now()
+		got, err := redeliver()
+		must(t, err)
+		if got.ID != d.ID || got.EventID != d.EventID || got.State != domain.DeliveryPending || got.Attempts != 0 ||
+			!got.NextAttemptAt.Equal(now) || got.FinishedAt != nil || !got.ExpiresAt.Equal(now.Add(7*24*time.Hour)) {
+			t.Errorf("from %s: %+v", from, got)
+		}
+		_, err = redeliver()
+		wantErr(t, err, domain.ErrConflict)
+		sent := len(f.sent())
+		if n := w.pass(); n != 1 {
+			t.Fatalf("from %s: %d attempts", from, n)
+		}
+		if r := f.sent()[sent]; r.Header["Chabi-Delivery-Id"] != d.ID || r.Header["Chabi-Event-Id"] != d.EventID ||
+			r.Header["Chabi-Delivery-Attempt"] != "1" || !strings.Contains(string(r.Body), d.Payload) {
+			t.Errorf("from %s: sent %+v", from, r.Header)
+		}
+	}
+	_, err = w.Svc.RedeliverWebhook(ctx, w.tenant.ID, e.ID, "no-such-delivery", meta)
+	wantErr(t, err, domain.ErrNotFound)
+}
+
+// A tenant cannot learn from its deliveries whether a name exists on the
+// operator's network: a name that does not resolve and one that resolves to an
+// address that may not be called read the same. The log keeps them apart.
+func TestWebhookAddressReasonIsMerged(t *testing.T) {
+	logs, mu := &bytes.Buffer{}, &sync.Mutex{}
+	w, f := newHookWorld(t)
+	opt := service.Options{Issuer: "https://id.test", PBKDF2Iterations: 1000, SynchronousMail: true, Clock: w.Clock.Now}
+	hookOptions(f)(&opt)
+	svc, err := service.New(w.Store, testutil.KeyRing(t), w.Mail, opt,
+		slog.New(slog.NewTextHandler(&lockedWriter{w: logs, mu: mu}, nil)))
+	must(t, err)
+	w.Svc = svc
+	for _, x := range []struct{ tenantID, reason, want string }{
+		{w.tenant.ID, webhook.ReasonDNS, webhook.ReasonDNS},
+		{w.tenant.ID, webhook.ReasonBlockedAddress, webhook.ReasonDNS},
+		{"", webhook.ReasonDNS, webhook.ReasonDNS},
+		{"", webhook.ReasonBlockedAddress, webhook.ReasonBlockedAddress},
+	} {
+		e, _ := w.pokeHook(x.tenantID)
+		w.emit()
+		f.answer(webhook.Result{Reason: x.reason})
+		for w.pass(); ; w.pass() {
+			list, _, err := w.Svc.ListWebhookDeliveries(ctx, x.tenantID, e.ID, "", service.PageRequest{Limit: 10})
+			must(t, err)
+			if len(list) != 1 || list[0].LastError != x.want {
+				t.Fatalf("%+v: %d deliveries, %+v", x, len(list), list[0])
+			}
+			if list[0].State != domain.DeliveryPending {
+				break
+			}
+			must(t, w.Store.ClearWebhookFailures(ctx, x.tenantID, e.ID)) // stay active
+			w.Clock.Advance(6 * time.Hour)
+		}
+		again, err := w.Svc.RedeliverWebhook(ctx, x.tenantID, e.ID, w.only(e).ID, meta)
+		must(t, err)
+		if again.State != domain.DeliveryPending || again.LastError != x.want {
+			t.Errorf("%+v: send again answers %+v", x, again)
+		}
+		must(t, w.Svc.DeleteWebhook(ctx, x.tenantID, e.ID, meta))
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, x := range []string{"reason=blocked_address", "reason=dns", "tenant_id=" + w.tenant.ID} {
+		if !strings.Contains(logs.String(), x) {
+			t.Errorf("the log lacks %q", x)
+		}
+	}
+	for _, x := range []string{"s3cr3t", "token=abc", "whsec_", "v1="} {
+		if strings.Contains(logs.String(), x) {
+			t.Errorf("the log holds %q", x)
+		}
+	}
 }
 
 // recordFailure records a failed delivery as the worker would.

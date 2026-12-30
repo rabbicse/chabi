@@ -585,6 +585,92 @@ func (s *Service) recordAttempt(ctx context.Context, e *domain.WebhookEndpoint, 
 	return true, nil
 }
 
+// ---- delivery records ----
+
+// TestWebhook queues a made-up event of type webhook.test for one endpoint,
+// whatever its filters are. The event is not in the audit trail.
+func (s *Service) TestWebhook(ctx context.Context, tenantID, id string, m Meta) (*domain.WebhookDelivery, error) {
+	e, err := s.activeWebhook(ctx, tenantID, id)
+	if err != nil {
+		return nil, err
+	}
+	now, eventID := s.now(), security.NewID()
+	payload, err := json.Marshal(NewAuditLine(&domain.AuditEvent{ID: eventID, TenantID: tenantID, Type: domain.WebhookTestEvent,
+		ActorType: m.ActorType, ActorID: m.ActorID, TargetID: e.ID, CreatedAt: now}))
+	if err != nil {
+		return nil, err
+	}
+	d := newWebhookDelivery(security.NewID(), e, eventID, domain.WebhookTestEvent, string(payload), now)
+	if err := s.store.CreateWebhookDelivery(ctx, d); err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+// ListWebhookDeliveries returns a page of an endpoint's deliveries, newest
+// first. state is "" for all of them, or one of the delivery states.
+func (s *Service) ListWebhookDeliveries(ctx context.Context, tenantID, endpointID, state string, req PageRequest) ([]*domain.WebhookDelivery, PageInfo, error) {
+	if _, err := s.GetWebhook(ctx, tenantID, endpointID); err != nil {
+		return nil, PageInfo{}, err
+	}
+	switch state {
+	case "", domain.DeliveryPending, domain.DeliveryDelivered, domain.DeliveryFailed:
+	default:
+		return nil, PageInfo{}, domain.Invalid("state", "must be pending, delivered or failed")
+	}
+	list, info, err := listPage(req, listScope("webhook-deliveries", tenantID, endpointID, state),
+		func(d *domain.WebhookDelivery) store.Cursor { return store.Cursor{CreatedAt: d.CreatedAt, ID: d.ID} },
+		func(p store.Page) ([]*domain.WebhookDelivery, int, error) {
+			return s.store.ListWebhookDeliveries(ctx, tenantID, endpointID, store.WebhookDeliveryFilter{State: state}, p)
+		})
+	for _, d := range list {
+		mergeAddressReasons(d)
+	}
+	return list, info, err
+}
+
+// RedeliverWebhook sends a delivered or failed delivery again, with the same
+// delivery and event ID and a full set of attempts. One that is still pending
+// is domain.ErrConflict.
+func (s *Service) RedeliverWebhook(ctx context.Context, tenantID, endpointID, deliveryID string, _ Meta) (*domain.WebhookDelivery, error) {
+	if _, err := s.activeWebhook(ctx, tenantID, endpointID); err != nil {
+		return nil, err
+	}
+	now := s.now()
+	if err := s.store.RequeueWebhookDelivery(ctx, tenantID, endpointID, deliveryID, now, now.Add(webhookEventTTL)); err != nil {
+		return nil, err
+	}
+	d, err := s.store.GetWebhookDelivery(ctx, tenantID, endpointID, deliveryID)
+	if err != nil {
+		return nil, err
+	}
+	mergeAddressReasons(d)
+	return d, nil
+}
+
+// activeWebhook returns an endpoint that something can be sent to.
+func (s *Service) activeWebhook(ctx context.Context, tenantID, id string) (*domain.WebhookEndpoint, error) {
+	e, err := s.GetWebhook(ctx, tenantID, id)
+	if err != nil {
+		return nil, err
+	}
+	if e.Status != domain.WebhookActive {
+		return nil, domain.ErrWebhookDisabled
+	}
+	return e, nil
+}
+
+// mergeAddressReasons makes a refused address read as a name that did not
+// resolve, in what a tenant is shown. Apart, the two would tell a tenant which
+// names exist on the operator's network. The server log has the exact reason,
+// and so do the deliveries of server-wide endpoints, which only the root
+// administrator reads.
+func mergeAddressReasons(d *domain.WebhookDelivery) {
+	if d.TenantID != "" && d.LastError == webhook.ReasonBlockedAddress {
+		d.LastError = webhook.ReasonDNS
+	}
+}
+
 // auditWebhook records a change to an endpoint: in the tenant's audit trail,
 // or for a server-wide one in the server log, as an audit event needs a tenant.
 // Of the URL only the host is written.

@@ -502,6 +502,26 @@ func TestDeliveriesAreNotAudited(t *testing.T) {
 			t.Errorf("%d events in the outbox", len(left))
 		}
 	})
+	t.Run("test and redelivery", func(t *testing.T) {
+		w, _ := newHookWorld(t)
+		other, _, _ := w.newTenant("globex")
+		for _, tenantID := range []string{w.tenant.ID, ""} {
+			e, _ := w.pokeHook(tenantID)
+			w.pass()
+			mine, theirs := len(w.trail(w.tenant.ID)), len(w.trail(other.ID))
+			d, err := w.Svc.TestWebhook(ctx, tenantID, e.ID, meta)
+			must(t, err)
+			w.pass()
+			_, err = w.Svc.RedeliverWebhook(ctx, tenantID, e.ID, d.ID, meta)
+			must(t, err)
+			if len(w.trail(w.tenant.ID)) != mine || len(w.trail(other.ID)) != theirs || len(w.trail("")) != 0 {
+				t.Errorf("tenant %q: audited", tenantID)
+			}
+			if left := w.outbox(); len(left) != 0 {
+				t.Errorf("tenant %q: %d events in the outbox", tenantID, len(left))
+			}
+		}
+	})
 }
 
 func TestShutdownDoesNotUseAnAttempt(t *testing.T) {
