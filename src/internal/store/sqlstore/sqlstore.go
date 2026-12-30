@@ -348,7 +348,7 @@ func (s *Store) SetTenantSSOApplication(ctx context.Context, tenantID, applicati
 
 // ---- applications ----
 
-const appCols = "id, tenant_id, name, type, client_id, client_secret_hash, redirect_uris, allowed_origins, access_token_ttl, refresh_token_ttl, status, created_at, updated_at, sso_enabled, webauthn_rp_id, webauthn_origins, track_devices"
+const appCols = "id, tenant_id, name, type, client_id, client_secret_hash, redirect_uris, allowed_origins, access_token_ttl, refresh_token_ttl, status, created_at, updated_at, sso_enabled, webauthn_rp_id, webauthn_origins, track_devices, require_dpop"
 
 func scanApp(r scanner) (*domain.Application, error) {
 	var a domain.Application
@@ -356,7 +356,7 @@ func scanApp(r scanner) (*domain.Application, error) {
 	var rpOrigins sql.NullString
 	var c, u int64
 	if err := r.Scan(&a.ID, &a.TenantID, &a.Name, &a.Type, &a.ClientID, &a.ClientSecretHash, &redirects, &origins,
-		&a.AccessTokenTTL, &a.RefreshTokenTTL, &a.Status, &c, &u, &a.SSOEnabled, &a.WebAuthnRPID, &rpOrigins, &a.TrackDevices); err != nil {
+		&a.AccessTokenTTL, &a.RefreshTokenTTL, &a.Status, &c, &u, &a.SSOEnabled, &a.WebAuthnRPID, &rpOrigins, &a.TrackDevices, &a.RequireDPoP); err != nil {
 		return nil, mapErr(err)
 	}
 	// webauthn_origins is NULL when there are none (webAuthnOriginsJSON);
@@ -368,10 +368,10 @@ func scanApp(r scanner) (*domain.Application, error) {
 }
 
 func (s *Store) CreateApplication(ctx context.Context, a *domain.Application) error {
-	_, err := s.exec(ctx, "INSERT INTO applications ("+appCols+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+	_, err := s.exec(ctx, "INSERT INTO applications ("+appCols+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		a.ID, a.TenantID, a.Name, a.Type, a.ClientID, a.ClientSecretHash, toJSON(a.RedirectURIs), toJSON(a.AllowedOrigins),
 		a.AccessTokenTTL, a.RefreshTokenTTL, a.Status, ms(a.CreatedAt), ms(a.UpdatedAt), a.SSOEnabled,
-		a.WebAuthnRPID, webAuthnOriginsJSON(a.WebAuthnOrigins), a.TrackDevices)
+		a.WebAuthnRPID, webAuthnOriginsJSON(a.WebAuthnOrigins), a.TrackDevices, a.RequireDPoP)
 	return err
 }
 
@@ -389,10 +389,10 @@ func (s *Store) ListApplications(ctx context.Context, tenantID string, p store.P
 
 func (s *Store) UpdateApplication(ctx context.Context, a *domain.Application, expect time.Time) error {
 	return s.execCAS(ctx, expect, `UPDATE applications SET name = ?, type = ?, client_secret_hash = ?, redirect_uris = ?, allowed_origins = ?,
-		access_token_ttl = ?, refresh_token_ttl = ?, status = ?, track_devices = ?, updated_at = ?,
+		access_token_ttl = ?, refresh_token_ttl = ?, status = ?, track_devices = ?, require_dpop = ?, updated_at = ?,
 		webauthn_rp_id = ?, webauthn_origins = ? WHERE tenant_id = ? AND id = ?`,
 		[]any{a.Name, a.Type, a.ClientSecretHash, toJSON(a.RedirectURIs), toJSON(a.AllowedOrigins),
-			a.AccessTokenTTL, a.RefreshTokenTTL, a.Status, a.TrackDevices, ms(a.UpdatedAt),
+			a.AccessTokenTTL, a.RefreshTokenTTL, a.Status, a.TrackDevices, a.RequireDPoP, ms(a.UpdatedAt),
 			a.WebAuthnRPID, webAuthnOriginsJSON(a.WebAuthnOrigins), a.TenantID, a.ID},
 		"applications", "tenant_id = ? AND id = ?", a.TenantID, a.ID)
 }
@@ -881,13 +881,13 @@ func (s *Store) DetachSession(ctx context.Context, tenantID, userID, id, ssoSess
 
 // ---- tokens ----
 
-const refreshCols = "id, session_id, token_hash, created_at, expires_at, used_at"
+const refreshCols = "id, session_id, token_hash, created_at, expires_at, used_at, dpop_jkt"
 
 func scanRefresh(r scanner) (*domain.RefreshToken, error) {
 	var t domain.RefreshToken
 	var c, e int64
 	var used sql.NullInt64
-	if err := r.Scan(&t.ID, &t.SessionID, &t.TokenHash, &c, &e, &used); err != nil {
+	if err := r.Scan(&t.ID, &t.SessionID, &t.TokenHash, &c, &e, &used, &t.DPoPJKT); err != nil {
 		return nil, mapErr(err)
 	}
 	t.CreatedAt, t.ExpiresAt, t.UsedAt = fromMs(c), fromMs(e), fromNullMs(used)
@@ -895,8 +895,8 @@ func scanRefresh(r scanner) (*domain.RefreshToken, error) {
 }
 
 func (s *Store) CreateRefreshToken(ctx context.Context, t *domain.RefreshToken) error {
-	_, err := s.exec(ctx, "INSERT INTO refresh_tokens ("+refreshCols+") VALUES (?,?,?,?,?,?)",
-		t.ID, t.SessionID, t.TokenHash, ms(t.CreatedAt), ms(t.ExpiresAt), nullMs(t.UsedAt))
+	_, err := s.exec(ctx, "INSERT INTO refresh_tokens ("+refreshCols+") VALUES (?,?,?,?,?,?,?)",
+		t.ID, t.SessionID, t.TokenHash, ms(t.CreatedAt), ms(t.ExpiresAt), nullMs(t.UsedAt), t.DPoPJKT)
 	return err
 }
 
@@ -1200,5 +1200,11 @@ func (s *Store) DeleteExpired(ctx context.Context, before time.Time) (int, error
 	}
 	// And idempotency records, done or not.
 	n, err = s.exec(ctx, "DELETE FROM idempotency_keys WHERE expires_at < ?", ms(before))
+	total += n
+	if err != nil {
+		return int(total), err
+	}
+	// And the records of DPoP proofs.
+	n, err = s.exec(ctx, "DELETE FROM dpop_proofs WHERE expires_at < ?", ms(before))
 	return int(total + n), err
 }

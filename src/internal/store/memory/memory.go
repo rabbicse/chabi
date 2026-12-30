@@ -41,6 +41,7 @@ type Store struct {
 	extIdentities      map[string]*domain.ExternalIdentity   // by ID
 	extLogins          map[string]*domain.ExternalLogin      // by ID
 	idempotency        map[string]*domain.IdempotencyRecord  // by ID
+	dpopProofs         map[string]time.Time                  // expiry by ID
 	audit              []*domain.AuditEvent
 }
 
@@ -73,6 +74,7 @@ func New() *Store {
 		extIdentities:      map[string]*domain.ExternalIdentity{},
 		extLogins:          map[string]*domain.ExternalLogin{},
 		idempotency:        map[string]*domain.IdempotencyRecord{},
+		dpopProofs:         map[string]time.Time{},
 	}
 }
 
@@ -1176,5 +1178,6 @@ func (s *Store) DeleteExpired(_ context.Context, before time.Time) (int, error) 
 	n += s.deleteExpiredWebAuthnChallengesLocked(before)
 	n += s.deleteExpiredExternalLoginsLocked(before)
 	n += s.deleteExpiredIdempotencyLocked(before)
+	n += s.deleteExpiredDPoPProofsLocked(before)
 	return n, nil
 }
