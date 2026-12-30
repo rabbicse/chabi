@@ -920,6 +920,8 @@ It also has limits:
   trail records it in `user_field.updated`, as `visible_to_user` = `false->true` or `edit` =
   `admin->user`. A tenant administrator can do it, so a stolen administrator token can too.
 - **A user can notice that something hidden changed:** `updated_at` of their profile moves.
+- **A user who has any value, also a hidden one, costs one more database read** in answers about them. We
+  do not think that this can be measured over a network, but Chabi does not hide the difference in time.
 - **A token keeps a value until it expires,** also after the field is hidden or deleted.
 - **A deleted field's values stay in the database** until the user's next `PATCH /users/me` or an
   administrator's next update of the user, and in backups. A sign-in, a new password or a confirmed address
