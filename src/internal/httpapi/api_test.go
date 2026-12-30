@@ -12,6 +12,7 @@ import (
 
 	"github.com/rabbicse/chabi/src/internal/httpapi"
 	"github.com/rabbicse/chabi/src/internal/ratelimit"
+	"github.com/rabbicse/chabi/src/internal/store"
 	"github.com/rabbicse/chabi/src/internal/store/memory"
 	"github.com/rabbicse/chabi/src/internal/testutil"
 	"github.com/rabbicse/chabi/src/jwt"
@@ -30,7 +31,13 @@ type harness struct {
 
 func newHarness(t *testing.T, mod func(*httpapi.Config)) *harness {
 	t.Helper()
-	env := testutil.NewEnv(t, memory.New(), nil)
+	return newHarnessOn(t, memory.New(), mod)
+}
+
+// newHarnessOn is newHarness on a store of the caller's.
+func newHarnessOn(t *testing.T, st store.Store, mod func(*httpapi.Config)) *harness {
+	t.Helper()
+	env := testutil.NewEnv(t, st, nil)
 	cfg := httpapi.Config{AdminKey: adminKey, MetricsEnabled: true, Version: "test", OpenAPI: []byte("openapi: 3.0.3\n"),
 		CORSAllowedOrigins: []string{"https://console.test"}}
 	if mod != nil {
@@ -423,6 +430,11 @@ func TestPrivilegeEscalation(t *testing.T) {
 		{"DELETE", group + "/members/" + uid, nil},
 		{"DELETE", group + "/roles/" + adminRole, nil},
 		{"DELETE", group, nil},
+		{"POST", base + "/user-fields", M{"name": "x", "label": "x", "type": "string"}},
+		{"GET", base + "/user-fields", nil},
+		{"GET", base + "/user-fields/x", nil},
+		{"PATCH", base + "/user-fields/x", M{"label": "x"}},
+		{"DELETE", base + "/user-fields/x", nil},
 		{"POST", base + "/permissions", M{"name": "x:y"}},
 		{"GET", base + "/permissions", nil},
 		{"DELETE", base + "/permissions/whatever", nil},

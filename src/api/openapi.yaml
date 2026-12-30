@@ -24,7 +24,7 @@ info:
     answer `429 rate_limited` with a `Retry-After` header, and so are the test and redeliver
     routes of webhooks.
 
-    **Conditional requests (new).** Tenants, applications, users, roles, groups, `/users/me` and
+    **Conditional requests (new).** Tenants, applications, users, user fields, roles, groups, `/users/me` and
     identity providers carry a strong `ETag` on reads of one resource, on `201` creates and
     on `200` updates; lists carry none, and an identity provider's tag comes only with its
     `PUT`. A read with `If-None-Match` (weak comparison; `*` matches the resource) answers
@@ -42,7 +42,7 @@ info:
     value is `400 validation_failed` (field `if_match` or `if_none_match`). Routes outside
     `/api/v1` ignore these headers.
 
-    **Idempotency keys (new).** The creates of tenants, applications, users, permissions
+    **Idempotency keys (new).** The creates of tenants, applications, users, user fields, permissions
     and roles take an `Idempotency-Key` header (1-255 visible ASCII characters), kept for
     24 hours per caller, tenant and operation. Repeating a create with the same key and the
     same body answers `201` with the resource as it is now and `Idempotent-Replayed: true`
@@ -130,6 +130,11 @@ tags:
       the group's roles, as well as the roles assigned to them directly. Groups do not nest,
       and their names are in no token. A tenant has at most 500 groups, a group 50 roles, and
       a user is in at most 50 groups. For tenant administrators and the root key only.
+  - name: User fields
+    description: |
+      New, not independently reviewed: a tenant declares up to about 30 typed fields (text, whole
+      number, or true/false) that its users can have a value for. A field says who can set the value and
+      whether the user sees it. Declaring fields is for tenant administrators and the root key.
   - name: Sessions and audit
     description: Inspect and revoke sessions, and read the security audit trail.
   - name: Webhooks
@@ -321,6 +326,38 @@ paths:
         "401": { $ref: "#/components/responses/InvalidClient" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/auth/sign-up-fields:
+    get:
+      tags: [User fields]
+      operationId: listSignUpFields
+      summary: List the fields that a sign-up form asks for (new)
+      description: |
+        **New, not independently reviewed.** The user fields of the calling application's
+        tenant that users fill in themselves (`edit` is `user`), oldest first, so that a form can
+        be built from them. A field that only administrators edit is not listed, also if users can
+        see it. The list is the same while the tenant has closed sign-up.
+
+        A public application sends its `client_id` in the query. A confidential one needs HTTP
+        Basic: a `client_secret` in the query is not read, because URLs end up in logs.
+      security: [{ clientBasic: [] }, {}]
+      parameters:
+        - name: client_id
+          in: query
+          description: The calling public application. Ignored with HTTP Basic.
+          schema: { type: string }
+      responses:
+        "200":
+          description: Fields, oldest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/SignUpField" } }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/InvalidClient" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/auth/login:
     post:
@@ -4057,6 +4094,126 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
 
+  /api/v1/tenants/{tenant_id}/user-fields:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+    post:
+      tags: [User fields]
+      operationId: createUserField
+      summary: Declare a user field (new)
+      description: |
+        **New, not independently reviewed.** `name`, `label` and `type` are required, and `name`
+        and `type` cannot be changed later. A name is unique in the tenant (`409 name_taken`). At
+        most about 30 fields per tenant (`409 user_field_limit_reached`).
+      security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/UserFieldInput"
+                - type: object
+                  required: [name, label, type]
+                  properties:
+                    name:
+                      type: string
+                      pattern: "^[a-z][a-z0-9_]{0,39}$"
+                      example: team
+                      description: The key of the value in a user's `fields`.
+                    type: { type: string, enum: [string, integer, boolean] }
+      responses:
+        "201": { $ref: "#/components/responses/UserFieldCreated" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/UserFieldConflict" }
+        "422": { $ref: "#/components/responses/IdempotencyKeyReused" }
+    get:
+      tags: [User fields]
+      operationId: listUserFields
+      summary: List the user fields of the tenant (new)
+      description: "**New, not independently reviewed.** All fields in one answer, without paging."
+      security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
+      responses:
+        "200":
+          description: Fields, oldest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/UserField" } }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/tenants/{tenant_id}/user-fields/{id}:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/ID"
+    get:
+      tags: [User fields]
+      operationId: getUserField
+      summary: Get a user field (new)
+      description: "**New, not independently reviewed.**"
+      security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
+        - $ref: "#/components/parameters/IfNoneMatch"
+      responses:
+        "200": { $ref: "#/components/responses/UserField" }
+        "304": { $ref: "#/components/responses/NotModified" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [User fields]
+      operationId: updateUserField
+      summary: Change a user field, except its name and type (new)
+      description: |
+        **New, not independently reviewed.** A member that is left out or null keeps its value;
+        `options: []` allows any text again. Sending `name` or `type` is `400 validation_failed`.
+        Values that users already have stay as they are, also if they no longer fit. Setting
+        `edit` to `user` makes the field visible to users, with the values it has.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
+        - $ref: "#/components/parameters/IfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UserFieldInput" }
+      responses:
+        "200": { $ref: "#/components/responses/UserField" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/UserFieldConflict" }
+        "412": { $ref: "#/components/responses/PreconditionFailed" }
+    delete:
+      tags: [User fields]
+      operationId: deleteUserField
+      summary: Delete a user field (new)
+      description: |
+        **New, not independently reviewed.** The values of users are no longer shown to anyone. A
+        new field with the same name does not bring them back.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/DPoP"
+      responses:
+        "204": { description: Deleted }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
   /api/v1/tenants/{tenant_id}/sessions:
     parameters:
       - $ref: "#/components/parameters/TenantID"
@@ -5187,6 +5344,37 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
+    UserField:
+      description: User field
+      headers:
+        ETag: { $ref: "#/components/headers/ETag" }
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              data: { $ref: "#/components/schemas/UserField" }
+              meta: { $ref: "#/components/schemas/Meta" }
+    UserFieldCreated:
+      description: User field created
+      headers:
+        ETag: { $ref: "#/components/headers/ETag" }
+        Idempotent-Replayed: { $ref: "#/components/headers/IdempotentReplayed" }
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              data: { $ref: "#/components/schemas/UserField" }
+              meta: { $ref: "#/components/schemas/Meta" }
+    UserFieldConflict:
+      description: |
+        Codes: `name_taken`, `user_field_limit_reached` and `idempotency_key_in_use` (create);
+        `user_field_in_token` (an update that hides a field which an application lists in
+        `token_fields`) and `conflict` (the field kept changing during the update).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
     Application:
       description: Application (never includes the secret)
       headers:
@@ -5909,6 +6097,55 @@ components:
                 type: array
                 description: The user's groups that have the role, sorted by name. Always sent; empty when there are none, and for an application.
                 items: { $ref: "#/components/schemas/GroupRef" }
+    UserField:
+      type: object
+      required: [id, tenant_id, name, label, type, options, max_length, edit, visible_to_user, required_at_sign_up, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        name: { type: string, description: The key of the value in a user's `fields`. }
+        label: { type: string, description: What a form calls the field. }
+        type: { type: string, enum: [string, integer, boolean] }
+        options: { type: array, items: { type: string }, description: The only values a `string` can have; empty when any text is allowed and for the other types. }
+        max_length: { type: integer, description: "The most characters a `string` can have; 0 for the other types." }
+        edit: { type: string, enum: [user, admin], description: "Who can set the value: `user` (the user, and administrators) or `admin` (administrators only)." }
+        visible_to_user: { type: boolean, description: Whether users see their own value. Always true when `edit` is `user`. }
+        required_at_sign_up: { type: boolean, description: Whether self-service sign-up needs a value. }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    UserFieldInput:
+      type: object
+      properties:
+        label: { type: string, nullable: true, maxLength: 80, example: Team, description: What a form calls the field. Spaces around it are removed. No control characters. }
+        options:
+          type: array
+          nullable: true
+          maxItems: 50
+          uniqueItems: true
+          items: { type: string, minLength: 1, maxLength: 500 }
+          description: |
+            The only values a `string` can have, each at most `max_length` characters and without
+            control characters. Empty, the default, allows any text. For a `string` only.
+        max_length: { type: integer, nullable: true, minimum: 1, maximum: 500, default: 200, description: The most characters a `string` can have. For a `string` only. }
+        edit:
+          type: string
+          nullable: true
+          enum: [user, admin, null]
+          default: admin
+          description: "Who can set the value: `user` (the user, and administrators) or `admin` (administrators only)."
+        visible_to_user: { type: boolean, nullable: true, default: false, description: "Whether users see their own value. With `edit: user` it is always true, and `false` is refused." }
+        required_at_sign_up: { type: boolean, nullable: true, default: false, description: "Whether self-service sign-up needs a value. `true` needs `edit: user`." }
+    SignUpField:
+      type: object
+      description: What a sign-up form needs to know about a user field.
+      required: [name, label, type, options, max_length, required_at_sign_up]
+      properties:
+        name: { type: string, description: The key of the value in `fields`. }
+        label: { type: string }
+        type: { type: string, enum: [string, integer, boolean] }
+        options: { type: array, items: { type: string }, description: The only values a `string` can have; empty when any text is allowed and for the other types. }
+        max_length: { type: integer, description: "The most characters a `string` can have; 0 for the other types." }
+        required_at_sign_up: { type: boolean }
     Session:
       type: object
       properties:

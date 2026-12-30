@@ -15,6 +15,8 @@ import (
 	"github.com/rabbicse/chabi/src/guard"
 	"github.com/rabbicse/chabi/src/internal/httpapi"
 	"github.com/rabbicse/chabi/src/internal/ratelimit"
+	"github.com/rabbicse/chabi/src/internal/store"
+	"github.com/rabbicse/chabi/src/internal/store/memory"
 	"github.com/rabbicse/chabi/src/jwt"
 )
 
@@ -113,9 +115,12 @@ type legacyClient struct {
 	secret   string
 }
 
-func legacySetup(t *testing.T) *legacyClient {
+func legacySetup(t *testing.T) *legacyClient { return legacySetupOn(t, memory.New()) }
+
+// legacySetupOn is legacySetup on a store of the caller's.
+func legacySetupOn(t *testing.T, st store.Store) *legacyClient {
 	var h *harness
-	h = newHarness(t, func(c *httpapi.Config) { c.LegacyClientID = "pending" })
+	h = newHarnessOn(t, st, func(c *httpapi.Config) { c.LegacyClientID = "pending" })
 	// The legacy client ID is only known after the application exists, so
 	// build a second server on the same service with it configured.
 	tid, creds := h.tenant("acme")
