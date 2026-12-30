@@ -655,6 +655,8 @@ func (s *Store) DeleteRole(ctx context.Context, tenantID, id string) error {
 	// As in DeletePermission, this only tidies up.
 	_, _ = s.users.UpdateMany(ctx, bson.D{eq("tenant_id", tenantID), eq("roles.role_id", id)},
 		bson.D{eq("$pull", bson.D{eq("roles", bson.D{eq("role_id", id)})})})
+	_, _ = s.applications.UpdateMany(ctx, bson.D{eq("tenant_id", tenantID), eq("roles.role_id", id)},
+		bson.D{eq("$pull", bson.D{eq("roles", bson.D{eq("role_id", id)})})})
 	return nil
 }
 
@@ -718,6 +720,50 @@ func (s *Store) ListUserRoles(ctx context.Context, tenantID, userID string) ([]*
 	}
 	var ids []string
 	for _, r := range user.Roles {
+		ids = append(ids, r.RoleID)
+	}
+	docs, err := findAll[roleDoc](ctx, s.roles, bson.D{eq("tenant_id", tenantID), eq("_id", bson.D{eq("$in", ids)})},
+		options.Find().SetSort(bson.D{eq("name", 1)}))
+	if err != nil {
+		return nil, err
+	}
+	return s.withPermissions(ctx, tenantID, docs)
+}
+
+func (s *Store) AssignApplicationRole(ctx context.Context, tenantID, applicationID, roleID string, at time.Time) error {
+	// As in AssignRole: an assignment left behind by a deleted role is ignored.
+	if err := exists(ctx, s.roles, owned(tenantID, roleID)); err != nil {
+		return err
+	}
+	unassigned := append(owned(tenantID, applicationID), eq("roles.role_id", bson.D{eq("$ne", roleID)}))
+	err := update(ctx, s.applications, unassigned, bson.D{eq("$push", bson.D{
+		eq("roles", bson.D{eq("role_id", roleID), eq("created_at", at)})})})
+	if errors.Is(err, domain.ErrNotFound) {
+		return exists(ctx, s.applications, owned(tenantID, applicationID)) // nil if already assigned
+	}
+	return err
+}
+
+func (s *Store) UnassignApplicationRole(ctx context.Context, tenantID, applicationID, roleID string) error {
+	return update(ctx, s.applications, append(owned(tenantID, applicationID), eq("roles.role_id", roleID)),
+		bson.D{eq("$pull", bson.D{eq("roles", bson.D{eq("role_id", roleID)})})})
+}
+
+func (s *Store) ListApplicationRoles(ctx context.Context, tenantID, applicationID string) ([]*domain.Role, error) {
+	type assignments struct {
+		Roles []struct {
+			RoleID string `bson:"role_id"`
+		} `bson:"roles"`
+	}
+	app, err := findOne[assignments](ctx, s.applications, owned(tenantID, applicationID))
+	if errors.Is(err, domain.ErrNotFound) || (err == nil && len(app.Roles) == 0) {
+		return []*domain.Role{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, r := range app.Roles {
 		ids = append(ids, r.RoleID)
 	}
 	docs, err := findAll[roleDoc](ctx, s.roles, bson.D{eq("tenant_id", tenantID), eq("_id", bson.D{eq("$in", ids)})},

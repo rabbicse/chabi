@@ -83,6 +83,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"UserIDsAreUnique":                  testUserIDsAreUnique,
 		"LoginCounters":                     testLoginCounters,
 		"RolesAndPermissions":               testRoles,
+		"ApplicationRoles":                  testApplicationRoles,
 		"Sessions":                          testSessions,
 		"RefreshTokens":                     testRefreshTokens,
 		"RefreshTokenRace":                  testRefreshRace,
@@ -878,7 +879,7 @@ func testIsolation(t *testing.T, f fixture) {
 	a, b := f.tenant("acme"), f.tenant("beta")
 	ua, ub := f.user(a.ID, "same@example.com"), f.user(b.ID, "same@example.com") // same email, different tenants
 	appA := f.app(a.ID, "web")
-	f.app(b.ID, "web") // same name allowed across tenants
+	appB := f.app(b.ID, "web") // same name allowed across tenants
 	roleA := &domain.Role{ID: security.NewID(), TenantID: a.ID, Name: "admin", CreatedAt: ts(0), UpdatedAt: ts(0)}
 	must(t, f.st.CreateRole(ctx, roleA))
 	permA := &domain.Permission{ID: security.NewID(), TenantID: a.ID, Name: "secret:read", CreatedAt: ts(0)}
@@ -914,6 +915,20 @@ func testIsolation(t *testing.T, f fixture) {
 	if roles, _ := f.st.ListUserRoles(ctx, b.ID, ua.ID); len(roles) != 0 {
 		t.Fatal("roles leaked across tenants")
 	}
+	// An application and its role must be of the tenant in the request.
+	wantErr(t, f.st.AssignApplicationRole(ctx, a.ID, appA.ID, roleB.ID, ts(0)), domain.ErrNotFound)
+	wantErr(t, f.st.AssignApplicationRole(ctx, b.ID, appA.ID, roleB.ID, ts(0)), domain.ErrNotFound)
+	wantErr(t, f.st.AssignApplicationRole(ctx, a.ID, appB.ID, roleA.ID, ts(0)), domain.ErrNotFound)
+	wantErr(t, f.st.AssignApplicationRole(ctx, b.ID, appB.ID, roleA.ID, ts(0)), domain.ErrNotFound)
+	must(t, f.st.AssignApplicationRole(ctx, a.ID, appA.ID, roleA.ID, ts(0)))
+	if roles, err := f.st.ListApplicationRoles(ctx, b.ID, appA.ID); err != nil || len(roles) != 0 {
+		t.Fatalf("application roles leaked across tenants: %+v, %v", roles, err)
+	}
+	wantErr(t, f.st.UnassignApplicationRole(ctx, b.ID, appA.ID, roleA.ID), domain.ErrNotFound)
+	if roles, err := f.st.ListApplicationRoles(ctx, a.ID, appA.ID); err != nil || len(roles) != 1 {
+		t.Fatalf("the assignment did not survive another tenant: %+v, %v", roles, err)
+	}
+
 	f.session(ua, appA)
 	for name, total := range map[string]func() int{
 		"users": func() int { _, n, _ := f.st.ListUsers(ctx, b.ID, store.UserFilter{}, store.Page{Limit: 10}); return n },
@@ -960,6 +975,19 @@ func testCascade(t *testing.T, f fixture) {
 	if _, err := f.st.GetSession(ctx, keep.ID); err != nil {
 		t.Fatal("live session was purged")
 	}
+
+	// An application with a role can be deleted, and the role stays.
+	role := &domain.Role{ID: security.NewID(), TenantID: tn.ID, Name: "worker", CreatedAt: ts(0), UpdatedAt: ts(0)}
+	must(t, f.st.CreateRole(ctx, role))
+	worker := f.app(tn.ID, "worker")
+	must(t, f.st.AssignApplicationRole(ctx, tn.ID, worker.ID, role.ID, ts(0)))
+	must(t, f.st.DeleteApplication(ctx, tn.ID, worker.ID))
+	if roles, err := f.st.ListApplicationRoles(ctx, tn.ID, worker.ID); err != nil || len(roles) != 0 {
+		t.Fatalf("a deleted application kept roles: %+v, %v", roles, err)
+	}
+	wantErr(t, f.st.UnassignApplicationRole(ctx, tn.ID, worker.ID, role.ID), domain.ErrNotFound)
+	_, err = f.st.GetRole(ctx, tn.ID, role.ID)
+	must(t, err)
 }
 
 // testHostileInput stores classic injection payloads and reads them back

@@ -81,6 +81,9 @@ type Introspection struct {
 	// stored session (not the token). A client-credentials token has neither.
 	AMR      []string `json:"amr,omitempty"`
 	AuthTime int64    `json:"auth_time,omitempty"`
+	// Scope is the permissions of a client-credentials token as they stand
+	// now, joined by spaces. A user's token has none.
+	Scope string `json:"scope,omitempty"`
 }
 
 // AuthenticateClient identifies the calling application. Confidential
@@ -850,6 +853,14 @@ func (s *Service) Introspect(ctx context.Context, app *domain.Application, token
 		if owner.Status != domain.StatusActive || owner.TenantID != app.TenantID || c.Subject != owner.ClientID {
 			return inactive, nil
 		}
+		// The token says what it was given; what it may do now is only the
+		// part of that which the application still holds.
+		roles, perms, err := s.machineAuthority(ctx, owner.TenantID, owner.ID)
+		if err != nil {
+			return nil, err
+		}
+		out.Roles, out.Permissions = intersect(c.Roles, roles), intersect(c.Permissions, perms)
+		out.Scope = strings.Join(out.Permissions, " ")
 		return out, nil
 	}
 	u, sess, ok, err := s.liveUser(ctx, c)
@@ -867,21 +878,11 @@ func (s *Service) Introspect(ctx context.Context, app *domain.Application, token
 	return out, nil
 }
 
-// ClientCredentials issues a short-lived token that identifies the
-// application itself. It carries no user, roles or refresh token.
+// ClientCredentials is ClientCredentialsGrant with no scope parameter, for a
+// caller that has no use for the granted scope.
 func (s *Service) ClientCredentials(ctx context.Context, app *domain.Application, m Meta) (*Tokens, error) {
-	now := s.now()
-	access, err := s.keys.Signer(s.opt.AccessTokenAlg).Sign(jwt.Claims{
-		Issuer: s.opt.Issuer, Subject: app.ClientID, Audience: jwt.Audience{app.ClientID},
-		ExpiresAt: now.Add(time.Duration(app.AccessTokenTTL) * time.Second).Unix(), NotBefore: now.Unix(), IssuedAt: now.Unix(),
-		ID: security.NewID(), TenantID: app.TenantID, ClientID: app.ClientID, TokenUse: jwt.UseAccess,
-	})
-	if err != nil {
-		return nil, err
-	}
-	m.ActorType, m.ActorID = "application", app.ClientID
-	s.audit(ctx, app.TenantID, "token.client_credentials", m, app.ID, nil)
-	return &Tokens{AccessToken: access, TokenType: "Bearer", ExpiresIn: app.AccessTokenTTL}, nil
+	tok, _, err := s.ClientCredentialsGrant(ctx, app, "", m)
+	return tok, err
 }
 
 // ---- email verification & password recovery ----

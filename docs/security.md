@@ -658,8 +658,9 @@ Known differences and limits:
 - A token that belongs to another application is answered with success and left alone.
   RFC 7009 section 2.1 describes refusing that request; Chabi does not, so that the
   endpoint cannot be used to find out which tokens exist. `logout` has always done this.
-- Introspection reports access tokens only, has no `scope` member, and takes application
-  credentials only (no bearer token for the caller).
+- Introspection reports access tokens only, has a `scope` member for client-credentials
+  tokens only (user tokens have none), and takes application credentials only (no bearer
+  token for the caller).
 - A request over the rate limit gets Chabi's envelope with `429`, not an RFC error
   object.
 
@@ -717,6 +718,24 @@ documents for the independent reviewer:
 | Error bodies | Internal errors are logged with the request ID and reported as an opaque `internal_error`. |
 | Logs | Never contain passwords, tokens or secrets — except the development mailer (below). |
 | Timeouts | Read, header, write and idle timeouts on the server; header size capped. |
+
+## Machine clients
+
+A confidential application can hold roles of its tenant, and its client-credentials token
+then carries their permissions ([authorization.md](authorization.md#machine-clients)).
+Reserved `chabi:` and `keyora:` permissions are never put into such a token, and it is never
+accepted by Chabi's own API. Its limits:
+
+- **It cannot be revoked.** Taking a role away is seen at once by introspection, and by
+  offline verification when the token expires. Keep the access-token lifetime short.
+- **`aud` is the application that asked for it,** not the service it is sent to. A Go
+  `guard` refuses other applications' machine tokens unless `MachineTenantID` is set, and
+  then accepts those of that tenant only. Every route of such a service needs a permission
+  check: a route behind only `Middleware` is open to every confidential application of the
+  tenant.
+- **A token over 16 KiB is refused** by Chabi's own verification and by the `guard`. Chabi
+  does not cap the size of what it issues, and a machine token holds each permission name
+  twice (`permissions` and `scope`).
 
 ## Tenant isolation
 

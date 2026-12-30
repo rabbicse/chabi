@@ -63,8 +63,6 @@ for a date. Items move to the [changelog](../CHANGELOG.md) when they ship.
   an independent review, and a tenant setting that requires a provider.
 - **Memory-hard password hashing** (Argon2id) as an opt-in, via a build that accepts
   the dependency.
-- **Scopes and permissions for machine clients**, so client-credentials tokens can
-  carry authority of their own.
 - **More per-tenant settings**: password rules beyond a minimum length, signing keys, issuers.
   The [tenant policy](authentication.md#tenant-policy) already sets the minimum length, the
   lockout and the MFA rule.

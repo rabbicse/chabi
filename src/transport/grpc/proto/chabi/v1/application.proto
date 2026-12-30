@@ -3,6 +3,7 @@ syntax = "proto3";
 package chabi.v1;
 
 import "chabi/v1/types.proto";
+import "chabi/v1/user.proto";
 
 option go_package = "github.com/rabbicse/chabi/src/transport/grpc/chabipb;chabipb";
 
@@ -47,6 +48,23 @@ service ApplicationService {
   // independently reviewed) on or off for an application. A tenant
   // administrator may call it.
   rpc SetApplicationSSO(SetApplicationSSORequest) returns (SetApplicationSSOResponse);
+
+  // ListApplicationRoles lists the roles assigned to an application.
+  rpc ListApplicationRoles(ListApplicationRolesRequest) returns (ListApplicationRolesResponse);
+
+  // ListApplicationEffectivePermissions lists the permissions the roles of an
+  // application give it, each with the roles it comes from.
+  rpc ListApplicationEffectivePermissions(ListApplicationEffectivePermissionsRequest) returns (ListApplicationEffectivePermissionsResponse);
+
+  // AssignApplicationRole gives a confidential application a role of the same
+  // tenant. Assigning a role it already has succeeds. INVALID_ARGUMENT with
+  // the reason "not_confidential" for a public application; PERMISSION_DENIED
+  // with the reason "reserved" for the built-in admin role.
+  rpc AssignApplicationRole(AssignApplicationRoleRequest) returns (AssignApplicationRoleResponse);
+
+  // UnassignApplicationRole takes a role away from an application. NOT_FOUND
+  // when the application does not have it.
+  rpc UnassignApplicationRole(UnassignApplicationRoleRequest) returns (UnassignApplicationRoleResponse);
 }
 
 message CreateApplicationRequest {
@@ -168,3 +186,41 @@ message SetApplicationSSORequest {
 }
 
 message SetApplicationSSOResponse {}
+
+message ListApplicationRolesRequest {
+  string tenant_id = 1;
+  // The application's id (not its client_id).
+  string application_id = 2;
+}
+
+message ListApplicationRolesResponse {
+  repeated Role roles = 1;
+}
+
+message ListApplicationEffectivePermissionsRequest {
+  string tenant_id = 1;
+  // The application's id (not its client_id).
+  string application_id = 2;
+}
+
+message ListApplicationEffectivePermissionsResponse {
+  repeated EffectivePermission permissions = 1;
+}
+
+message AssignApplicationRoleRequest {
+  string tenant_id = 1;
+  // The application's id (not its client_id).
+  string application_id = 2;
+  string role_id = 3;
+}
+
+message AssignApplicationRoleResponse {}
+
+message UnassignApplicationRoleRequest {
+  string tenant_id = 1;
+  // The application's id (not its client_id).
+  string application_id = 2;
+  string role_id = 3;
+}
+
+message UnassignApplicationRoleResponse {}

@@ -10,6 +10,45 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **Roles and permissions for machine clients.** A tenant administrator can give a
+  confidential application the tenant's roles, and its client-credentials tokens then carry
+  their permissions. See [machine clients](docs/authorization.md#machine-clients).
+  - Four operations: list an application's roles, list its effective permissions, assign a
+    role and unassign a role. REST: `…/applications/{id}/roles`,
+    `…/applications/{id}/effective-permissions` and `PUT` or `DELETE`
+    `…/applications/{id}/roles/{role_id}`. GraphQL: `applicationRoles`,
+    `applicationEffectivePermissions`, `assignApplicationRole` and
+    `unassignApplicationRole`. gRPC: `ApplicationService.ListApplicationRoles`,
+    `ListApplicationEffectivePermissions`, `AssignApplicationRole` and
+    `UnassignApplicationRole`.
+  - The token carries `roles`, `permissions` and a new `scope` claim. The token answer has
+    `scope` too. An application without roles gets the same token as before.
+  - The client-credentials grant reads the `scope` parameter of RFC 6749, a list of
+    permission names that narrows the token (REST form field `scope`, GraphQL
+    `TokenInput.scope`, gRPC `TokenRequest.scope`). A name the application does not hold is
+    the `invalid_scope` error. An empty value, or only spaces, counts as none.
+  - Introspection of a machine token reports the roles and permissions that the token
+    carries and the application still holds, and a new `scope` member (GraphQL
+    `TokenIntrospection.scope`, gRPC `IntrospectResponse.scope`).
+  - Reserved `chabi:` and `keyora:` permissions are never issued to an application.
+  - A machine token cannot be revoked and cannot call Chabi's own API.
+  - New audit events `application.role.assigned` and `application.role.unassigned`; the
+    `token.client_credentials` event records the granted scope, cut short if long, and the
+    number of permissions granted.
+  - A new table (migration `0015_application_roles` on PostgreSQL and SQLite,
+    `0012_application_roles` on MySQL) and a new MongoDB index. With
+    `CHABI_AUTO_MIGRATE=false`, run `chabi migrate` before starting this version. An instance
+    on the previous version ignores `scope`, issues tokens without roles or permissions, and
+    reports none for a machine token, so assign roles to applications once every instance runs
+    this version.
+- **`guard.Config.MachineTenantID`**: when set, the Go guard also accepts machine tokens of
+  that tenant, whichever application they were issued to. It is empty by default.
+  - Once it is set, a route behind only `Middleware` is open to every machine token of the
+    tenant, and `RequireRole` passes one that holds the role. `sub` is then an application's
+    client ID, not a user ID. Test `Claims.IsMachine` where a handler needs a user.
+  - A machine token of the guard's own `Audience` application is still accepted, as before,
+    and can now carry permissions.
+
 - **TypeScript SDK: the set-up of MFA that a tenant requires** (the SDK is new, not
   independently reviewed, not published yet). `MfaEnrollmentRequiredError` carries the
   `enrollmentToken`; both clients have `beginMfaEnrollment`; `loginMfa`, `authorize` and
@@ -612,6 +651,15 @@ breaking changes; they are marked **Breaking**.
   (`last_login_at`).
 
 ### Changed
+
+- **Upgrade note: a client-credentials request with a `scope` can now be refused.** The
+  parameter was ignored before. It is now read, so an application with no roles that already
+  sends one gets `invalid_scope`. Stop sending it, or give the application roles that hold
+  those permissions.
+- The client-credentials grant now reads the database for the application's roles, so it no
+  longer succeeds from cached data while the database is down.
+- **Go guard:** an ID token issued for another audience is now refused with
+  `guard.ErrIDToken` (before: the audience error).
 
 - **A shared sign-in ends when its new `sso_token` was not delivered.** Single sign-on is not
   ready to use. If a sign-in through the sign-in app fails after it created the shared

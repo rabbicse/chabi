@@ -177,6 +177,7 @@ jobs:
             TestMongoChecksIndexes TestMongoRefusesChangedIndexes TestMongoRefusesCollectionCollation \
             TestMongoConcurrentMigration TestMongoText TestMongoSurvivesFailover \
             TestMongoSafetySettingsCannotBeChanged TestMongoMFAOnAUserBeingDeleted \
+            TestMongoConformance/ApplicationRoles TestMongoOldApplicationHasNoRoles TestMongoApplicationRolesStayInTheirTenant \
             TestPostgresOldSession TestMySQLOldSession TestPostgresSSOMigrationKeepsData TestMySQLSSOMigrationKeepsData \
             TestPostgresCleanupKeepsARenewedSignIn TestMySQLCleanupKeepsARenewedSignIn TestMySQLSSOMigrationResumes \
             TestMySQLSSOMigrationResumes/after_0_statements TestMySQLSSOMigrationResumes/after_1_statements TestMySQLSSOMigrationResumes/after_2_statements TestMySQLSSOMigrationResumes/after_3_statements \
@@ -233,6 +234,7 @@ jobs:
             TestMySQLConformance/TenantPolicy TestMySQLConformance/SessionAuthMethods TestMySQLConformance/SSOSessionAuthMethods \
             TestMySQLTenantPolicyMigrationResumes TestMySQLTenantPolicyMigrationResumes/after_0_statements TestMySQLTenantPolicyMigrationResumes/after_1_statements TestMySQLTenantPolicyMigrationResumes/after_2_statements TestMySQLTenantPolicyMigrationResumes/after_3_statements TestMySQLTenantPolicyMigrationResumes/after_4_statements TestMySQLTenantPolicyMigrationResumes/after_5_statements TestMySQLTenantPolicyMigrationResumes/after_6_statements \
             TestMongoConformance/TenantPolicy TestMongoConformance/SessionAuthMethods TestMongoConformance/SSOSessionAuthMethods TestMongoOldTenantHasNoPolicy TestMongoOldSessionHasNoAuthMethods \
+            TestPostgresConformance/ApplicationRoles TestPgBouncerConformance/ApplicationRoles TestMySQLConformance/ApplicationRoles \
             TestRedisConformance TestRedisKeysExpire TestRedisFrozenThenRecovers TestFullRedisStillClearsOldCopies \
             TestRedisWithEachDatabase/postgres/cache-aside TestRedisWithEachDatabase/postgres/write-through \
             TestRedisWithEachDatabase/mysql/cache-aside TestRedisWithEachDatabase/mysql/write-through \

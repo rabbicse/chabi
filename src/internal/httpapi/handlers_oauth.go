@@ -219,9 +219,14 @@ func (a *API) oauthToken(w http.ResponseWriter, r *http.Request) error {
 	case "refresh_token":
 		tokens, err = a.svc.Refresh(r.Context(), app, form.Get("refresh_token"), metaFrom(r))
 	default:
-		tokens, err = a.svc.ClientCredentials(r.Context(), app, metaFrom(r))
+		// form is the body only: a scope in the query string is not read.
+		tokens, scope, err = a.svc.ClientCredentialsGrant(r.Context(), app, form.Get("scope"), metaFrom(r))
 	}
 	if err != nil {
+		// Before GrantError, which would report it as invalid_grant.
+		if errors.Is(err, domain.ErrInvalidScope) {
+			return fail(http.StatusBadRequest, "invalid_scope", "the application does not hold every requested scope")
+		}
 		if errors.Is(service.GrantError(err), domain.ErrInvalidGrant) {
 			// RFC 6749 section 5.2: one code for every unusable grant.
 			return fail(http.StatusBadRequest, "invalid_grant", "the authorization code or refresh token is invalid, expired or already used")

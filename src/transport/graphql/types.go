@@ -376,6 +376,7 @@ type tokenIntrospection struct {
 	TokenID, TokenType  *string
 	Amr                 *[]string
 	AuthTime            *graphql.Time
+	Scope               *string
 }
 
 func newTokenIntrospection(in *service.Introspection) *tokenIntrospection {
@@ -385,7 +386,8 @@ func newTokenIntrospection(in *service.Introspection) *tokenIntrospection {
 		ExpiresAt: unixTime(in.ExpiresAt), IssuedAt: unixTime(in.IssuedAt),
 		Audience: orEmpty(in.Audience), NotBefore: unixTime(in.NotBefore),
 		TokenID: optional(in.TokenID), TokenType: optional(in.TokenType),
-		Amr: optionalList(in.AMR), AuthTime: unixTime(in.AuthTime)}
+		Amr: optionalList(in.AMR), AuthTime: unixTime(in.AuthTime),
+		Scope: optional(in.Scope)}
 }
 
 type userInfo struct {

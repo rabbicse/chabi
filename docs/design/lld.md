@@ -814,7 +814,8 @@ sequenceDiagram
 | `jti` | ✓ | ✓ | Unique ID |
 | `sid` | Users only | ✓ | Session ID |
 | `tid`, `client_id` | ✓ | – | Tenant ID and client ID |
-| `roles`, `permissions` | Users only, if any | – | Their values when the token was issued |
+| `roles`, `permissions` | If any | – | Their values when the token was issued. A client-credentials token narrowed by `scope` has no `roles` |
+| `scope` | Client credentials only, if any | – | The names in `permissions`, joined by spaces |
 | `email` | Users only | With the `email` scope | Email address |
 | `email_verified` | – | With the `email` scope | Whether the email address is verified |
 | `name` | – | With the `profile` scope | Display name, if set |
@@ -841,6 +842,12 @@ Chabi puts these values in `amr`, in this order and without repeats:
 An unknown name adds nothing. A session whose list maps to nothing, or that has no list,
 gives no `amr` claim. Introspection reads both values from the session.
 `claims_supported` in the discovery document lists `amr`.
+
+A client-credentials token (`Claims.IsMachine`: an access token with no `sid` whose `sub`,
+`client_id` and only `aud` are the same) gets its `roles` and `permissions` from the roles
+assigned to the application. `ClientCredentialsGrant` reads them from the database, never
+from the cache, and leaves out `chabi:` and `keyora:` permissions. Introspection reads them
+again and reports only what the token carries and the application still holds.
 
 ### Verifying tokens
 
@@ -932,6 +939,8 @@ erDiagram
     tenants ||--o{ legacy_credentials : ""
     tenants ||--o{ user_mfa : ""
     users ||--o{ user_roles : ""
+    applications ||--o{ application_roles : ""
+    roles ||--o{ application_roles : ""
     roles ||--o{ user_roles : ""
     roles ||--o{ role_permissions : ""
     permissions ||--o{ role_permissions : ""
@@ -995,6 +1004,11 @@ erDiagram
     }
     user_roles {
         text user_id PK, FK
+        text role_id PK, FK
+        bigint created_at
+    }
+    application_roles {
+        text application_id PK, FK
         text role_id PK, FK
         bigint created_at
     }
@@ -1470,6 +1484,7 @@ erDiagram
 |---|---|
 | `idx_users_tenant_created` | `users (tenant_id, created_at)` |
 | `idx_user_roles_role` | `user_roles (role_id)` |
+| `idx_application_roles_role` | `application_roles (role_id)` |
 | `idx_sessions_user`, `idx_sessions_expires` | `sessions (tenant_id, user_id)`, `(expires_at)` |
 | `idx_sessions_sso` | `sessions (sso_session_id)` |
 | `idx_sso_sessions_user`, `idx_sso_sessions_application`, `idx_sso_sessions_expires` | `sso_sessions (tenant_id, user_id)`, `(application_id)`, `(expires_at)` |
@@ -1500,6 +1515,12 @@ from a shared sign-in copies its list, and renewing a shared sign-in replaces it
 `auth_time`. The cached tenant record is kind `tenant:4`. An instance on the previous
 version ignores the columns and does not enforce the policy, so a tenant should turn a rule
 on only after every instance runs this version.
+
+**Roles for machine clients** add one table, `application_roles`, with the foreign keys and
+cascades of `user_roles` (migration `0015_application_roles` on PostgreSQL and SQLite,
+`0012_application_roles` on MySQL). On MongoDB each application document has a `roles` list
+of `{role_id, created_at}`, indexed by `roles.role_id`; a document written before has no
+list and reads as no roles. The cached application record does not hold roles.
 
 ### Atomic operations
 
@@ -1557,7 +1578,8 @@ update that changes nothing would look as if its row did not exist.
 `store/mongodb` is a module with its own store, because MongoDB does not work through
 `database/sql`. Each table becomes a collection, with three differences: each user
 contains their role assignments and MFA record, each role contains its permission IDs,
-and there is no `schema_migrations`. The schema is a list of indexes in `schema.go`.
+and there is no `schema_migrations`. An application with roles also contains its role
+assignments. The schema is a list of indexes in `schema.go`.
 
 MongoDB has no foreign keys, so **the order of the steps stops a record from outliving its
 parent**. A parent can be a user, application or session:
@@ -1831,7 +1853,7 @@ until it expires. The new refresh token does not work, because the session is re
 | Social sign-in | `user.external.signed_up`, `user.external.linked`, `user.external.unlinked`, **`user.external.failed`** (with a `reason`), `identity_provider.updated`, `identity_provider.deleted` |
 | Tokens and sessions | `token.refreshed`, **`token.reuse_detected`**, `token.code_exchanged`, **`code.reuse_detected`**, `token.client_credentials`, `session.revoked`, `token.revoked` (a token revocation ended a session; the actor is the application) |
 | Single sign-on (not ready to use) | `sso.started`, `sso.used`, `sso.renewed`, `sso.ended` (with a `reason`; `incomplete=true` if a step failed), `session.sso_detached`, `application.sso.updated`, `tenant.sso_application.changed`. They hold IDs, counts, fixed words and the `client_id`, never an `sso_token` |
-| Roles and permissions | `role.created`, `role.updated`, `role.deleted`, `role.permissions_set`, `permission.created`, `permission.deleted`, `user.role.assigned`, `user.role.unassigned` |
+| Roles and permissions | `role.created`, `role.updated`, `role.deleted`, `role.permissions_set`, `permission.created`, `permission.deleted`, `user.role.assigned`, `user.role.unassigned`, `application.role.assigned`, `application.role.unassigned` |
 | Tenants and apps | `tenant.created`, `tenant.updated`, `tenant.policy.updated` (with the old values as `…_was`), `application.created`, `application.updated`, `application.deleted`, `application.secret_rotated` |
 
 **The bold events can mean that a token, code or password was stolen.** `user.mfa.locked`

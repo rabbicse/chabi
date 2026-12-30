@@ -172,6 +172,12 @@ On every request to a protected endpoint:
    - **`aud` equals your client ID**.
 
    Any failure → `401`.
+
+   To accept [machine tokens](authorization.md#verifying-a-machine-token) of other
+   applications, a token with no `sid` whose `sub`, `client_id` and only `aud` are the same may
+   also pass, but only if its `tid` is your tenant. Then every endpoint needs the check in
+   step 3. A client-credentials token of your own application passes the list above; it has no
+   user.
 3. Check `permissions` or `roles` for what the endpoint needs. Missing → `403`.
 
 Fetch `GET /.well-known/jwks.json` once and cache it (the response allows five

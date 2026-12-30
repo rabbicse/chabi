@@ -37,6 +37,23 @@ and do not use the envelope.
 | Applications, users and their devices, roles, permissions, sessions, audit | `/api/v1/tenants/{tenant_id}/*` | Root admin key or tenant administrator |
 | [Audit export](#audit-export) as JSON Lines (new, not independently reviewed) | `/api/v1/tenants/{tenant_id}/audit-events/export` | Root admin key or tenant administrator |
 
+### Machine clients
+
+A confidential application can hold roles of its tenant. These need the root admin key or an
+administrator of the tenant:
+
+| Route (under `/api/v1/tenants/{tenant_id}`) | Answer |
+|---|---|
+| `GET /applications/{id}/roles` | The application's roles |
+| `GET /applications/{id}/effective-permissions` | Each permission its tokens can carry, with the roles that grant it |
+| `PUT /applications/{id}/roles/{role_id}` | `204` |
+| `DELETE /applications/{id}/roles/{role_id}` | `204` |
+
+Their errors include `not_found`, `not_confidential` and `reserved`. At `/api/v1/oauth/token`, the
+`client_credentials` grant takes an optional `scope` in the body, permission names that
+narrow the token, and answers `400 invalid_scope` for a name the application does not hold.
+The rules are in [authorization.md](authorization.md#machine-clients).
+
 ## Requests
 
 - Bodies are JSON with `Content-Type: application/json`, at most 1 MiB.
@@ -129,7 +146,8 @@ they do, and how they differ from the RFCs, is in
 | `validation_failed` | 400 | A field is invalid; `details` maps field → reason |
 | `invalid_input` | 400 | The input contains characters the database cannot store, or an OPAQUE field is malformed or was sent with other credentials, such as an `enrollment_token` |
 | `invalid_verification_token` | 400 | Email-verification or reset token unknown, used or expired |
-| `not_confidential` | 400 | Secret rotation on a public application |
+| `not_confidential` | 400 | Secret rotation or role assignment on a public application |
+| `invalid_scope` | 400 | The client-credentials `scope` names a permission the application does not hold, or is malformed or over 4096 bytes. The token endpoint reports it as `error`, not `error.code`. |
 | `unsupported_token_type` | 400 | A client-credentials token was sent for revocation. It has no session and expires on its own. `POST /api/v1/oauth/revoke` reports it as `error`, not `error.code`. See [revoking a token](authentication.md#revoking-a-token). |
 | `invalid_webauthn_registration` | 400 | The security key's registration did not verify, or was used, expired or unknown. Start again. |
 | `invalid_passkey_registration` | 400 | The passkey's registration did not verify (or the authenticator did not verify the user), or was used, expired or unknown. Start again. See [passkey sign-in](authentication.md#passkey-sign-in). |
@@ -160,7 +178,7 @@ they do, and how they differ from the RFCs, is in
 | `sso_not_allowed` | 403 | Single sign-on (not ready to use): the caller is not the tenant's sign-in app, or the application may not use single sign-on |
 | `account_disabled` | 403 | The user is disabled |
 | `email_not_verified` | 403 | Verification is required and not done |
-| `reserved` | 403 | Attempt to alter the built-in admin role or permission |
+| `reserved` | 403 | Attempt to alter the built-in admin role or permission, or to assign that role to an application |
 | `mfa_unavailable` | 403 | Chabi has no `CHABI_MFA_KEY`. This also answers a policy change that requires MFA, and the sign-in of a user whom the tenant requires to set it up. |
 | `mfa_required_by_policy` | 403 | The tenant requires MFA of this user, so it cannot be turned off |
 | `social_login_unavailable` | 403 | Chabi has no `CHABI_SOCIAL_KEY`, and a tenant administrator tried to configure a provider. The user routes answer `404 not_found` instead. |

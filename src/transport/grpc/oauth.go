@@ -85,7 +85,7 @@ func (a *api) Token(ctx context.Context, req *chabipb.TokenRequest) (*chabipb.To
 		tokens, err = a.svc.Refresh(ctx, app, req.GetRefreshToken(), meta(ctx))
 		err = service.GrantError(err)
 	default:
-		tokens, err = a.svc.ClientCredentials(ctx, app, meta(ctx))
+		tokens, scope, err = a.svc.ClientCredentialsGrant(ctx, app, req.GetScope(), meta(ctx))
 	}
 	if err != nil {
 		return nil, err

@@ -414,6 +414,10 @@ func TestPrivilegeEscalation(t *testing.T) {
 		{"PATCH", base + "/applications/x", M{"name": "y"}},
 		{"DELETE", base + "/applications/x", nil},
 		{"POST", base + "/applications/x/rotate-secret", nil},
+		{"GET", base + "/applications/x/roles", nil},
+		{"GET", base + "/applications/x/effective-permissions", nil},
+		{"PUT", base + "/applications/x/roles/" + adminRole, nil},
+		{"DELETE", base + "/applications/x/roles/" + adminRole, nil},
 		{"GET", base + "/sessions", nil},
 		{"DELETE", base + "/sessions/x", nil},
 		{"GET", base + "/audit-events", nil},
@@ -568,6 +572,36 @@ func TestCrossTenantAccessIsDenied(t *testing.T) {
 	// Nothing above harmed the victim.
 	h.expect(h.do("GET", "/api/v1/users/me", victimAccess, nil), 200, "")
 	h.expect(h.do("GET", "/api/v1/users/me", accessA, nil), 200, "")
+
+	// Application roles stay in their tenant. (Last: a second role in a tenant
+	// would confuse makeAdmin, which takes the first role listed.)
+	// B's application holds a role of B; A's administrator can neither see,
+	// add nor remove it.
+	appsA := h.expect(h.do("GET", a+"/applications", adminKey, nil), 200, "")
+	var own []struct{ ID string }
+	json.Unmarshal(appsA.Body.Data, &own)
+	roleB := h.expect(h.do("POST", b+"/roles", adminKey, M{"name": "clerk"}), 201, "").get(t, "id")
+	roleA := h.expect(h.do("POST", a+"/roles", adminKey, M{"name": "clerk"}), 201, "").get(t, "id")
+	h.expect(h.do("PUT", b+"/applications/"+apps[0].ID+"/roles/"+roleB, adminKey, nil), 204, "")
+	for _, c := range []struct {
+		path, code string
+		status     int
+	}{
+		{b + "/applications/" + apps[0].ID, "forbidden", 403},
+		{a + "/applications/" + apps[0].ID, "not_found", 404},
+	} {
+		h.expect(h.do("GET", c.path+"/roles", accessA, nil), c.status, c.code)
+		h.expect(h.do("GET", c.path+"/effective-permissions", accessA, nil), c.status, c.code)
+		h.expect(h.do("PUT", c.path+"/roles/"+roleA, accessA, nil), c.status, c.code)
+		h.expect(h.do("DELETE", c.path+"/roles/"+roleB, accessA, nil), c.status, c.code)
+	}
+	h.expect(h.do("PUT", a+"/applications/"+own[0].ID+"/roles/"+roleB, accessA, nil), 404, "not_found")
+	if r := h.expect(h.do("GET", a+"/applications/"+own[0].ID+"/roles", accessA, nil), 200, ""); string(r.Body.Data) != "[]" {
+		t.Fatalf("A's application got a role: %s", r.Raw)
+	}
+	if r := h.expect(h.do("GET", b+"/applications/"+apps[0].ID+"/roles", adminKey, nil), 200, ""); !strings.Contains(r.Raw, roleB) || strings.Contains(r.Raw, roleA) {
+		t.Fatalf("B's application roles changed: %s", r.Raw)
+	}
 }
 
 func TestSessionSelfService(t *testing.T) {
@@ -781,6 +815,9 @@ func TestOAuthClientCredentials(t *testing.T) {
 	status, body := post(url.Values{"grant_type": {"client_credentials"}}, true)
 	if status != 200 || body["token_type"] != "Bearer" || body["access_token"] == nil || body["refresh_token"] != nil {
 		t.Fatalf("token response: %d %v", status, body)
+	}
+	if _, ok := body["scope"]; ok {
+		t.Fatalf("an application without roles was granted a scope: %v", body)
 	}
 	if _, enveloped := body["data"]; enveloped {
 		t.Fatal("the OAuth endpoint must use the RFC 6749 wire format, not the envelope")

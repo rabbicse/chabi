@@ -224,7 +224,14 @@ export class ConfidentialClient {
     return this.#api.introspect(token, extraOf(undefined));
   }
 
-  /** An access token of the application itself: no user, no roles and no refresh token. */
+  /**
+   * An access token of the application itself: no user and no refresh token.
+   *
+   * It carries roles and permissions only if a tenant administrator gave the application
+   * roles. The verifiers and permission checks accept it when its audience is theirs, so a
+   * handler that needs a user must check for one: such a token has no `sid` and its `sub`
+   * equals the client ID.
+   */
   async clientCredentials(): Promise<Tokens> {
     return this.#api.clientCredentials(extraOf(undefined));
   }

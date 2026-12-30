@@ -10,13 +10,14 @@ Tenant
  ├── Users
  ├── Permissions         names you define:  orders:read, invoices:approve
  └── Roles               named sets of permissions:  viewer, editor
-      └── assigned to users
+      └── assigned to users and to confidential applications
 ```
 
 - A **permission** is a string you choose. Chabi attaches no meaning to it; your
   application does. `resource:action` is a good convention.
-- A **role** groups permissions. Users get roles, never permissions directly.
-- A user's effective permissions are the union over their roles.
+- A **role** groups permissions. Users and [machine clients](#machine-clients) get roles,
+  never permissions directly.
+- The effective permissions of a user or an application are the union over its roles.
 
 Everything is scoped to one tenant. Two tenants can each have a role called `editor`
 with different permissions.
@@ -65,6 +66,10 @@ mux.Handle("GET /reports", g.Middleware(guard.RequireRole("editor", "admin")(rep
 
 `RequirePermission` needs every listed permission; `RequireRole` needs any one listed
 role. The examples show the same two checks in each language.
+
+To let other applications call your service with their own tokens, see
+[verifying a machine token](#verifying-a-machine-token) under "Machine clients" for
+`MachineTenantID` and the rules that go with it.
 
 ### When changes take effect
 
@@ -167,6 +172,121 @@ applications can call introspection or use the client-credentials grant.
 
 Deleting an application deletes its sessions.
 
+## Machine clients
+
+A confidential application that acts on its own, with a
+[client-credentials token](authentication.md#service-to-service-tokens) and no user, can
+hold roles of its tenant. The token then carries their permissions, and a service checks it
+with the same permission check it uses for a user's token.
+
+Assign the roles with the management API, with the same `$T` and `$AUTH` as
+[above](#set-it-up). `$APP_ID` is the application's `id`, not its `client_id`.
+
+```sh
+# Assign and unassign a role (204). Assigning it twice is not an error.
+curl -X PUT    localhost:8080$T/applications/$APP_ID/roles/$ROLE_ID -H "Authorization: Bearer $AUTH"
+curl -X DELETE localhost:8080$T/applications/$APP_ID/roles/$ROLE_ID -H "Authorization: Bearer $AUTH"
+
+# The application's roles, and each permission its tokens can carry with the roles that grant it
+curl localhost:8080$T/applications/$APP_ID/roles -H "Authorization: Bearer $AUTH"
+curl localhost:8080$T/applications/$APP_ID/effective-permissions -H "Authorization: Bearer $AUTH"
+```
+
+Listing an application's roles shows each role's permissions as stored, including reserved
+`chabi:` and `keyora:` ones; the effective-permissions view shows what a token can carry.
+
+All four need the root key or an administrator of that tenant. Assigning a role to a public
+application is `not_confidential`, and assigning the built-in `chabi-admin` role is
+`reserved`. The same operations are in [GraphQL](graphql.md) and [gRPC](grpc.md).
+
+### The token and `scope`
+
+```sh
+curl -u "$CLIENT_ID:$CLIENT_SECRET" -d grant_type=client_credentials \
+  localhost:8080/api/v1/oauth/token
+# {"access_token":"eyJ…","token_type":"Bearer","expires_in":900,"scope":"ledger:read ledger:write"}
+```
+
+With no `scope` parameter, the token of an application with the role `ledger-writer`
+(`ledger:read`, `ledger:write`) carries:
+
+```json
+{"iss":"…","sub":"app_…","aud":"app_…","client_id":"app_…","tid":"…","jti":"…",
+ "exp":1767000000,"nbf":1766999100,"iat":1766999100,"token_use":"access",
+ "roles":["ledger-writer"],"permissions":["ledger:read","ledger:write"],
+ "scope":"ledger:read ledger:write"}
+```
+
+The `scope` parameter and the `invalid_scope` error of RFC 6749 narrow it. Add
+`-d scope=ledger:read` and the token carries:
+
+```json
+{"iss":"…","sub":"app_…","aud":"app_…","client_id":"app_…","tid":"…","jti":"…",
+ "exp":1767000000,"nbf":1766999100,"iat":1766999100,"token_use":"access",
+ "permissions":["ledger:read"],"scope":"ledger:read"}
+```
+
+- `permissions` and `scope` always name the same set.
+- `scope` can only narrow. A name the application does not hold, an unknown or malformed
+  name, and a value over 4096 bytes are all `invalid_scope`, and no token is issued. An
+  application with no roles therefore gets `invalid_scope` for any name.
+- An empty `scope`, or only spaces, counts as absent: the token carries everything.
+- A narrowed token has no `roles`, because a role name stands for all of the role's
+  permissions.
+- An application without roles gets a token with no `roles`, `permissions` or `scope`.
+
+### Verifying a machine token
+
+By [introspection](authentication.md#verifying-tokens-in-your-application), the answer has
+the permissions and role names that the token carries **and** the application still holds,
+and `scope`, the same permissions joined by spaces.
+
+Offline with the Go `guard`, set `MachineTenantID` to accept client-credentials tokens of
+your tenant, whichever application they were issued to:
+
+```go
+g, err := guard.New(guard.Config{
+	Issuer:          "https://id.example.com",
+	Audience:        os.Getenv("CHABI_CLIENT_ID"),
+	MachineTenantID: os.Getenv("CHABI_TENANT_ID"), // leave empty to refuse other applications' tokens
+})
+mux.Handle("POST /entries", g.Middleware(guard.RequirePermission("ledger:write")(addEntry)))
+```
+
+In other languages: verify the signature, `iss`, `exp` and `token_use` (`access`). A token
+with no `sid` whose `sub`, `client_id` and only `aud` are the same is a machine's. Accept it
+if `tid` is your tenant. Every other token must have your client ID in `aud`; a machine token
+of your own application passes that too. Then check `permissions`.
+
+**Give every route a permission check.** Once a service accepts machine tokens, a route
+behind only `Middleware` is open to every confidential application of the tenant, with or
+without roles, and `RequireRole` passes one that holds the role. In such a token `sub` is the
+application's client ID, not a user ID; test `Claims.IsMachine` where a handler needs a
+user. Even without `MachineTenantID`, the guard accepts the client-credentials token of its
+own `Audience` application, which can carry permissions.
+
+### When a change takes effect
+
+| Change | Offline verification | Introspection |
+|---|---|---|
+| Role assigned to an application | The next token | Tokens already issued do not gain it |
+| Role taken away, role or permission deleted, permission removed from a role | When the token expires | At once |
+| Application disabled or deleted | When the token expires | At once |
+
+### Limits
+
+- **A machine token cannot be revoked.** Keep the application's access-token lifetime short.
+- **`aud` is the application the token was issued to,** not the service it is sent to. A
+  service accepts machine tokens by tenant and decides by permission.
+- **A scope the application does not hold is refused,** not reduced.
+- **A machine token cannot call Chabi's own API,** and the reserved `chabi:` and `keyora:`
+  permissions are never put into one, also when a role holds them.
+- **A granted scope can be longer than the 4096 bytes a request may name.**
+- **A very large token is refused.** Chabi does not cap the size of the token it issues,
+  but its own verification, and the `guard`, refuse a token over 16 KiB. A machine token
+  holds each permission name twice (`permissions` and `scope`). An application with very
+  many or long permission names should ask for the scopes it needs.
+
 ## Users, sessions and the audit trail
 
 | Task | Call |
@@ -187,5 +307,5 @@ Audit event types include `user.registered`, `user.login.succeeded`,
 `token.reuse_detected`, `user.password.changed`, `user.password.reset`,
 `user.email.verified`, `user.mfa.*`, `session.revoked`, `token.revoked`, `sso.*` and
 `session.sso_detached` (single sign-on, not ready to use), and
-`application.*`, `role.*`, `permission.*`, `user.role.*`, `tenant.*` for administrative
+`application.*` (with `application.role.*`), `role.*`, `permission.*`, `user.role.*`, `tenant.*` for administrative
 changes. Each records the actor, target, IP address, user agent and request ID.

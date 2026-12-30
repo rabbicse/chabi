@@ -63,6 +63,10 @@ var managementFields = []struct {
 	{query: `mutation($t: ID!, $id: ID!) { revokeSession(tenantId: $t, id: $id) }`},
 	{query: `query($t: ID!, $id: ID!) { userDevices(tenantId: $t, userId: $id) { total } }`},
 	{query: `mutation($t: ID!, $id: ID!) { removeUserDevice(tenantId: $t, userId: $id, deviceId: $id) }`},
+	{query: `query($t: ID!, $id: ID!) { applicationRoles(tenantId: $t, applicationId: $id) { id } }`},
+	{query: `query($t: ID!, $id: ID!) { applicationEffectivePermissions(tenantId: $t, applicationId: $id) { permission } }`},
+	{query: `mutation($t: ID!, $id: ID!) { assignApplicationRole(tenantId: $t, applicationId: $id, roleId: $id) }`},
+	{query: `mutation($t: ID!, $id: ID!) { unassignApplicationRole(tenantId: $t, applicationId: $id, roleId: $id) }`},
 	{query: `mutation($t: ID!, $id: ID!) { setApplicationSSO(tenantId: $t, id: $id, enabled: true) }`},
 	{query: `mutation($t: ID!, $id: ID!) { endUserSSO(tenantId: $t, userId: $id) }`},
 	{query: `mutation($t: ID!, $id: ID!) { setTenantSSOApplication(tenantId: $t, applicationId: $id) }`, rootOnly: true},
@@ -327,6 +331,29 @@ func TestCrossTenantAccessIsDenied(t *testing.T) {
 	polB := h.ok(h.gql(adminKey, policyQuery, M{"t": tidB}))
 	if policyValues(polA, "tenantPolicy") != "off 20 3 0" || policyValues(polB, "tenantPolicy") != "off 0 0 0" {
 		t.Fatalf("the policies are not what A's administrator and root set:\nA: %s\nB: %s", polA.Raw, polB.Raw)
+	}
+
+	// Application roles stay in their tenant. (Last: it adds a role to each
+	// tenant, and the cases above take the only one.) B's application holds a
+	// role of B; A's administrator can neither see, add nor remove it.
+	createRole := `mutation($t: ID!) { createRole(tenantId: $t, name: "clerk") { id } }`
+	clerkA := h.ok(h.gql(adminKey, createRole, M{"t": tidA})).str("createRole.id")
+	clerkB := h.ok(h.gql(adminKey, createRole, M{"t": tidB})).str("createRole.id")
+	appA := h.ok(h.gql(adminKey, `query($t: ID!) { applications(tenantId: $t) { items { id } } }`, M{"t": tidA})).str("applications.items.0.id")
+	h.ok(h.gql(adminKey, assignAppRole, M{"t": tidB, "a": appB, "r": clerkB}))
+	for _, c := range []struct{ tenant, code string }{{tidB, "forbidden"}, {tidA, "not_found"}} {
+		for _, q := range []struct{ query, role string }{
+			{appRoles, clerkA}, {appPermissions, clerkA}, {assignAppRole, clerkA}, {unassignAppRole, clerkB},
+		} {
+			h.fails(h.gql(accessA, q.query, M{"t": c.tenant, "a": appB, "r": q.role}), c.code)
+		}
+	}
+	h.fails(h.gql(accessA, assignAppRole, M{"t": tidA, "a": appA, "r": clerkB}), "not_found")
+	if r := h.ok(h.gql(accessA, appRoles, M{"t": tidA, "a": appA})); len(r.at("applicationRoles").([]any)) != 0 {
+		t.Fatalf("A's application got a role: %s", r.Raw)
+	}
+	if r := h.ok(h.gql(adminKey, appRoles, M{"t": tidB, "a": appB})); len(r.at("applicationRoles").([]any)) != 1 || r.str("applicationRoles.0.id") != clerkB {
+		t.Fatalf("B's application roles changed: %s", r.Raw)
 	}
 }
 

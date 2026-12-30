@@ -210,7 +210,10 @@ key rotation looks like — but not more than once every 30 seconds or so.
 credentials returns the token's state *now*: `active: false` if the session was revoked,
 the user disabled, the tenant suspended, or the session no longer meets the tenant's
 [MFA rule](#what-turning-a-rule-on-does), and otherwise the user's current roles and
-permissions, with the session's `amr` and `auth_time`.
+permissions, with the session's `amr` and `auth_time`. For a client-credentials token it
+reports the roles and permissions that the token carries and the application still holds,
+and `scope`, those permissions joined by spaces (absent when there are none). See
+[machine clients](authorization.md#machine-clients).
 
 The same check is served twice in REST, with the same answer:
 
@@ -243,7 +246,8 @@ Limits of the plain route:
 
 - **Access tokens only.** A refresh token is answered with `{"active":false}`; asking
   about one does not spend it.
-- **No `scope` member** (Chabi's access tokens carry no scope) and no `username`. `tid`,
+- **A `scope` member only for a client-credentials token** that still has permissions.
+  User tokens have no `scope` member. There is no `username`. `tid`,
   `sid`, `email`, `roles` and `permissions` are Chabi's own members.
 - **Application credentials only.** The caller is a confidential application, for tokens
   of its own tenant; a bearer token is not accepted to authorize the call. A public
@@ -1817,8 +1821,14 @@ curl -u "$CLIENT_ID:$CLIENT_SECRET" -d grant_type=client_credentials \
 # {"access_token":"eyJ…","token_type":"Bearer","expires_in":900}
 ```
 
-The token has `sub` = `client_id`, no `sid`, and no roles. This endpoint follows
-RFC 6749's wire format rather than the Chabi envelope.
+The token has `sub` = `client_id` and no `sid`. If a tenant administrator gave the
+application roles, it also carries `roles`, `permissions` and `scope`, and the answer has a
+`scope` member; the `scope` parameter narrows them. Roles that hold no permission an
+application can be given (none at all, or only reserved ones) put `roles` in the token and no
+`permissions` or `scope`. Without roles it carries none of the
+three. See [machine clients](authorization.md#machine-clients) for the rules, how to verify
+such a token and its limits. This endpoint follows RFC 6749's wire format rather than the
+Chabi envelope.
 
 ## Signing keys
 

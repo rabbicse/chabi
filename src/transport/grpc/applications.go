@@ -131,3 +131,47 @@ func (a *api) RotateApplicationSecret(ctx context.Context, req *chabipb.RotateAp
 	}
 	return &chabipb.RotateApplicationSecretResponse{Application: applicationMsg(app), ClientSecret: secret}, nil
 }
+
+func (a *api) ListApplicationRoles(ctx context.Context, req *chabipb.ListApplicationRolesRequest) (*chabipb.ListApplicationRolesResponse, error) {
+	if _, err := a.tenantAdmin(ctx, req.GetTenantId()); err != nil {
+		return nil, err
+	}
+	roles, err := a.svc.ListApplicationRoles(ctx, req.GetTenantId(), req.GetApplicationId())
+	if err != nil {
+		return nil, err
+	}
+	return &chabipb.ListApplicationRolesResponse{Roles: each(roles, roleMsg)}, nil
+}
+
+func (a *api) ListApplicationEffectivePermissions(ctx context.Context, req *chabipb.ListApplicationEffectivePermissionsRequest) (*chabipb.ListApplicationEffectivePermissionsResponse, error) {
+	if _, err := a.tenantAdmin(ctx, req.GetTenantId()); err != nil {
+		return nil, err
+	}
+	perms, err := a.svc.ApplicationEffectivePermissions(ctx, req.GetTenantId(), req.GetApplicationId())
+	if err != nil {
+		return nil, err
+	}
+	return &chabipb.ListApplicationEffectivePermissionsResponse{Permissions: each(perms, effectivePermissionMsg)}, nil
+}
+
+func (a *api) AssignApplicationRole(ctx context.Context, req *chabipb.AssignApplicationRoleRequest) (*chabipb.AssignApplicationRoleResponse, error) {
+	m, err := a.tenantAdmin(ctx, req.GetTenantId())
+	if err != nil {
+		return nil, err
+	}
+	if err := a.svc.AssignApplicationRole(ctx, req.GetTenantId(), req.GetApplicationId(), req.GetRoleId(), m); err != nil {
+		return nil, err
+	}
+	return &chabipb.AssignApplicationRoleResponse{}, nil
+}
+
+func (a *api) UnassignApplicationRole(ctx context.Context, req *chabipb.UnassignApplicationRoleRequest) (*chabipb.UnassignApplicationRoleResponse, error) {
+	m, err := a.tenantAdmin(ctx, req.GetTenantId())
+	if err != nil {
+		return nil, err
+	}
+	if err := a.svc.UnassignApplicationRole(ctx, req.GetTenantId(), req.GetApplicationId(), req.GetRoleId(), m); err != nil {
+		return nil, err
+	}
+	return &chabipb.UnassignApplicationRoleResponse{}, nil
+}

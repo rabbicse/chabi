@@ -2,8 +2,10 @@ package cached_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -224,6 +226,83 @@ func TestStoreReadsAlwaysUseTheMainDatabase(t *testing.T) {
 	if got, err := s.GetApplicationByClientID(t.Context(), "client-1"); err != nil || got.Status != domain.StatusDisabled {
 		t.Errorf("GetApplicationByClientID returned a cached copy: %+v, %v", got, err)
 	}
+}
+
+// An application's roles are its authority, so they are always read from the
+// main database and are no part of the cached record.
+func TestApplicationRolesAreNeverCached(t *testing.T) {
+	eachMode(t, func(t *testing.T, mode cached.Mode) {
+		e := newEnv(t)
+		a, b := e.instance(mode), e.instance(mode)
+		now := e.app.CreatedAt
+		role := &domain.Role{ID: "rol_1", TenantID: "ten_1", Name: "ledger-writer", CreatedAt: now, UpdatedAt: now}
+		if err := e.db.CreatePermission(t.Context(), &domain.Permission{ID: "perm_1", TenantID: "ten_1", Name: "ledger:write", CreatedAt: now}); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.db.CreateRole(t.Context(), role); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.db.SetRolePermissions(t.Context(), "ten_1", "rol_1", []string{"ledger:write"}, now, time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+		// held is what b, which makes none of the changes, sees.
+		held := func() []string {
+			t.Helper()
+			roles, err := b.ListApplicationRoles(t.Context(), "ten_1", "app_1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			names := []string{}
+			for _, r := range roles {
+				names = append(names, r.Name)
+			}
+			return names
+		}
+		want := func(when string, names ...string) {
+			t.Helper()
+			if got := held(); !slices.Equal(got, names) {
+				t.Fatalf("%s the other instance sees the roles %q, want %q", when, got, names)
+			}
+		}
+		assign := func() {
+			t.Helper()
+			if err := a.AssignApplicationRole(t.Context(), "ten_1", "app_1", "rol_1", now); err != nil {
+				t.Fatal(err)
+			}
+		}
+		e.lookup(t, a)
+		e.lookup(t, b)
+		want("before any change")
+
+		assign()
+		want("after an assignment", "ledger-writer")
+		if err := a.UnassignApplicationRole(t.Context(), "ten_1", "app_1", "rol_1"); err != nil {
+			t.Fatal(err)
+		}
+		want("after a removal")
+
+		e.redis.down.Store(true)
+		want("with the cache down")
+		assign()
+		want("after an assignment with the cache down", "ledger-writer")
+		e.redis.down.Store(false)
+
+		record, err := json.Marshal(e.lookup(t, b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var members map[string]any
+		if err := json.Unmarshal(record, &members); err != nil {
+			t.Fatal(err)
+		}
+		for name := range members {
+			for _, authority := range []string{"roles", "permissions", "scope"} {
+				if strings.EqualFold(name, authority) {
+					t.Errorf("the cached application has a member %q", name)
+				}
+			}
+		}
+	})
 }
 
 func TestWritesAreSeenByEveryInstanceAtOnce(t *testing.T) {

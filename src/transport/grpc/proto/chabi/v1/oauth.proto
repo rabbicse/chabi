@@ -44,7 +44,10 @@ service OAuthService {
   //     but reports every failure as "invalid_grant".
   //   - "client_credentials": issues an access token that identifies the
   //     application itself. Confidential applications only. The response has
-  //     no refresh token.
+  //     no refresh token. The token carries the permissions of the roles
+  //     assigned to the application. scope, a space-separated list of
+  //     permission names, narrows it; a name the application does not hold is
+  //     INVALID_ARGUMENT with the reason "invalid_scope".
   //
   // The application authenticates as in AuthService (Basic authorization
   // metadata, or client_id and client_secret). A public application sends
@@ -213,11 +216,17 @@ message TokenRequest {
   string code_verifier = 6;
   // refresh_token grant: the refresh token to rotate.
   string refresh_token = 7;
+  // client_credentials grant: the permissions asked for, separated by spaces
+  // (the scope parameter of RFC 6749). Empty asks for every permission the
+  // application holds. The other grants do not read it.
+  string scope = 8;
 }
 
 message TokenResponse {
   Tokens tokens = 1;
   // authorization_code grant: the scope of the authorization request.
+  // client_credentials grant: the permissions the token carries, separated by
+  // spaces; empty when the application holds none.
   string scope = 2;
 }
 

@@ -87,6 +87,7 @@ type tokenInput struct {
 	GrantType                       string
 	Code, RedirectURI, CodeVerifier *string
 	RefreshToken                    *string
+	Scope                           *string
 }
 
 // Token is the token endpoint. Confidential applications authenticate with
@@ -114,7 +115,7 @@ func (r *resolver) Token(ctx context.Context, args struct{ Input tokenInput }) (
 		t, err = r.svc.Refresh(ctx, app, deref(in.RefreshToken), c.meta)
 		err = service.GrantError(err)
 	case grantClientCredentials:
-		t, err = r.svc.ClientCredentials(ctx, app, c.meta)
+		t, scope, err = r.svc.ClientCredentialsGrant(ctx, app, deref(in.Scope), c.meta)
 	default:
 		err = domain.Invalid("grantType", "is not a supported grant")
 	}
