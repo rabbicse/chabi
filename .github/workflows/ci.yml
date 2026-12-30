@@ -168,6 +168,7 @@ jobs:
             TestAdminRenameMigration/postgres TestAdminRenameMigration/pgbouncer \
             TestInstancesShareState TestInstancesShareStateMySQL TestInstancesShareStateMongoDB \
             TestInstancesShareState/SSO TestInstancesShareStateMySQL/SSO TestInstancesShareStateMongoDB/SSO \
+            TestInstancesShareState/UserFields TestInstancesShareStateMySQL/UserFields TestInstancesShareStateMongoDB/UserFields \
             TestMySQLConformance TestMySQLConcurrentMigration TestMySQLMigrationResumes \
             TestMySQLSchema TestMySQLRejectsTextItCannotStore TestMySQLRetriesDeadlocks \
             TestMongoConformance TestMongoNothingOutlivesItsParent TestMongoDeletesAreAllOrNothing \
@@ -234,6 +235,10 @@ jobs:
             TestMySQLConformance/TenantPolicy TestMySQLConformance/TenantSignUp TestMySQLConformance/SessionAuthMethods TestMySQLConformance/SSOSessionAuthMethods \
             TestMySQLTenantPolicyMigrationResumes TestMySQLTenantPolicyMigrationResumes/after_0_statements TestMySQLTenantPolicyMigrationResumes/after_1_statements TestMySQLTenantPolicyMigrationResumes/after_2_statements TestMySQLTenantPolicyMigrationResumes/after_3_statements TestMySQLTenantPolicyMigrationResumes/after_4_statements TestMySQLTenantPolicyMigrationResumes/after_5_statements TestMySQLTenantPolicyMigrationResumes/after_6_statements \
             TestMySQLSignUpMigrationResumes TestMySQLSignUpMigrationResumes/after_0_statements TestMySQLSignUpMigrationResumes/after_1_statements \
+            TestPostgresConformance/UserFields TestPostgresConformance/UserFieldValues TestPostgresConformance/ApplicationTokenFields TestPgBouncerConformance/UserFields TestPgBouncerConformance/UserFieldValues TestPgBouncerConformance/ApplicationTokenFields \
+            TestMySQLConformance/UserFields TestMySQLConformance/UserFieldValues TestMySQLConformance/ApplicationTokenFields TestMongoConformance/UserFields TestMongoConformance/UserFieldValues TestMongoConformance/ApplicationTokenFields \
+            TestMySQLUserFieldsMigrationResumes TestMySQLUserFieldsMigrationResumes/after_0_statements TestMySQLUserFieldsMigrationResumes/after_1_statements TestMySQLUserFieldsMigrationResumes/after_2_statements \
+            TestMySQLUserFieldsMigrationKeepsData TestPostgresUserFieldsMigrationKeepsData TestMongoOldRecordsHaveNoUserFields \
             TestMongoConformance/TenantPolicy TestMongoConformance/TenantSignUp TestMongoConformance/SessionAuthMethods TestMongoConformance/SSOSessionAuthMethods TestMongoOldTenantHasNoPolicy TestMongoTenantWithoutSignUp TestMongoOldSessionHasNoAuthMethods \
             TestPostgresConformance/WebhookEndpoints TestPostgresConformance/WebhookEndpointIsolation TestPostgresConformance/WebhookEndpointResults TestPostgresConformance/WebhookDisableRace TestPostgresConformance/WebhookOutbox TestPostgresConformance/WebhookEventClaimRace TestPostgresConformance/WebhookDeliveries TestPostgresConformance/WebhookDeliveryClaimRace TestPostgresConformance/WebhookLeaseFencesOldToken TestPostgresConformance/WebhookDeletes TestPostgresConformance/WebhookExpiry TestPostgresConformance/WebhookTiedPages TestPostgresConformance/WebhookClaimOrder TestPostgresConformance/WebhookClaimSkipsTenants TestPostgresConformance/WebhookClaimBehindBacklog TestPostgresConformance/WebhookFinishClearsLease TestPostgresConformance/WebhookFinishedClaimRace TestPostgresConformance/WebhookRequeueRace TestPostgresConformance/WebhookEndpointDeleteRace TestPostgresConformance/WebhookDeliveryTenant TestPostgresConformance/WebhookDeleteDuringExpiry \
             TestPgBouncerConformance/WebhookEndpoints TestPgBouncerConformance/WebhookEndpointIsolation TestPgBouncerConformance/WebhookEndpointResults TestPgBouncerConformance/WebhookDisableRace TestPgBouncerConformance/WebhookOutbox TestPgBouncerConformance/WebhookEventClaimRace TestPgBouncerConformance/WebhookDeliveries TestPgBouncerConformance/WebhookDeliveryClaimRace TestPgBouncerConformance/WebhookLeaseFencesOldToken TestPgBouncerConformance/WebhookDeletes TestPgBouncerConformance/WebhookExpiry TestPgBouncerConformance/WebhookTiedPages TestPgBouncerConformance/WebhookClaimOrder TestPgBouncerConformance/WebhookClaimSkipsTenants TestPgBouncerConformance/WebhookClaimBehindBacklog TestPgBouncerConformance/WebhookFinishClearsLease TestPgBouncerConformance/WebhookFinishedClaimRace TestPgBouncerConformance/WebhookRequeueRace TestPgBouncerConformance/WebhookEndpointDeleteRace TestPgBouncerConformance/WebhookDeliveryTenant TestPgBouncerConformance/WebhookDeleteDuringExpiry \
@@ -398,7 +403,7 @@ jobs:
       - name: Create the example tenant and application
         run: ./examples/setup.sh
       - name: Live tests
-        # A test that did not run is a failure too: all twelve names must pass.
+        # A test that did not run is a failure too: all thirteen names must pass.
         run: |
           set -eo pipefail
           log="$RUNNER_TEMP/sdk-go-live.log"
@@ -408,7 +413,7 @@ jobs:
             TestLiveARealIDTokenIsRefused TestLiveTamperedTokensAreRefused \
             TestLiveRefreshRotatesAndReuseEndsTheSession TestLiveIntrospectionSeesASignOut \
             TestLiveClientCredentials TestLivePKCESignIn TestLiveFiftyGoroutinesCauseOneRefresh \
-            TestLiveTheMFAStepWithARecoveryCode TestLiveTheSetUpOfMFAThatATenantRequires
+            TestLiveTheMFAStepWithARecoveryCode TestLiveTheSetUpOfMFAThatATenantRequires TestLiveUserFields
       - name: Start the contract application
         run: |
           set -a; . examples/.env; set +a

@@ -36,6 +36,7 @@ and do not use the envelope.
 | A tenant's [policy](authentication.md#tenant-policy) | `/api/v1/tenants/{tenant_id}/policy` | Root admin key or tenant administrator |
 | Applications, users and their devices, roles, permissions, sessions, audit | `/api/v1/tenants/{tenant_id}/*` | Root admin key or tenant administrator |
 | [Groups](#groups) (new, not independently reviewed) | `/api/v1/tenants/{tenant_id}/groups*`, `/api/v1/tenants/{tenant_id}/users/{id}/groups` | Root admin key or tenant administrator |
+| [User fields](#user-fields) (new, not independently reviewed) | `/api/v1/tenants/{tenant_id}/user-fields*`, and `/api/v1/auth/sign-up-fields` for a sign-up form | Root admin key or tenant administrator; application credentials for the form |
 | [Audit export](#audit-export) as JSON Lines (new, not independently reviewed) | `/api/v1/tenants/{tenant_id}/audit-events/export` | Root admin key or tenant administrator |
 | [Webhooks](#webhooks) (new, not independently reviewed) | `/api/v1/tenants/{tenant_id}/webhooks*`, and `/api/v1/webhooks*` for the whole server | Root admin key or tenant administrator; the root admin key for the whole server. `403 webhooks_unavailable` while `CHABI_WEBHOOK_KEY` is unset. |
 
@@ -64,6 +65,40 @@ A group is `id`, `tenant_id`, `name`, `description`, `created_at` and `updated_a
 include `name_taken`, `group_limit_reached`, `group_role_limit_reached` and
 `user_group_limit_reached`. In `GET /users/{id}/effective-permissions`, each role has `direct` and
 `groups`, which say [where it comes from](authorization.md#where-a-permission-comes-from).
+
+### User fields
+
+New, not independently reviewed. A tenant declares fields that its users can have a value for;
+what that means is in [user-fields.md](user-fields.md). These need the root admin key or an
+administrator of the tenant:
+
+| Route (under `/api/v1/tenants/{tenant_id}`) | Answer |
+|---|---|
+| `POST /user-fields` | `201` with the field. Takes `name`, `label` and `type`, and optionally `options`, `max_length`, `edit`, `visible_to_user` and `required_at_sign_up`. Takes an [`Idempotency-Key`](#idempotency-keys). |
+| `GET /user-fields` | All fields, oldest first. A tenant has about 30 at most, so no pages |
+| `GET /user-fields/{id}` | One field |
+| `PATCH /user-fields/{id}` | The changed field. Takes the same properties except `name` and `type`, which cannot be changed, and [`If-Match`](#conditional-requests). A property that is `null` keeps its value; `"options": []` allows any text again. |
+| `DELETE /user-fields/{id}` | `204` |
+
+`GET /api/v1/auth/sign-up-fields?client_id=…` answers the fields that a user fills in, for a sign-up
+form: `name`, `label`, `type`, `options`, `max_length` and `required_at_sign_up`. A confidential
+application sends its ID and secret as HTTP Basic instead; a secret in the URL is not read. It is
+rate limited.
+
+The values are an object, `fields`, with the names as keys:
+
+- **Every answer that shows a user has it**, `{}` when there are no values. The administration operations show every
+  value; users see only those of fields with `visible_to_user`.
+- **Requests that take it:** `POST /api/v1/auth/register`, `POST /api/v1/auth/opaque/register/start`,
+  `PATCH /api/v1/users/me`, and `POST` and `PATCH` on a tenant's users. A name that is left out keeps
+  its value, and `null` clears it. Users can set only fields with `edit: user`.
+- **`PATCH /api/v1/users/me`** needs a `name` or a value in `fields`, no longer always a `name`.
+- **An error about a value** is `validation_failed` on `fields.<name>`, or on `fields` when a name is
+  not valid or the values are too long in all.
+
+An application's `token_fields` lists the names whose values its users' access tokens and userinfo
+[carry](user-fields.md#values-in-tokens-and-userinfo), in a claim `fields`. In a `PATCH`, `[]` empties
+the list.
 
 ### Machine clients
 
@@ -249,7 +284,7 @@ they do, and how they differ from the RFCs, is in
 | `method_not_allowed` | 405 | Endpoint exists, method does not |
 | `email_taken` | 409 | A user with this email exists in the tenant. Self-registration does not return it when `CHABI_REQUIRE_EMAIL_VERIFICATION=true` (see [security.md](security.md#request-handling)). |
 | `slug_taken` | 409 | A tenant with this slug exists |
-| `name_taken` | 409 | An application, role, permission or group with this name exists in the tenant |
+| `name_taken` | 409 | An application, role, permission, group or user field with this name exists in the tenant |
 | `mfa_already_enabled` | 409 | The user already has MFA |
 | `mfa_not_enabled` | 409 | The user does not have MFA |
 | `mfa_not_started` | 409 | No MFA setup is waiting, or it expired. Start again. |
@@ -266,6 +301,8 @@ they do, and how they differ from the RFCs, is in
 | `group_limit_reached` | 409 | The tenant already has 500 groups. This comes before `name_taken`. |
 | `group_role_limit_reached` | 409 | The group already has 50 roles |
 | `user_group_limit_reached` | 409 | The user is already in 50 groups |
+| `user_field_limit_reached` | 409 | The tenant already has 30 [user fields](#user-fields). This comes before `name_taken`. |
+| `user_field_in_token` | 409 | The user field cannot be hidden while an application lists it in `token_fields` |
 | `webhook_limit_reached` | 409 | The tenant, or the server, already has 10 webhook endpoints |
 | `webhook_disabled` | 409 | A test event, or sending a delivery again, for a disabled webhook endpoint. Enable it first. |
 | `conflict` | 409 | The user has already linked this provider (at the start and at the finish of a link), a webhook delivery to send again is still pending, or an update kept colliding with other writes (see below) |
@@ -273,7 +310,7 @@ they do, and how they differ from the RFCs, is in
 | `precondition_failed` | 412 | The resource no longer matches the `If-Match` tag, `If-Match` was sent to set an identity provider that is not configured (412, not 404), or `If-None-Match: *` was sent to set an identity provider that exists |
 | `provider_discovery_failed` | 422 | The discovery document of a new [generic provider](authentication.md#a-generic-openid-connect-provider) could not be read or was not accepted. `details.reason` says why. Nothing was stored. |
 | `idempotency_key_reused` | 422 | This `Idempotency-Key` was used with a different request body |
-| `token_too_large` | 422 | The access token would be over 16 KiB, so none is issued. Reduce the user's or application's roles or permissions. The token endpoint answers 400 (RFC 6749 section 5.2) and reports it as `error`, not `error.code`. See [token size](authorization.md#token-size). |
+| `token_too_large` | 422 | The access token would be over 16 KiB, so none is issued. Reduce the user's or application's roles or permissions, the user's values, or the application's `token_fields`. The token endpoint answers 400 (RFC 6749 section 5.2) and reports it as `error`, not `error.code`. See [token size](authorization.md#token-size). |
 | `account_locked` | 423 | Too many wrong passwords or MFA codes |
 | `rate_limited` | 429 | Too many requests from this IP, or too many [generic providers](authentication.md#a-generic-openid-connect-provider) being created at the same time |
 | `internal_error` | 500 | Unexpected failure |
@@ -428,10 +465,10 @@ read, and skip a download it already has. The tag is a strong `ETag` such as
 `"q1Xc3aFv0mD8b2kR7nTzLw"`. It changes whenever the resource's JSON representation
 changes.
 
-**Where the tag is.** `ETag` is on `GET` of one tenant, application, user, role or group, on
+**Where the tag is.** `ETag` is on `GET` of one tenant, application, user, role, group or user field, on
 `GET /api/v1/users/me`, on `GET` and `PATCH` of a tenant's policy (which carry the
 tenant's own tag, so one value works for both), on the `201` of the creates of tenants,
-applications, users, roles and groups, and on the `200` of their updates, of `PUT` on the
+applications, users, roles, groups and user fields, and on the `200` of their updates, of `PUT` on the
 permissions of a role and of
 `PUT` on an identity provider (which answers `200` whether it creates or replaces). Lists carry no
 `ETag` header, and the creation of a permission has no tag. An identity provider has no
@@ -440,9 +477,9 @@ carries its tag in an `etag` field, the same tag its `PUT` answers: an administr
 list the providers, then `PUT` one with `If-Match` set to that item's `etag`. No other
 list's items carry tags.
 
-**`If-Match` on updates.** These ten kinds of operation accept it:
+**`If-Match` on updates.** These eleven kinds of operation accept it:
 
-- `PATCH` on a tenant, an application, a user, a role or a group,
+- `PATCH` on a tenant, an application, a user, a role, a group or a user field,
 - `PATCH /api/v1/tenants/{tenant_id}/policy`, with the tenant's tag,
 - `PUT /api/v1/tenants/{tenant_id}/roles/{id}/permissions`,
 - `PATCH /api/v1/users/me`,
@@ -498,6 +535,11 @@ checks, `/graphql`) these headers are ignored.
   role's tag.
 - Giving a group a role or a member, or taking one away, changes neither the group's
   `updated_at` nor its tag.
+- A user's tag covers the values of the [user fields](#user-fields) that its reader sees. Deleting a field
+  changes the tag of the users who have a value for it. Showing or hiding one changes only their tag of
+  `/users/me`, as administrators see every field. A
+  change of a value that the user cannot see changes `updated_at`, and with it the tag of
+  `/users/me`.
 
 **Updates without a precondition.** An update that sends no `If-Match` is applied to the
 latest version, so it never fails for a stale read. If other writes to the same record
@@ -518,7 +560,7 @@ exposes `ETag` and `Idempotent-Replayed` to browser code. The same conditions ex
 - `POST /api/v1/oauth/revoke` always answers `200` for a token it does not know, for an
   expired access token, for a token that belongs to another application, and for a
   session that is already revoked. Sending the same revocation twice is safe.
-- Creation with a natural key (tenant slug, user email, application/role/permission/group
+- Creation with a natural key (tenant slug, user email, application/role/permission/group/user field
   name) is safe to retry: the second attempt gets `409`, not a duplicate.
 - `POST /api/v1/auth/refresh` is deliberately **not** safe to retry with the same
   token — see [reuse detection](authentication.md#refresh).
@@ -527,7 +569,7 @@ exposes `ETag` and `Idempotent-Replayed` to browser code. The same conditions ex
 
 ### Idempotency keys
 
-New. The five creates (tenant, application, user, permission, role) also take an
+New. The six creates (tenant, application, user, permission, role, [user field](#user-fields)) also take an
 `Idempotency-Key` header, so a retry after a lost response does not depend on a natural
 key. The status codes follow the IETF `Idempotency-Key` header draft; Chabi makes no
 claim of conformance with it. The creation of a group takes no key and answers

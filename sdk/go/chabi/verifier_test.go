@@ -92,7 +92,7 @@ func TestAValidAccessTokenVerifies(t *testing.T) {
 		Issuer: c.Issuer, Subject: c.User.ID, Audience: []string{c.ClientID},
 		ExpiresAt: time.Unix(now+60, 0), NotBefore: time.Unix(now-4, 0), IssuedAt: time.Unix(now-5, 0),
 		ID: "jti-1", SessionID: "session-1", TenantID: "tenant-1", ClientID: c.ClientID, Email: c.User.Email,
-		Roles: []string{"member"}, Permissions: []string{"notes:read"}, Raw: payload,
+		Roles: []string{"member"}, Permissions: []string{"notes:read"}, Fields: map[string]any{}, Raw: payload,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v\nwant %+v", got, want)
@@ -408,7 +408,7 @@ func TestWronglyTypedClaimsAreRefused(t *testing.T) {
 	for claim, values := range map[string][]any{
 		"exp": {"9999999999", 9999999999.5, true}, "nbf": {"1"}, "iat": {"1"}, "sub": {7}, "iss": {7}, "token_use": {[]string{"access"}},
 		"aud": {map[string]any{c.ClientID: true}, 7, []any{c.ClientID, 7}}, "roles": {[]any{"member", 7}, "member"}, "permissions": {"notes:read", map[string]any{}},
-		"sid": {7}, "tid": {7}, "client_id": {7}, "email": {7}, "jti": {7},
+		"sid": {7}, "tid": {7}, "client_id": {7}, "email": {7}, "jti": {7}, "fields": {"MARKER", 7, []any{"badge"}, true},
 	} {
 		for _, value := range values {
 			refuses(t, claim, v, signed(t, c, RS512, nil, map[string]any{claim: value}), CodeInvalidToken, "malformed")

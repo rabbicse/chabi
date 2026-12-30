@@ -146,17 +146,20 @@ type applicationRequest struct {
 	WebAuthnOrigins *[]string `json:"webauthn_origins"`
 	TrackDevices    *bool     `json:"track_devices"`
 	RequireDPoP     *bool     `json:"require_dpop"`
+	// Names of user fields; null keeps them, as for the other members.
+	TokenFields *[]string `json:"token_fields"`
 }
 
 func (q applicationRequest) input() service.ApplicationInput {
 	return service.ApplicationInput{Name: q.Name, Type: q.Type, RedirectURIs: q.RedirectURIs, AllowedOrigins: q.AllowedOrigins,
 		AccessTokenTTL: q.AccessTokenTTL, RefreshTokenTTL: q.RefreshTokenTTL, Status: q.Status,
-		WebAuthnRPID: q.WebAuthnRPID, WebAuthnOrigins: q.WebAuthnOrigins, TrackDevices: q.TrackDevices, RequireDPoP: q.RequireDPoP}
+		WebAuthnRPID: q.WebAuthnRPID, WebAuthnOrigins: q.WebAuthnOrigins, TrackDevices: q.TrackDevices, RequireDPoP: q.RequireDPoP,
+		TokenFields: q.TokenFields}
 }
 
 // applicationWithSecret is returned only by create and rotate-secret.
 type applicationWithSecret struct {
-	*domain.Application
+	*service.ApplicationView
 	ClientSecret string `json:"client_secret,omitempty"`
 }
 
@@ -174,7 +177,7 @@ func (a *API) createApplication(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	created(w, r, applicationWithSecret{Application: app, ClientSecret: secret}, service.ETag(app), replayed)
+	created(w, r, applicationWithSecret{ApplicationView: app, ClientSecret: secret}, service.ETag(app), replayed)
 	return nil
 }
 
@@ -245,7 +248,7 @@ func (a *API) rotateSecret(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	respond(w, r, http.StatusOK, applicationWithSecret{Application: app, ClientSecret: secret})
+	respond(w, r, http.StatusOK, applicationWithSecret{ApplicationView: app, ClientSecret: secret})
 	return nil
 }
 
@@ -307,6 +310,7 @@ type userRequest struct {
 	Name          *string `json:"name"`
 	Status        *string `json:"status"`
 	EmailVerified *bool   `json:"email_verified"`
+	userFieldValues
 }
 
 func (a *API) createUser(w http.ResponseWriter, r *http.Request) error {
@@ -320,7 +324,7 @@ func (a *API) createUser(w http.ResponseWriter, r *http.Request) error {
 	}
 	replayed := replayable(&m)
 	u, err := a.svc.AdminCreateUser(r.Context(), tenantID,
-		service.UserInput{Email: req.Email, Password: req.Password, Name: req.Name, EmailVerified: req.EmailVerified}, m)
+		service.UserInput{Email: req.Email, Password: req.Password, Name: req.Name, EmailVerified: req.EmailVerified, Fields: req.Fields}, m)
 	if err != nil {
 		return err
 	}
@@ -371,7 +375,7 @@ func (a *API) updateUser(w http.ResponseWriter, r *http.Request) error {
 		return domain.E(domain.KindInvalid, "validation_failed", "email and password cannot be changed through this endpoint")
 	}
 	u, err := a.svc.UpdateUser(r.Context(), tenantID, r.PathValue("id"),
-		service.UserInput{Name: req.Name, Status: req.Status, EmailVerified: req.EmailVerified}, m)
+		service.UserInput{Name: req.Name, Status: req.Status, EmailVerified: req.EmailVerified, Fields: req.Fields}, m)
 	if err != nil {
 		return err
 	}

@@ -220,6 +220,9 @@ func (s *Service) completeMFAStep(ctx context.Context, app *domain.Application, 
 	}
 	m.ActorType, m.ActorID = "user", u.ID
 	m.grants = ch.grants
+	if err := s.prepareView(ctx, u, &m); err != nil {
+		return nil, m, err
+	}
 	kind, err := s.useMFACodeFor(ctx, rec, code, ch.Number, m, s.store.UpdateMFA)
 	if err != nil {
 		return nil, m, err
@@ -244,11 +247,12 @@ func (s *Service) secondStepDone(ctx context.Context, u *domain.User, rec *domai
 }
 
 // LoginMFA is the second step of Login.
-func (s *Service) LoginMFA(ctx context.Context, app *domain.Application, mfaToken, code string, m Meta) (*Tokens, *domain.User, error) {
+func (s *Service) LoginMFA(ctx context.Context, app *domain.Application, mfaToken, code string, m Meta) (*Tokens, *UserView, error) {
 	// Before anything of this step is spent.
 	if err := s.checkIssuance(app, m); err != nil {
 		return nil, nil, err
 	}
+	m.answersUser = true
 	u, m, err := s.completeMFA(ctx, app, mfaToken, code, m)
 	if err != nil {
 		return nil, nil, err
@@ -275,11 +279,12 @@ func (s *Service) AuthorizeWithMFA(ctx context.Context, req AuthorizeRequest, mf
 // off, input with any WebAuthn (or external) field is not found, as if the
 // fields did not exist. A passkey field is always refused: a passkey is a
 // first step.
-func (s *Service) LoginSecondStep(ctx context.Context, app *domain.Application, in SignInInput, m Meta) (*Tokens, *domain.User, error) {
+func (s *Service) LoginSecondStep(ctx context.Context, app *domain.Application, in SignInInput, m Meta) (*Tokens, *UserView, error) {
 	// Before anything of this step is spent.
 	if err := s.checkIssuance(app, m); err != nil {
 		return nil, nil, err
 	}
+	m.answersUser = true
 	// A passkey sign-in finishes at its own route, never here.
 	if in.passkey() {
 		if !s.passkeys {

@@ -52,7 +52,7 @@ func role(tenant string) map[string]any {
 }
 
 func member() map[string]any {
-	return map[string]any{"id": "user-1", "tenant_id": "tenant-1", "email": "ada@example.com", "name": "Ada", "email_verified": true, "status": "active"}
+	return map[string]any{"id": "user-1", "tenant_id": "tenant-1", "email": "ada@example.com", "name": "Ada", "email_verified": true, "status": "active", "fields": map[string]any{"badge": 9007199254740991}}
 }
 
 // groups answers a route of groups, and is nil for any other. An ID is one segment of the

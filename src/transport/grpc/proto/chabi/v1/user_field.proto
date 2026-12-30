@@ -1,0 +1,156 @@
+syntax = "proto3";
+
+package chabi.v1;
+
+import "chabi/v1/types.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/rabbicse/chabi/src/transport/grpc/chabipb;chabipb";
+
+// UserFieldService declares the fields that the users of a tenant can have a
+// value for. It is the gRPC form of the REST routes under
+// /api/v1/tenants/{tenant_id}/user-fields. The values are in User.fields. New,
+// not independently reviewed.
+//
+// Every RPC needs "authorization: Bearer <credential>" metadata, where the
+// credential is the root admin key or the access token of an administrator
+// of the tenant named in the request. An administrator of another tenant
+// gets PERMISSION_DENIED. A field ID that belongs to a different tenant than
+// the one named is reported as NOT_FOUND.
+//
+// A property that is not valid is INVALID_ARGUMENT with the reason
+// "validation_failed" and the name of the property in the error metadata.
+service UserFieldService {
+  // CreateUserField declares a field. A name that is taken is ALREADY_EXISTS
+  // with the reason "name_taken". A tenant has at most about 30 fields; one
+  // more is ALREADY_EXISTS with the reason "user_field_limit_reached".
+  rpc CreateUserField(CreateUserFieldRequest) returns (CreateUserFieldResponse);
+
+  // GetUserField returns one field.
+  rpc GetUserField(GetUserFieldRequest) returns (GetUserFieldResponse);
+
+  // ListUserFields lists all fields of the tenant, oldest first. There are no
+  // pages.
+  rpc ListUserFields(ListUserFieldsRequest) returns (ListUserFieldsResponse);
+
+  // UpdateUserField changes the properties that are set in the request. The
+  // name and the type of a field cannot be changed. The values that users
+  // already have stay as they are, also those that the changed field would
+  // refuse. A field that an application lists in token_fields cannot be hidden:
+  // ALREADY_EXISTS with the reason "user_field_in_token". Access tokens issued
+  // before a field is hidden keep the value they carry until they expire.
+  rpc UpdateUserField(UpdateUserFieldRequest) returns (UpdateUserFieldResponse);
+
+  // DeleteUserField removes a field, also from the token_fields of the
+  // applications that list it. Its values are no longer shown, also not if a
+  // field with the same name is created later. Access tokens issued before keep
+  // the value they carry until they expire.
+  rpc DeleteUserField(DeleteUserFieldRequest) returns (DeleteUserFieldResponse);
+}
+
+// UserField declares a field that the users of a tenant can have a value for.
+message UserField {
+  string id = 1;
+  string tenant_id = 2;
+  // Unique within the tenant; the key in User.fields. Fixed at creation.
+  string name = 3;
+  // The text to show next to an input for the field.
+  string label = 4;
+  // "string", "integer" or "boolean". Fixed at creation.
+  string type = 5;
+  // The only values a string can have. Empty means any text.
+  repeated string options = 6;
+  // The most characters a string can have; 0 for the other types.
+  int32 max_length = 7;
+  // Who can set the value: "user" (the user, and administrators) or "admin"
+  // (administrators only).
+  string edit = 8;
+  // Whether users can see their own value. Always true while edit is "user".
+  bool visible_to_user = 9;
+  // Whether registration with a password or with OPAQUE needs a value. A
+  // sign-in with a provider such as Google, which can also create an account,
+  // does not ask for one.
+  bool required_at_sign_up = 10;
+  google.protobuf.Timestamp created_at = 11;
+  google.protobuf.Timestamp updated_at = 12;
+  // Entity tag of this representation, a quoted string, for if_match.
+  string etag = 13;
+}
+
+message CreateUserFieldRequest {
+  string tenant_id = 1;
+  // 1 to 40 lower-case letters, digits or '_', with a letter first; unique
+  // within the tenant.
+  string name = 2;
+  // 1 to 80 characters.
+  string label = 3;
+  // "string", "integer" or "boolean".
+  string type = 4;
+  // For a string only: at most 50 values, none empty and none twice. Empty
+  // means any text.
+  repeated string options = 5;
+  // For a string only: 1 to 500. Unset means 200.
+  optional int32 max_length = 6;
+  // "user" or "admin". Unset means "admin".
+  optional string edit = 7;
+  // Unset means false, or true when edit is "user"; false cannot be sent with
+  // edit "user".
+  optional bool visible_to_user = 8;
+  // As in UserField. Unset means false; true needs edit "user".
+  optional bool required_at_sign_up = 9;
+  // Makes a retry of this create return the first call's result (replayed = true). Unset means no key;
+  // supplied but empty is validation_failed.
+  optional string idempotency_key = 10;
+}
+
+message CreateUserFieldResponse {
+  UserField user_field = 1;
+  // True when the request answered an idempotency_key already seen: the result is the earlier one.
+  bool replayed = 2;
+}
+
+message GetUserFieldRequest {
+  string tenant_id = 1;
+  string id = 2;
+}
+
+message GetUserFieldResponse {
+  UserField user_field = 1;
+}
+
+message ListUserFieldsRequest {
+  string tenant_id = 1;
+}
+
+message ListUserFieldsResponse {
+  repeated UserField user_fields = 1;
+}
+
+// UpdateUserFieldRequest changes only the properties that are set, by the rules
+// of CreateUserFieldRequest.
+message UpdateUserFieldRequest {
+  string tenant_id = 1;
+  string id = 2;
+  optional string label = 3;
+  // Set with no values to allow any text again.
+  StringList options = 4;
+  optional int32 max_length = 5;
+  optional string edit = 6;
+  // Setting edit to "user" makes this true.
+  optional bool visible_to_user = 7;
+  optional bool required_at_sign_up = 8;
+  // Entity tag precondition: the update only happens if this matches the current etag (or is "*").
+  // Unset means no condition; supplied but empty is validation_failed.
+  optional string if_match = 9;
+}
+
+message UpdateUserFieldResponse {
+  UserField user_field = 1;
+}
+
+message DeleteUserFieldRequest {
+  string tenant_id = 1;
+  string id = 2;
+}
+
+message DeleteUserFieldResponse {}

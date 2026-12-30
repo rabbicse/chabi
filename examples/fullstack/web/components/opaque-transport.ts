@@ -1,4 +1,4 @@
-import { ChabiOpaqueError, type Operation, type Transport } from "@chabi/opaque";
+import { ChabiOpaqueError, type Operation, type Transport, type TransportBody } from "@chabi/opaque";
 import { post } from "./post";
 
 // Only these reach this site's OPAQUE routes: the sign-in and sign-up halves.
@@ -15,7 +15,7 @@ const ALLOWED: ReadonlySet<Operation> = new Set<Operation>(["login/start", "logi
 export function bffTransport(extra: { next?: string } = {}): Transport {
   return async (op, body) => {
     if (!ALLOWED.has(op)) throw new ChabiOpaqueError(0, "unexpected", "unexpected");
-    const payload: Record<string, string> = { ...body };
+    const payload: Record<string, TransportBody[string]> = { ...body };
     if (op === "login/finish" && extra.next !== undefined) payload.next = extra.next;
     const res = await post<Record<string, unknown>>(`/auth/opaque/${op}`, payload);
     if ("error" in res) throw new ChabiOpaqueError(0, res.error, res.error);

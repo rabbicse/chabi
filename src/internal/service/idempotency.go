@@ -30,6 +30,7 @@ const (
 	opUserCreate        = "user.create"
 	opPermissionCreate  = "permission.create"
 	opRoleCreate        = "role.create"
+	opUserFieldCreate   = "user_field.create"
 )
 
 var (

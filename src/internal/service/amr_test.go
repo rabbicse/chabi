@@ -291,23 +291,23 @@ func TestAMRSaysOnlyWhatWasChecked(t *testing.T) {
 			RedirectURIs: &[]string{oauthCallback}}, meta)
 		must(t, err)
 		verifier := []byte("0123456789abcdef0123456789abcdef")
-		_, err = w.Svc.LegacyRegister(ctx, app, "ada", "ada@example.com",
+		_, err = w.Svc.LegacyRegister(ctx, app.Application, "ada", "ada@example.com",
 			base64.RawURLEncoding.EncodeToString([]byte("salt-salt-salt-1")), base64.RawURLEncoding.EncodeToString(verifier), meta)
 		must(t, err)
-		id, challenge, _, err := w.Svc.LegacyChallenge(ctx, app, "ada")
+		id, challenge, _, err := w.Svc.LegacyChallenge(ctx, app.Application, "ada")
 		must(t, err)
 		mac := hmac.New(sha256.New, verifier)
 		mac.Write(challenge)
-		login, err := w.Svc.LegacyVerify(ctx, app, "ada", id, mac.Sum(nil), meta)
+		login, err := w.Svc.LegacyVerify(ctx, app.Application, "ada", id, mac.Sum(nil), meta)
 		must(t, err)
 		at := w.Clock.Now()
 		code, err := w.Svc.LegacyAuthorize(ctx, login, service.AuthorizeRequest{ClientID: app.ClientID,
 			RedirectURI: oauthCallback, ResponseType: "code"}, meta)
 		must(t, err)
 		w.Clock.Advance(10 * time.Second)
-		tok, _, err := w.Svc.LegacyExchangeCode(ctx, app, code, oauthCallback, meta)
+		tok, _, err := w.Svc.LegacyExchangeCode(ctx, app.Application, code, oauthCallback, meta)
 		must(t, err)
-		wantAMR(t, w, app, tok, []string{domain.AuthPassword}, []string{"pwd"}, at, false)
+		wantAMR(t, w, app.Application, tok, []string{domain.AuthPassword}, []string{"pwd"}, at, false)
 	})
 	t.Run("session_without_methods", func(t *testing.T) {
 		// As every session opened before sessions recorded their methods.

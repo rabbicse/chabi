@@ -45,7 +45,7 @@ func (w *world) publicApp(tenantID, name string) *domain.Application {
 		Name: &name, Type: ptr(domain.AppPublic), RedirectURIs: ptr([]string{"https://app.test/cb"}),
 	}, meta)
 	must(w.t, err)
-	return app
+	return app.Application
 }
 
 func (w *world) auditEvents(tenantID, typ string) []*domain.AuditEvent {
@@ -429,7 +429,7 @@ func TestMachineIntrospectionIsTheIntersection(t *testing.T) {
 
 	want := func(t *testing.T, token string, roles, perms []string) {
 		t.Helper()
-		in := w.introspect(asker, token)
+		in := w.introspect(asker.Application, token)
 		if !in.Active || !reflect.DeepEqual(in.Roles, roles) || !reflect.DeepEqual(in.Permissions, perms) || in.Scope != strings.Join(perms, " ") {
 			t.Fatalf("active %v, roles %v, permissions %v, scope %q; want roles %v, permissions %v",
 				in.Active, in.Roles, in.Permissions, in.Scope, roles, perms)
@@ -463,7 +463,7 @@ func TestMachineIntrospectionIsTheIntersection(t *testing.T) {
 		must(t, w.Svc.UnassignApplicationRole(ctx, tid, aid, writer.ID, meta))
 		for _, token := range []string{full, narrowed} {
 			want(t, token, nil, nil)
-			raw, err := json.Marshal(w.introspect(asker, token))
+			raw, err := json.Marshal(w.introspect(asker.Application, token))
 			must(t, err)
 			var m map[string]any
 			must(t, json.Unmarshal(raw, &m))

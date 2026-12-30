@@ -288,7 +288,7 @@ func (w *opaqueWorld) start(email string) *service.OPAQUEStart {
 	return st
 }
 
-func (w *opaqueWorld) finish(st *service.OPAQUEStart, ke3 []byte) (*service.Tokens, *domain.User, error) {
+func (w *opaqueWorld) finish(st *service.OPAQUEStart, ke3 []byte) (*service.Tokens, *service.UserView, error) {
 	return w.Svc.OPAQUELoginFinish(ctx, w.app, st.LoginID, ke3, meta)
 }
 
@@ -631,7 +631,7 @@ func TestOPAQUELoginIsBoundToTheApplication(t *testing.T) {
 	u, rec := w.registered("ada@example.com")
 	other, _, err := w.Svc.CreateApplication(ctx, w.tenant.ID, service.ApplicationInput{Name: ptr("other")}, meta)
 	must(t, err)
-	_, _, err = w.Svc.OPAQUELoginFinish(ctx, other, w.start(u.Email).LoginID, proof(rec.Record, ke1), meta)
+	_, _, err = w.Svc.OPAQUELoginFinish(ctx, other.Application, w.start(u.Email).LoginID, proof(rec.Record, ke1), meta)
 	wantErr(t, err, domain.ErrInvalidCredentials)
 	if w.events("user.login.succeeded") != 0 {
 		t.Fatal("another application signed the user in")
@@ -720,7 +720,7 @@ func TestOPAQUEUnverifiedUserIsNotLocked(t *testing.T) {
 // (Review Focus 1).
 func TestOPAQUEEmailChange(t *testing.T) {
 	w := newOPAQUEWorld(t)
-	r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, "ada@example.com", "Ada", reg1, meta)
+	r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, service.OPAQUESignUpInput{Email: "ada@example.com", Name: "Ada"}, reg1, meta)
 	must(t, err)
 	u, err := w.Svc.OPAQUESignUpFinish(ctx, w.app, r.RegistrationID, upload(r), meta)
 	must(t, err)
@@ -824,11 +824,11 @@ func TestOPAQUEAuthorize(t *testing.T) {
 	_, err = w.Svc.AuthorizeWithOPAQUE(ctx, req, w.start(u.Email).LoginID, proof(rec.Record, ke1), "", meta)
 	wantErr(t, err, domain.ErrInvalidCredentials)
 
-	st, err := w.Svc.OPAQUELoginStart(ctx, app, u.Email, ke1, meta)
+	st, err := w.Svc.OPAQUELoginStart(ctx, app.Application, u.Email, ke1, meta)
 	must(t, err)
 	res, err := w.Svc.AuthorizeWithOPAQUE(ctx, req, st.LoginID, proof(rec.Record, ke1), "https://app.example.com", meta)
 	must(t, err)
-	tok, scope, err := w.Svc.ExchangeCode(ctx, app, res.Code, req.RedirectURI, verifier, meta)
+	tok, scope, err := w.Svc.ExchangeCode(ctx, app.Application, res.Code, req.RedirectURI, verifier, meta)
 	must(t, err)
 	if tok.IDToken == "" || scope != "openid" || res.State != "s" {
 		t.Fatalf("unexpected result %+v %q", tok, scope)
@@ -896,11 +896,11 @@ func (w *opaqueWorld) record(userID string) *domain.OPAQUERecord {
 
 func (w *opaqueWorld) signUp(email string) (*domain.User, *domain.OPAQUERecord) {
 	w.t.Helper()
-	r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, email, "Ada", reg1, meta)
+	r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, service.OPAQUESignUpInput{Email: email, Name: "Ada"}, reg1, meta)
 	must(w.t, err)
 	u, err := w.Svc.OPAQUESignUpFinish(ctx, w.app, r.RegistrationID, upload(r), meta)
 	must(w.t, err)
-	return u, w.record(u.ID)
+	return u.User, w.record(u.ID)
 }
 
 // switchTo registers a new record for the signed-in caller.
@@ -943,7 +943,7 @@ func (w *opaqueWorld) noProtocolInAudit(secrets ...string) {
 
 func TestOPAQUESignUp(t *testing.T) {
 	w := newOPAQUEWorld(t)
-	r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, " Ada@Example.com ", " Ada ", reg1, meta)
+	r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, service.OPAQUESignUpInput{Email: " Ada@Example.com ", Name: " Ada "}, reg1, meta)
 	must(t, err)
 	if r.RegistrationID == "" || r.ExpiresIn != int(service.OPAQUERegistrationTTL.Seconds()) || r.ExpiresIn != 300 {
 		t.Fatalf("unexpected start %+v", r)
@@ -977,7 +977,7 @@ func TestOPAQUESignUp(t *testing.T) {
 // that registered can sign in with only what it learnt then.
 func TestOPAQUESignUpThenSignIn(t *testing.T) {
 	w := newOPAQUEWorld(t)
-	r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, "ada@example.com", "Ada", reg1, meta)
+	r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, service.OPAQUESignUpInput{Email: "ada@example.com", Name: "Ada"}, reg1, meta)
 	must(t, err)
 	u, err := w.Svc.OPAQUESignUpFinish(ctx, w.app, r.RegistrationID, upload(r), meta)
 	must(t, err)
@@ -996,15 +996,15 @@ func TestOPAQUESignUpThenSignIn(t *testing.T) {
 func TestOPAQUESignUpValidates(t *testing.T) {
 	w := newOPAQUEWorld(t)
 	for _, email := range []string{"", "not-an-email", "Ada <ada@example.com>"} {
-		_, err := w.Svc.OPAQUESignUpStart(ctx, w.app, email, "Ada", reg1, meta)
+		_, err := w.Svc.OPAQUESignUpStart(ctx, w.app, service.OPAQUESignUpInput{Email: email, Name: "Ada"}, reg1, meta)
 		wantField(t, err, "email")
 	}
-	_, err := w.Svc.OPAQUESignUpStart(ctx, w.app, "ada@example.com", "bad\x00name", reg1, meta)
+	_, err := w.Svc.OPAQUESignUpStart(ctx, w.app, service.OPAQUESignUpInput{Email: "ada@example.com", Name: "bad\x00name"}, reg1, meta)
 	wantField(t, err, "name")
-	_, err = w.Svc.OPAQUESignUpStart(ctx, w.app, "ada@example.com", "Ada", []byte("garbage"), meta)
+	_, err = w.Svc.OPAQUESignUpStart(ctx, w.app, service.OPAQUESignUpInput{Email: "ada@example.com", Name: "Ada"}, []byte("garbage"), meta)
 	wantErr(t, err, errBadInput)
 
-	r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, "ada@example.com", "Ada", reg1, meta)
+	r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, service.OPAQUESignUpInput{Email: "ada@example.com", Name: "Ada"}, reg1, meta)
 	must(t, err)
 	for _, bad := range [][]byte{nil, []byte("garbage"), []byte("rec:")} {
 		_, err = w.Svc.OPAQUESignUpFinish(ctx, w.app, r.RegistrationID, bad, meta)
@@ -1023,12 +1023,12 @@ func TestOPAQUESignUpValidates(t *testing.T) {
 func TestOPAQUESignUpEmailTaken(t *testing.T) {
 	w := newOPAQUEWorld(t)
 	ada := w.register("ada@example.com")
-	r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, "ADA@example.com", "Eve", reg1, meta)
+	r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, service.OPAQUESignUpInput{Email: "ADA@example.com", Name: "Eve"}, reg1, meta)
 	must(t, err)
 	_, err = w.Svc.OPAQUESignUpFinish(ctx, w.app, r.RegistrationID, upload(r), meta)
 	wantErr(t, err, domain.ErrEmailTaken)
 
-	r, err = w.Svc.OPAQUESignUpStart(ctx, w.app, "grace@example.com", "Grace", reg1, meta)
+	r, err = w.Svc.OPAQUESignUpStart(ctx, w.app, service.OPAQUESignUpInput{Email: "grace@example.com", Name: "Grace"}, reg1, meta)
 	must(t, err)
 	grace := w.register("grace@example.com")
 	_, err = w.Svc.OPAQUESignUpFinish(ctx, w.app, r.RegistrationID, upload(r), meta)
@@ -1053,7 +1053,7 @@ func TestOPAQUESignUpEmailTakenWithVerification(t *testing.T) {
 	must(t, w.Svc.ConfirmEmail(ctx, w.lastToken("chv_"), meta))
 
 	fresh, _ := w.signUp("eve@example.com")
-	r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, "ADA@example.com", "Eve", reg1, meta)
+	r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, service.OPAQUESignUpInput{Email: "ADA@example.com", Name: "Eve"}, reg1, meta)
 	must(t, err)
 	dup, err := w.Svc.OPAQUESignUpFinish(ctx, w.app, r.RegistrationID, upload(r), meta)
 	must(t, err)
@@ -1077,7 +1077,7 @@ func TestOPAQUESignUpEmailTakenWithVerification(t *testing.T) {
 // address can still sign up.
 func TestOPAQUESignUpRecordFailure(t *testing.T) {
 	w := newOPAQUEWorld(t)
-	r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, "ada@example.com", "Ada", reg1, meta)
+	r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, service.OPAQUESignUpInput{Email: "ada@example.com", Name: "Ada"}, reg1, meta)
 	must(t, err)
 	boom := errors.New("store is down")
 	w.st.setRecordErr = boom
@@ -1103,7 +1103,7 @@ func TestOPAQUERegistrationID(t *testing.T) {
 	other, _, err := w.Svc.CreateApplication(ctx, w.tenant.ID, service.ApplicationInput{Name: ptr("other")}, meta)
 	must(t, err)
 	start := func(app *domain.Application, email string) *service.OPAQUERegistration {
-		r, err := w.Svc.OPAQUESignUpStart(ctx, app, email, "Ada", reg1, meta)
+		r, err := w.Svc.OPAQUESignUpStart(ctx, app, service.OPAQUESignUpInput{Email: email, Name: "Ada"}, reg1, meta)
 		must(t, err)
 		return r
 	}
@@ -1115,7 +1115,7 @@ func TestOPAQUERegistrationID(t *testing.T) {
 	for name, id := range map[string]string{
 		"damaged":               string(damaged),
 		"empty":                 "",
-		"another application's": start(other, "ada@example.com").RegistrationID,
+		"another application's": start(other.Application, "ada@example.com").RegistrationID,
 		"a login_id":            login.LoginID,
 		"a record ID":           otherRec.ID,
 	} {
@@ -1149,7 +1149,7 @@ func TestOPAQUERegistrationKinds(t *testing.T) {
 	collide := *w.app
 	collide.ID = "reset:" + security.HashToken(token)
 
-	signUp, err := w.Svc.OPAQUESignUpStart(ctx, &collide, "grace@example.com", "Grace", reg1, meta)
+	signUp, err := w.Svc.OPAQUESignUpStart(ctx, &collide, service.OPAQUESignUpInput{Email: "grace@example.com", Name: "Grace"}, reg1, meta)
 	must(t, err)
 	sw, err := w.Svc.OPAQUERegisterStart(ctx, p, reg1, meta)
 	must(t, err)
@@ -1432,7 +1432,7 @@ func TestOPAQUERegistrationOff(t *testing.T) {
 	w := newWorld(t, nil)
 	u := w.register("ada@example.com")
 	p := w.principal(w.login(u.Email))
-	_, err := w.Svc.OPAQUESignUpStart(ctx, w.app, "grace@example.com", "Grace", reg1, meta)
+	_, err := w.Svc.OPAQUESignUpStart(ctx, w.app, service.OPAQUESignUpInput{Email: "grace@example.com", Name: "Grace"}, reg1, meta)
 	wantErr(t, err, domain.ErrNotFound)
 	_, err = w.Svc.OPAQUESignUpFinish(ctx, w.app, "x", []byte("rec:x"), meta)
 	wantErr(t, err, domain.ErrNotFound)
@@ -1522,7 +1522,7 @@ func TestOPAQUESignUpReplay(t *testing.T) {
 	for _, verify := range []bool{false, true} {
 		t.Run(map[bool]string{false: "verification optional", true: "verification required"}[verify], func(t *testing.T) {
 			w := newOPAQUEWorld(t, func(o *service.Options) { o.RequireEmailVerification = verify })
-			r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, "ada@example.com", "Ada", reg1, meta)
+			r, err := w.Svc.OPAQUESignUpStart(ctx, w.app, service.OPAQUESignUpInput{Email: "ada@example.com", Name: "Ada"}, reg1, meta)
 			must(t, err)
 			u, err := w.Svc.OPAQUESignUpFinish(ctx, w.app, r.RegistrationID, upload(r), meta)
 			must(t, err)

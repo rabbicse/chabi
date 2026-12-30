@@ -170,15 +170,15 @@ func TestOversizeTokenLegacyFlow(t *testing.T) {
 		RedirectURIs: &[]string{oauthCallback}}, meta)
 	must(t, err)
 	verifier := []byte("0123456789abcdef0123456789abcdef")
-	u, err := w.Svc.LegacyRegister(ctx, app, "ada", "ada@example.com",
+	u, err := w.Svc.LegacyRegister(ctx, app.Application, "ada", "ada@example.com",
 		base64.RawURLEncoding.EncodeToString([]byte("salt-salt-salt-1")), base64.RawURLEncoding.EncodeToString(verifier), meta)
 	must(t, err)
 	loginToken := func() string {
-		id, challenge, _, err := w.Svc.LegacyChallenge(ctx, app, "ada")
+		id, challenge, _, err := w.Svc.LegacyChallenge(ctx, app.Application, "ada")
 		must(t, err)
 		mac := hmac.New(sha256.New, verifier)
 		mac.Write(challenge)
-		login, err := w.Svc.LegacyVerify(ctx, app, "ada", id, mac.Sum(nil), meta)
+		login, err := w.Svc.LegacyVerify(ctx, app.Application, "ada", id, mac.Sum(nil), meta)
 		must(t, err)
 		return login
 	}
@@ -194,7 +194,7 @@ func TestOversizeTokenLegacyFlow(t *testing.T) {
 	if w.sessionsOf(u.ID) != sessions {
 		t.Fatal("a refused authorization left a session")
 	}
-	_, _, err = w.Svc.LegacyExchangeCode(ctx, app, code, oauthCallback, meta)
+	_, _, err = w.Svc.LegacyExchangeCode(ctx, app.Application, code, oauthCallback, meta)
 	wantErr(t, err, domain.ErrTokenTooLarge)
 }
 

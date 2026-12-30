@@ -49,7 +49,7 @@ func eventsIn(w *world, tenantID, typ string) int {
 	return n
 }
 
-// idemCreate is one of the five creates that take an idempotency key, on a
+// idemCreate is one of the six creates that take an idempotency key, on a
 // fixed input; it returns the created resource's ID.
 type idemCreate struct {
 	name, event string
@@ -94,6 +94,13 @@ func idemCreates() []idemCreate {
 				return "", err
 			}
 			return r.ID, nil
+		}},
+		{"CreateUserField", "user_field.created", own, func(w *world, m service.Meta) (string, error) {
+			f, err := w.Svc.CreateUserField(ctx, w.tenant.ID, fieldInput("team", domain.UserFieldString, nil), m)
+			if err != nil {
+				return "", err
+			}
+			return f.ID, nil
 		}},
 	}
 }

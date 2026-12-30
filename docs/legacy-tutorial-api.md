@@ -53,7 +53,7 @@ credentials, so update the client configuration to the generated `client_id` and
 | Tutorial endpoint | Behaviour in Chabi |
 |---|---|
 | `GET /health` | `{"status":"ok"}` |
-| `POST /users/register` `{username, email, salt, verifier}` | `201 {id, username}`; `409` if the username or email exists; `403` if the tenant has [closed sign-up](authentication.md#closing-sign-up) (new, not independently reviewed) |
+| `POST /users/register` `{username, email, salt, verifier}` | `201 {id, username}`; `409` if the username or email exists; `403` if the tenant has [closed sign-up](authentication.md#closing-sign-up) (new, not independently reviewed). It takes no [user fields](user-fields.md), so it does not ask for one that is required at sign-up (new, not independently reviewed) |
 | `POST /login/challenge` `{username}` | `200 {challenge_id, challenge, salt}` |
 | `POST /login/verify` `{username, challenge_id, proof}` | `200 {login_token}`; `401 {"error":"invalid login"}` |
 | `GET /authorize?response_type=code&client_id&redirect_uri&scope&state` with `Authorization: Bearer <login_token>` | `302` to `redirect_uri?code=…&state=…` |

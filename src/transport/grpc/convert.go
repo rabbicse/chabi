@@ -74,22 +74,29 @@ func tenantPolicyMsg(p *service.TenantPolicy) *chabipb.TenantPolicy {
 	}
 }
 
-func applicationMsg(a *domain.Application) *chabipb.Application {
+func applicationMsg(a *service.ApplicationView) *chabipb.Application {
 	return &chabipb.Application{
 		Id: a.ID, TenantId: a.TenantID, Name: a.Name, Type: a.Type, ClientId: a.ClientID,
 		RedirectUris: a.RedirectURIs, AllowedOrigins: a.AllowedOrigins,
 		AccessTokenTtlSeconds: a.AccessTokenTTL, RefreshTokenTtlSeconds: a.RefreshTokenTTL,
 		Status: a.Status, TrackDevices: a.TrackDevices, RequireDpop: a.RequireDPoP, SsoEnabled: a.SSOEnabled, CreatedAt: timestamp(a.CreatedAt), UpdatedAt: timestamp(a.UpdatedAt),
-		WebauthnRpId: a.WebAuthnRPID, WebauthnOrigins: a.WebAuthnOrigins, Etag: service.ETag(a),
+		WebauthnRpId: a.WebAuthnRPID, WebauthnOrigins: a.WebAuthnOrigins, TokenFields: a.TokenFields, Etag: service.ETag(a),
 	}
 }
 
-func userMsg(u *domain.User) *chabipb.User {
+func userMsg(u *service.UserView) *chabipb.User { return userOf(u.User, u.Fields, service.ETag(u)) }
+
+// adminUserMsg is the user as an administrator sees them.
+func adminUserMsg(u *service.AdminUserView) *chabipb.User {
+	return userOf(u.User, u.Fields, service.ETag(u))
+}
+
+func userOf(u *domain.User, fields map[string]json.RawMessage, etag string) *chabipb.User {
 	return &chabipb.User{
 		Id: u.ID, TenantId: u.TenantID, Email: u.Email, Name: u.Name, Status: u.Status,
 		EmailVerified: u.EmailVerified,
 		LockedUntil:   optionalTimestamp(u.LockedUntil), LastLoginAt: optionalTimestamp(u.LastLoginAt),
-		CreatedAt: timestamp(u.CreatedAt), UpdatedAt: timestamp(u.UpdatedAt), Etag: service.ETag(u),
+		CreatedAt: timestamp(u.CreatedAt), UpdatedAt: timestamp(u.UpdatedAt), Etag: etag, Fields: fieldValuesMsg(fields),
 	}
 }
 

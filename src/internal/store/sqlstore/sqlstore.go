@@ -368,30 +368,30 @@ func (s *Store) SetTenantSSOApplication(ctx context.Context, tenantID, applicati
 
 // ---- applications ----
 
-const appCols = "id, tenant_id, name, type, client_id, client_secret_hash, redirect_uris, allowed_origins, access_token_ttl, refresh_token_ttl, status, created_at, updated_at, sso_enabled, webauthn_rp_id, webauthn_origins, track_devices, require_dpop"
+const appCols = "id, tenant_id, name, type, client_id, client_secret_hash, redirect_uris, allowed_origins, access_token_ttl, refresh_token_ttl, status, created_at, updated_at, sso_enabled, webauthn_rp_id, webauthn_origins, track_devices, require_dpop, token_fields"
 
 func scanApp(r scanner) (*domain.Application, error) {
 	var a domain.Application
-	var redirects, origins string
+	var redirects, origins, tokenFields string
 	var rpOrigins sql.NullString
 	var c, u int64
 	if err := r.Scan(&a.ID, &a.TenantID, &a.Name, &a.Type, &a.ClientID, &a.ClientSecretHash, &redirects, &origins,
-		&a.AccessTokenTTL, &a.RefreshTokenTTL, &a.Status, &c, &u, &a.SSOEnabled, &a.WebAuthnRPID, &rpOrigins, &a.TrackDevices, &a.RequireDPoP); err != nil {
+		&a.AccessTokenTTL, &a.RefreshTokenTTL, &a.Status, &c, &u, &a.SSOEnabled, &a.WebAuthnRPID, &rpOrigins, &a.TrackDevices, &a.RequireDPoP, &tokenFields); err != nil {
 		return nil, mapErr(err)
 	}
 	// webauthn_origins is NULL when there are none (webAuthnOriginsJSON);
 	// it reads as [], the form the service writes.
 	a.RedirectURIs, a.AllowedOrigins = listFromJSON(redirects), listFromJSON(origins)
-	a.WebAuthnOrigins = listFromJSON(rpOrigins.String)
+	a.WebAuthnOrigins, a.TokenFields = listFromJSON(rpOrigins.String), listFromJSON(tokenFields)
 	a.CreatedAt, a.UpdatedAt = fromMs(c), fromMs(u)
 	return &a, nil
 }
 
 func (s *Store) CreateApplication(ctx context.Context, a *domain.Application) error {
-	_, err := s.exec(ctx, "INSERT INTO applications ("+appCols+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+	_, err := s.exec(ctx, "INSERT INTO applications ("+appCols+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		a.ID, a.TenantID, a.Name, a.Type, a.ClientID, a.ClientSecretHash, toJSON(a.RedirectURIs), toJSON(a.AllowedOrigins),
 		a.AccessTokenTTL, a.RefreshTokenTTL, a.Status, ms(a.CreatedAt), ms(a.UpdatedAt), a.SSOEnabled,
-		a.WebAuthnRPID, webAuthnOriginsJSON(a.WebAuthnOrigins), a.TrackDevices, a.RequireDPoP)
+		a.WebAuthnRPID, webAuthnOriginsJSON(a.WebAuthnOrigins), a.TrackDevices, a.RequireDPoP, listToJSON(a.TokenFields))
 	return err
 }
 
@@ -410,10 +410,10 @@ func (s *Store) ListApplications(ctx context.Context, tenantID string, p store.P
 func (s *Store) UpdateApplication(ctx context.Context, a *domain.Application, expect time.Time) error {
 	return s.execCAS(ctx, expect, `UPDATE applications SET name = ?, type = ?, client_secret_hash = ?, redirect_uris = ?, allowed_origins = ?,
 		access_token_ttl = ?, refresh_token_ttl = ?, status = ?, track_devices = ?, require_dpop = ?, updated_at = ?,
-		webauthn_rp_id = ?, webauthn_origins = ? WHERE tenant_id = ? AND id = ?`,
+		webauthn_rp_id = ?, webauthn_origins = ?, token_fields = ? WHERE tenant_id = ? AND id = ?`,
 		[]any{a.Name, a.Type, a.ClientSecretHash, toJSON(a.RedirectURIs), toJSON(a.AllowedOrigins),
 			a.AccessTokenTTL, a.RefreshTokenTTL, a.Status, a.TrackDevices, a.RequireDPoP, ms(a.UpdatedAt),
-			a.WebAuthnRPID, webAuthnOriginsJSON(a.WebAuthnOrigins), a.TenantID, a.ID},
+			a.WebAuthnRPID, webAuthnOriginsJSON(a.WebAuthnOrigins), listToJSON(a.TokenFields), a.TenantID, a.ID},
 		"applications", "tenant_id = ? AND id = ?", a.TenantID, a.ID)
 }
 
@@ -451,25 +451,34 @@ func (s *Store) ListAllowedOrigins(ctx context.Context) ([]string, error) {
 
 // ---- users ----
 
-const userCols = "id, tenant_id, email, name, password_hash, status, email_verified, failed_logins, locked_until, last_login_at, created_at, updated_at"
+const userCols = "id, tenant_id, email, name, password_hash, status, email_verified, failed_logins, locked_until, last_login_at, created_at, updated_at, fields"
 
 func scanUser(r scanner) (*domain.User, error) {
 	var u domain.User
 	var locked, last sql.NullInt64
+	var values sql.NullString
 	var c, up int64
 	if err := r.Scan(&u.ID, &u.TenantID, &u.Email, &u.Name, &u.PasswordHash, &u.Status, &u.EmailVerified,
-		&u.FailedLogins, &locked, &last, &c, &up); err != nil {
+		&u.FailedLogins, &locked, &last, &c, &up, &values); err != nil {
 		return nil, mapErr(err)
 	}
 	u.LockedUntil, u.LastLoginAt = fromNullMs(locked), fromNullMs(last)
 	u.CreatedAt, u.UpdatedAt = fromMs(c), fromMs(up)
+	var err error
+	if u.Fields, err = valuesFromJSON(u.ID, values); err != nil {
+		return nil, err
+	}
 	return &u, nil
 }
 
 func (s *Store) CreateUser(ctx context.Context, u *domain.User) error {
-	_, err := s.exec(ctx, "INSERT INTO users ("+userCols+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+	values, err := valuesToJSON(u.Fields)
+	if err != nil {
+		return err
+	}
+	_, err = s.exec(ctx, "INSERT INTO users ("+userCols+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		u.ID, u.TenantID, u.Email, u.Name, u.PasswordHash, u.Status, u.EmailVerified, u.FailedLogins,
-		nullMs(u.LockedUntil), nullMs(u.LastLoginAt), ms(u.CreatedAt), ms(u.UpdatedAt))
+		nullMs(u.LockedUntil), nullMs(u.LastLoginAt), ms(u.CreatedAt), ms(u.UpdatedAt), values)
 	return err
 }
 
@@ -495,9 +504,13 @@ func (s *Store) ListUsers(ctx context.Context, tenantID string, f store.UserFilt
 }
 
 func (s *Store) UpdateUser(ctx context.Context, u *domain.User, expect time.Time) error {
-	return s.execCAS(ctx, expect, `UPDATE users SET email = ?, name = ?, password_hash = ?, status = ?, email_verified = ?, updated_at = ?
+	values, err := valuesToJSON(u.Fields)
+	if err != nil {
+		return err
+	}
+	return s.execCAS(ctx, expect, `UPDATE users SET email = ?, name = ?, password_hash = ?, status = ?, email_verified = ?, updated_at = ?, fields = ?
 		WHERE tenant_id = ? AND id = ?`,
-		[]any{u.Email, u.Name, u.PasswordHash, u.Status, u.EmailVerified, ms(u.UpdatedAt), u.TenantID, u.ID},
+		[]any{u.Email, u.Name, u.PasswordHash, u.Status, u.EmailVerified, ms(u.UpdatedAt), values, u.TenantID, u.ID},
 		"users", "tenant_id = ? AND id = ?", u.TenantID, u.ID)
 }
 

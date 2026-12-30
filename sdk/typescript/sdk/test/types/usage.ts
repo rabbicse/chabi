@@ -15,7 +15,7 @@ import {
   TokenError,
   VERSION,
 } from "@chabi/sdk";
-import type { Group, GroupUpdate, MfaEnrollment, Role, Tokens, User } from "@chabi/sdk";
+import type { Group, GroupUpdate, MfaEnrollment, Profile, ProfileUpdate, Role, SignUpField, Tokens, User, UserFields, UserFieldsInput } from "@chabi/sdk";
 import { PublicClient, Session, createPkce, memoryStore } from "@chabi/sdk/client";
 import type { SecondStep } from "@chabi/sdk/client";
 import { ConfidentialClient, RefreshGate } from "@chabi/sdk/server";
@@ -99,3 +99,23 @@ export async function groups(admin: string, tenantId: string, userId: string): P
 client.createGroup("x", "x", { name: "x" });
 // @ts-expect-error: a group needs a name
 confidential.createGroup("x", "x", { description: "x" });
+
+export async function userFields(accessToken: string): Promise<UserFields> {
+  const form: SignUpField[] = await client.signUpFields();
+  await confidential.signUpFields({ forwarded: { ip: "203.0.113.7" } });
+  const values: UserFieldsInput = {};
+  for (const { name, type, options } of form) values[name] = type === "boolean" ? true : options[0];
+  const user: User = await client.register({ email: "x", password: "x", fields: values });
+  await confidential.register({ email: "x", password: "x", fields: { ...user.fields, badge: 7, team: null } });
+  const update: ProfileUpdate = { name: "x", fields: { team: null, badge: 7, remote: false } };
+  update.fields = values;
+  const profile: Profile = await client.updateProfile(accessToken, update);
+  await confidential.updateProfile(accessToken, { fields: { team: null } }, { forwarded: { ip: "203.0.113.7" } });
+  const team: string | number | boolean | undefined = claims.fields["team"];
+  return team === undefined ? profile.fields : { team };
+}
+
+// @ts-expect-error: a value is a string, a number or a boolean
+client.register({ email: "x", password: "x", fields: { team: ["x"] } });
+// @ts-expect-error: the fields of a token are read only
+claims.fields["team"] = "x";

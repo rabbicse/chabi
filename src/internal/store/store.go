@@ -276,6 +276,25 @@ type Groups interface {
 	ListEffectiveUserRoles(ctx context.Context, tenantID, userID string) ([]*domain.EffectiveRole, error)
 }
 
+// UserFields is the persistence of the declarations of custom user fields, a
+// part of Store. The values are in domain.User and the fields an application
+// lists in domain.Application; both name a declaration by ID, and deleting it
+// does not change them.
+type UserFields interface {
+	// CreateUserField returns domain.ErrNotFound if there is no tenant
+	// f.TenantID, and domain.ErrConflict if the name is taken in the tenant or
+	// the ID is used in any. It enforces no limit on the number of fields.
+	CreateUserField(ctx context.Context, f *domain.UserField) error
+	GetUserField(ctx context.Context, tenantID, id string) (*domain.UserField, error)
+	// ListUserFields returns all fields of the tenant, oldest first and ties by
+	// ID ascending; an empty list for an unknown tenant.
+	ListUserFields(ctx context.Context, tenantID string) ([]*domain.UserField, error)
+	// UpdateUserField never writes Name, Type or CreatedAt. It is
+	// compare-and-swap on expect, as the updates of Store are.
+	UpdateUserField(ctx context.Context, f *domain.UserField, expect time.Time) error
+	DeleteUserField(ctx context.Context, tenantID, id string) error
+}
+
 // Lookup holds the reads that sign-in makes on almost every request. It may
 // return a cached copy that is slightly out of date, so never change a record
 // from a Lookup and write it back: that could undo someone else's change.
@@ -295,6 +314,7 @@ type Lookup interface {
 type Store interface {
 	Webhooks
 	Groups
+	UserFields
 
 	Ping(ctx context.Context) error
 	Close() error
@@ -330,8 +350,9 @@ type Store interface {
 	GetUser(ctx context.Context, tenantID, id string) (*domain.User, error)
 	GetUserByEmail(ctx context.Context, tenantID, email string) (*domain.User, error)
 	ListUsers(ctx context.Context, tenantID string, f UserFilter, p Page) ([]*domain.User, int, error)
-	// UpdateUser writes profile and credential fields. Lockout counters are
-	// only changed through the dedicated atomic methods below.
+	// UpdateUser writes profile and credential fields, and replaces all of
+	// Fields. Lockout counters are only changed through the dedicated atomic
+	// methods below.
 	UpdateUser(ctx context.Context, u *domain.User, expect time.Time) error
 	DeleteUser(ctx context.Context, tenantID, id string) error
 	IncrementFailedLogins(ctx context.Context, tenantID, userID string) (int, error)

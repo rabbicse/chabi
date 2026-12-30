@@ -150,7 +150,7 @@ export function finishSignIn(mfaToken: string, mfaCode: string, forwarded: Forwa
 After a wrong code (`invalid_mfa_code`) the same `mfaToken` can be tried again. A tenant that
 requires MFA answers in another way for a user who has none: see
 [When the tenant requires MFA](#when-the-tenant-requires-mfa). The client
-also has `register`, `refresh`, `logout`, `profile`, `authorize`, `exchangeCode`,
+also has `register`, `signUpFields`, `refresh`, `logout`, `profile`, `updateProfile`, `authorize`, `exchangeCode`,
 `introspect` and `clientCredentials`. The last one gets a token for the application itself,
 with no user in it.
 
@@ -259,6 +259,51 @@ export async function signOut(refreshToken: string, sessionId: string): Promise<
   does not move, it does not hand them out any more, but it removes them only at
   the next call of any kind: in a quiet server they can stay in memory for as long as the
   process runs. `forget` removes those of one session at once.
+
+### User fields
+
+A tenant can declare fields of its own for its users, such as a team or a badge number (new in
+Chabi, not independently reviewed). Both clients can ask which ones a sign-up form needs, send the
+values, and change them later:
+
+```ts
+import type { Profile, User } from "@chabi/sdk";
+
+/** What a form has to show: name, label, type, options, maxLength and requiredAtSignUp. */
+export const formFields = () => chabi.signUpFields();
+
+export function signUp(email: string, password: string, forwarded: Forwarded): Promise<User> {
+  return chabi.register({ email, password, fields: { team: "Research", badge: 1204, newsletter: true } }, { forwarded });
+}
+
+/** Changes the badge, clears the team, and leaves everything else as it is. */
+export function changeBadge(accessToken: string, badge: number): Promise<Profile> {
+  return chabi.updateProfile(accessToken, { fields: { badge, team: null } });
+}
+```
+
+- **Values are strings, whole numbers and booleans.** They come back in `fields` of a user, a
+  profile and the claims of a token, with these types. `fields` is an empty object when there are
+  none, also from a Chabi that does not know user fields.
+- **Turn the text of a form into the field's type yourself.** `"1204"` is a string, and Chabi
+  refuses it for a whole number.
+- **Whole numbers are exact, or refused.** The range is that of `Number.isSafeInteger`, which is
+  also Chabi's. A number outside it, `NaN`, `Infinity`, a `bigint`, a list or an object is a
+  `TypeError` before anything is sent, and the error names the field and not the value. Every other
+  rule is Chabi's: `validation_failed`, with `fields.<name>` in `error.details`.
+- **`null` clears a field, `undefined` leaves it as it is.** In `register` both mean no value.
+- **Results show the values when they are printed.** `console.log` or `JSON.stringify` of a user, a
+  profile, tokens or claims has them in `fields` and in `raw`: log the ID of the user instead.
+- **`fields` has no prototype**, because a field may be called `constructor`. `fields.constructor`
+  is the field's value or `undefined`, but `fields.hasOwnProperty` does not exist: use
+  `Object.hasOwn(fields, name)`. Where a framework takes only ordinary objects, pass a copy,
+  `{ ...fields }`.
+- **A token has only the fields that its application lists** (`token_fields`), as they were when it
+  was issued. It keeps a value until it expires, and everyone who has the token can read it. The
+  verifier refuses a token whose `fields` claim holds anything but such values.
+- `introspect` does not give fields. UserInfo does, but the SDK has no method for it. Declaring
+  fields, and setting the ones that only administrators edit, goes through
+  [`request`](#things-to-know) with an administrator's token.
 
 ### Manage groups
 
@@ -474,7 +519,8 @@ the error.
 
 **An error hides what it would repeat of your request.** An answer can come from a proxy or a debugging
 server that repeats the request. When its message or its request ID has one of the values below in it,
-the message is replaced by one that says so, and `requestId` is left out. The path of the call is left out of
+the message is replaced by one that says so, and `requestId` is left out (a value of the body under 16 bytes, but for a client secret, hides
+the ID only when it is all of it). The path of the call is left out of
 an error when it has a value of 16 bytes or more in it, or a shorter one as a whole segment.
 
 - **Which values count:** the credentials in `Authorization` (the token, or the application's
@@ -483,7 +529,8 @@ an error when it has a value of 16 bytes or more in it, or a shorter one as a wh
   `grant_type`, `response_type`, `code_challenge`, `code_challenge_method`, `limit` and `offset`.
 - **So a harmless message can be hidden too, and a short value hides many.** After `request` with the
   body `{"status":"active"}` each message with "active" in it is hidden, and after `{"days":3}` each
-  with a "3".
+  with a "3". In `fields` every value counts, `true` and `false` too, whatever the name of the field: after
+  a registration with a field that is `true`, each message with "true" in it is hidden.
 - **The code can change.** `code` is Chabi's own unless it equals one of these values, contains one of
   16 bytes or more, or cannot be a code (letters, digits, `_`, `.` and `-`, at most 64). An error answer
   then has the code `unexpected`, as one without a code has, and an answer with a 2xx status is read

@@ -1,6 +1,7 @@
 package httpapi_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"strings"
@@ -24,9 +25,11 @@ func TestTokenTooLarge(t *testing.T) {
 	h.expect(h.do("PUT", m.base+"/users/"+uid+"/roles/"+role, adminKey, nil), 204, "")
 	h.expect(h.do("PUT", m.app+"/roles/"+role, adminKey, nil), 204, "")
 
+	// The refusals name neither the user's fields nor their values.
+	h.giveCanaries(strings.TrimPrefix(m.base, "/api/v1/tenants/"), uid)
 	login := M{"email": "ada@example.com", "password": password}
-	h.expect(h.do("POST", "/api/v1/auth/login", m.basic, login), 422, "token_too_large")
-	h.expect(h.do("POST", "/api/v1/auth/refresh", m.basic, M{"refresh_token": refresh}), 422, "token_too_large")
+	tellsNothing(t, h.expect(h.do("POST", "/api/v1/auth/login", m.basic, login), 422, "token_too_large"))
+	tellsNothing(t, h.expect(h.do("POST", "/api/v1/auth/refresh", m.basic, M{"refresh_token": refresh}), 422, "token_too_large"))
 
 	for _, c := range []struct {
 		form  url.Values
@@ -37,7 +40,12 @@ func TestTokenTooLarge(t *testing.T) {
 		{exchange(spa, code), ""},
 	} {
 		form := c.form
-		status, body := h.token(form, c.basic)
+		status, header, raw := h.form("/api/v1/oauth/token", form, c.basic)
+		tellsNothing(t, response{Status: status, Header: header, Raw: string(raw)})
+		var body map[string]any
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Fatal(err)
+		}
 		if status != 400 || len(body) != 2 || body["error"] != "token_too_large" ||
 			!strings.Contains(fmt.Sprint(body["error_description"]), "reduce the roles or permissions") {
 			t.Fatalf("%s: %d %v", form.Get("grant_type"), status, body)

@@ -35,7 +35,7 @@ func (w *world) codeApp() *domain.Application {
 		Name: ptr("code"), Type: ptr(domain.AppPublic), RedirectURIs: ptr([]string{oauthCallback}),
 	}, meta)
 	must(w.t, err)
-	return app
+	return app.Application
 }
 
 func TestOversizeTokenLoginOpensNothing(t *testing.T) {

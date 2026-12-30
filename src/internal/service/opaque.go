@@ -167,7 +167,7 @@ func (s *Service) OPAQUELoginStart(ctx context.Context, app *domain.Application,
 
 // OPAQUELoginFinish is the second step of an OPAQUE sign-in. For a user with
 // MFA, it returns ErrMFARequired, and LoginMFA finishes the sign-in.
-func (s *Service) OPAQUELoginFinish(ctx context.Context, app *domain.Application, loginID string, ke3 []byte, m Meta) (*Tokens, *domain.User, error) {
+func (s *Service) OPAQUELoginFinish(ctx context.Context, app *domain.Application, loginID string, ke3 []byte, m Meta) (*Tokens, *UserView, error) {
 	if s.opaque == nil {
 		return nil, nil, domain.ErrNotFound
 	}
@@ -175,6 +175,7 @@ func (s *Service) OPAQUELoginFinish(ctx context.Context, app *domain.Application
 	if err := s.checkIssuance(app, m); err != nil {
 		return nil, nil, err
 	}
+	m.answersUser = true
 	u, m, err := s.verifyOPAQUE(ctx, app, loginID, ke3, m)
 	if err != nil {
 		return nil, nil, err
@@ -315,7 +316,9 @@ type opaqueRegistration struct {
 	Email    string `json:"e,omitempty"` // sign-up
 	Name     string `json:"n,omitempty"` // sign-up
 	AppID    string `json:"a,omitempty"` // sign-up and reset
-	Expires  int64  `json:"x"`           // Unix milliseconds
+	// Fields are the values sent at sign-up, by the ID of the field.
+	Fields  map[string]json.RawMessage `json:"f,omitempty"`
+	Expires int64                      `json:"x"` // Unix milliseconds
 }
 
 // startRegistration gives reg a new record ID and answers the client's
@@ -333,7 +336,8 @@ func (s *Service) startRegistration(reg opaqueRegistration, owner string, reques
 	if err != nil {
 		return nil, fmt.Errorf("opaque: registration cannot start: %w", err)
 	}
-	raw, err := json.Marshal(reg)
+	// Unescaped, so that the values are sealed as they will be stored.
+	raw, err := exactJSON(reg)
 	if err != nil {
 		return nil, err
 	}
@@ -368,39 +372,52 @@ func (s *Service) finishRegistration(kind, owner, registrationID string, upload 
 		Suite: pake.Suite, Record: record, CreatedAt: now}, nil
 }
 
-// OPAQUESignUpStart is the first step of signing up with OPAQUE. The email
-// and name are checked here, as Register checks them; whether the email is
-// taken is found at the finish. The password never reaches the server, so
+// OPAQUESignUpInput is what a new user sends besides the OPAQUE messages.
+type OPAQUESignUpInput struct {
+	Email string
+	Name  string
+	// Fields are the values of the tenant's fields, as JSON by name.
+	Fields map[string]json.RawMessage
+}
+
+// OPAQUESignUpStart is the first step of signing up with OPAQUE. The email,
+// name and fields are checked here, as Register checks them; whether the email
+// is taken is found at the finish. The password never reaches the server, so
 // its policy is the application's to apply. If the tenant has closed
 // sign-up, this step and the finish are refused with ErrSignUpClosed, so a
 // sign-up started before that cannot end after it.
-func (s *Service) OPAQUESignUpStart(ctx context.Context, app *domain.Application, rawEmail, rawName string, request []byte, m Meta) (*OPAQUERegistration, error) {
+func (s *Service) OPAQUESignUpStart(ctx context.Context, app *domain.Application, in OPAQUESignUpInput, request []byte, m Meta) (*OPAQUERegistration, error) {
 	if s.opaque == nil {
 		return nil, domain.ErrNotFound
 	}
 	if err := s.checkSignUpOpen(ctx, app.TenantID); err != nil {
 		return nil, err
 	}
-	email, name, err := newUserFields(rawEmail, rawName)
+	email, name, err := checkEmailAndName(in.Email, in.Name)
+	if err != nil {
+		return nil, err
+	}
+	_, values, err := s.checkFields(ctx, app.TenantID, in.Fields, editorUser, true)
 	if err != nil {
 		return nil, err
 	}
 	return s.startRegistration(opaqueRegistration{Kind: registerSignUp, TenantID: app.TenantID, AppID: app.ID,
-		UserID: security.NewID(), Email: email, Name: name}, app.ID, request)
+		UserID: security.NewID(), Email: email, Name: name, Fields: values}, app.ID, request)
 }
 
 // OPAQUESignUpFinish creates the user, started for the same application,
 // with the uploaded record as their password. A taken email gets the answer
-// Register gives. The registration_id works once, whatever the email: every
-// finish after the first is refused with invalid_input (or, once the tenant
-// has closed sign-up, ErrSignUpClosed), also after the user changed their
-// email or was deleted. If the first one fails for an internal reason, the
-// caller starts again.
+// Register gives. A value is dropped if its field was deleted since the start,
+// or is now for administrators only. The registration_id works once, whatever
+// the email: every finish after the first is refused with invalid_input (or,
+// once the tenant has closed sign-up, ErrSignUpClosed), also after the user
+// changed their email or was deleted. If the first one fails for an internal
+// reason, the caller starts again.
 //
 // When email verification is required, a new email and a taken one get the
 // same answer (see Register), so nothing in it, and nothing in what a second
 // finish answers, may depend on which it was.
-func (s *Service) OPAQUESignUpFinish(ctx context.Context, app *domain.Application, registrationID string, upload []byte, m Meta) (*domain.User, error) {
+func (s *Service) OPAQUESignUpFinish(ctx context.Context, app *domain.Application, registrationID string, upload []byte, m Meta) (*UserView, error) {
 	if s.opaque == nil {
 		return nil, domain.ErrNotFound
 	}
@@ -414,16 +431,26 @@ func (s *Service) OPAQUESignUpFinish(ctx context.Context, app *domain.Applicatio
 	if reg.TenantID != app.TenantID || reg.UserID == "" {
 		return nil, errBadRegistrationID
 	}
+	// Read before the registration is used up, so that a read that fails costs
+	// nothing. No field is refused here: the start checked them, and a value
+	// that the user may not set any more is dropped.
+	n := &newUser{email: reg.Email, name: reg.Name, hash: rec.PasswordHash(), fields: &fieldSet{}}
+	if len(reg.Fields) > 0 {
+		if n.fields, err = s.declaredFields(ctx, app.TenantID); err != nil {
+			return nil, err
+		}
+		n.values = n.fields.userEditable(reg.Fields)
+	}
 	// Before the email is looked up: a taken one creates no user whose ID
 	// could show that the registration_id was used.
 	if err := s.spendRegistration(ctx, reg); err != nil {
 		return nil, err
 	}
 	// One reading of the clock for both answers, before the email is looked up.
-	u := s.newUser(reg.UserID, app.TenantID, reg.Email, reg.Name, rec.PasswordHash(), false)
+	u := s.newUser(reg.UserID, app.TenantID, n)
 	err = s.insertUser(ctx, u)
 	if errors.Is(err, domain.ErrEmailTaken) && s.opt.RequireEmailVerification {
-		return s.registerTaken(ctx, app, u, m)
+		return s.registerTaken(ctx, app, u, n, m)
 	}
 	if err != nil {
 		return nil, err
@@ -444,9 +471,7 @@ func (s *Service) OPAQUESignUpFinish(ctx context.Context, app *domain.Applicatio
 		}
 		return nil, err
 	}
-	m.ActorType, m.ActorID = "user", u.ID
-	s.audit(ctx, u.TenantID, "user.registered", m, u.ID, map[string]string{"client_id": app.ClientID})
-	s.sendVerification(ctx, u)
+	s.registered(ctx, app, u, n, m)
 	// Storing the record moved the user's updated_at on, which the
 	// compare-and-swap needs. The answer does not say so: the placeholder for
 	// a taken email has no such second write, and a later updated_at would
@@ -454,7 +479,7 @@ func (s *Service) OPAQUESignUpFinish(ctx context.Context, app *domain.Applicatio
 	// placeholder would not do, because the real one varies.
 	answer := *u
 	answer.UpdatedAt = answer.CreatedAt
-	return &answer, nil
+	return userViewFrom(&answer, n.fields.declared)
 }
 
 // spendRegistration uses up the registration_id of a sign-up. Of several

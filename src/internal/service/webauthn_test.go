@@ -67,7 +67,7 @@ func (w *world) setRP(app *domain.Application, id string, origins ...string) {
 	a, err := w.Svc.UpdateApplication(ctx, app.TenantID, app.ID,
 		service.ApplicationInput{WebAuthnRPID: &id, WebAuthnOrigins: &origins}, meta)
 	must(w.t, err)
-	*app = *a
+	*app = *a.Application
 }
 
 // begin starts a registration with the next code.
@@ -622,7 +622,7 @@ func keyInput(token string, st *service.WebAuthnStart, cred []byte) service.Sign
 	return service.SignInInput{MFAToken: token, WebAuthnChallengeID: st.ChallengeID, WebAuthnCredential: cred}
 }
 
-func (w *mfaWorld) finishLogin(token string, st *service.WebAuthnStart, cred []byte) (*service.Tokens, *domain.User, error) {
+func (w *mfaWorld) finishLogin(token string, st *service.WebAuthnStart, cred []byte) (*service.Tokens, *service.UserView, error) {
 	return w.Svc.LoginSecondStep(ctx, w.app, keyInput(token, st, cred), meta)
 }
 
@@ -806,7 +806,7 @@ func TestWebAuthnNeedsMFAToken(t *testing.T) {
 			other, _, err := w.Svc.CreateApplication(ctx, w.tenant.ID, service.ApplicationInput{Name: ptr("other"),
 				WebAuthnRPID: ptr(rpID), WebAuthnOrigins: &[]string{rpOrigin}}, meta)
 			must(t, err)
-			bad, _ := w.mfaRequired(other)
+			bad, _ := w.mfaRequired(other.Application)
 			return bad, true
 		},
 		"password_changed": func(w *webauthnWorld, token string) (string, bool) {
@@ -938,8 +938,8 @@ func TestWebAuthnChallengeIsBound(t *testing.T) {
 		other, _, err := w.Svc.CreateApplication(ctx, w.tenant.ID, service.ApplicationInput{Name: ptr("other"),
 			WebAuthnRPID: ptr(rpID), WebAuthnOrigins: &[]string{rpOrigin}}, meta)
 		must(t, err)
-		otherToken, _ := w.mfaRequired(other)
-		st := w.startLogin(other, otherToken)
+		otherToken, _ := w.mfaRequired(other.Application)
+		st := w.startLogin(other.Application, otherToken)
 		_, _, err = w.finishLogin(w.challenge(), st, assertion(st, "key-1", 0))
 		wantErr(t, err, domain.ErrInvalidWebAuthnCredential)
 	})
@@ -1276,7 +1276,7 @@ func TestWebAuthnAuthorize(t *testing.T) {
 	if mfaDetails(t, err)["webauthn"] != "true" {
 		t.Fatal("the authorization request must offer the key")
 	}
-	st := w.startLogin(app, token)
+	st := w.startLogin(app.Application, token)
 	in := keyInput(token, st, assertion(st, "key-1", 0))
 
 	// A request that fails its checks uses nothing up.
@@ -1292,7 +1292,7 @@ func TestWebAuthnAuthorize(t *testing.T) {
 
 	res, err = w.Svc.AuthorizeUser(ctx, req, in, origin, meta)
 	must(t, err)
-	tok, scope, err := w.Svc.ExchangeCode(ctx, app, res.Code, req.RedirectURI, verifier, meta)
+	tok, scope, err := w.Svc.ExchangeCode(ctx, app.Application, res.Code, req.RedirectURI, verifier, meta)
 	must(t, err)
 	if tok.IDToken == "" || scope != "openid" || res.State != "s" || w.sessions() != before+1 {
 		t.Fatal("the key must complete the sign-in")

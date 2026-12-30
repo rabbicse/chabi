@@ -69,7 +69,7 @@ func (r *resolver) GroupMembers(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	return newConnection(items, newUser, info, pg), nil
+	return newConnection(items, newAdminUser, info, pg), nil
 }
 
 func (r *resolver) UserGroups(ctx context.Context, args struct{ TenantID, UserID graphql.ID }) (*[]*group, error) {

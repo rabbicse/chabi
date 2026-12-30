@@ -10,11 +10,13 @@
  */
 import { ChabiUnavailableError, markTokenUsedUp } from "./errors.js";
 import type { ClientOptions } from "./client.js";
+import { readFields, writeFields } from "./fields.js";
 import { assertFunction, createHttp } from "./http.js";
 import type { Http } from "./http.js";
 import { randomToken, sameString } from "./pkce.js";
 import type { Pkce } from "./pkce.js";
-import type { Authorization, Introspection, MfaEnrollment, Profile, Tokens, User } from "./types.js";
+import { isClientSecret } from "./secrets.js";
+import type { Authorization, Introspection, MfaEnrollment, Profile, ProfileUpdate, SignUpField, Tokens, User, UserFieldsInput } from "./types.js";
 
 /**
  * How a client says which application it is: it gets the body of a call and returns the
@@ -59,17 +61,12 @@ export function connect(options: ClientOptions): { http: Http; issuer: string; c
   return { http, issuer, clientId };
 }
 
-/** The names Chabi reads a client secret by (the second on the single sign-on routes), and each in camelCase. */
-const SECRET_NAMES: readonly string[] = ["CLIENT_SECRET", "SIGN_IN_CLIENT_SECRET", "CLIENTSECRET", "SIGNINCLIENTSECRET"];
-
 /**
- * Whether Chabi would read a client secret from this body. Go matches the members of a
- * JSON object without regard to case, by Unicode folding (so U+017F, the long s, is an
- * s); toUpperCase folds at least as much for these names.
+ * Whether Chabi would read a client secret from this body.
  */
 export function namesClientSecret(body: unknown): boolean {
   if (typeof body !== "object" || body === null) return false;
-  return Object.keys(body).some((name) => SECRET_NAMES.includes(name.toUpperCase()));
+  return Object.keys(body).some((name) => isClientSecret(name));
 }
 
 // ---- answers ----
@@ -133,11 +130,14 @@ function deviceOf(raw: Record<string, unknown>): { id: string; token?: string } 
 
 export function toUser(answer: unknown): User {
   const raw = objectOf(answer, "the user");
+  const fields = readFields(raw["fields"]);
+  if (fields === undefined) throw invalid("fields");
   return {
     id: text(raw, "id"),
     email: text(raw, "email"),
     name: optionalText(raw, "name") ?? "",
     emailVerified: raw["email_verified"] === true,
+    fields,
     raw,
   };
 }
@@ -145,6 +145,19 @@ export function toUser(answer: unknown): User {
 export function toProfile(answer: unknown): Profile {
   const user = toUser(answer);
   return { ...user, roles: texts(user.raw, "roles"), permissions: texts(user.raw, "permissions") };
+}
+
+export function toSignUpFields(answer: unknown): SignUpField[] {
+  if (!Array.isArray(answer)) throw invalid("the list");
+  return answer.map((entry) => {
+    const raw = objectOf(entry, "the field");
+    const maxLength = optionalCount(raw, "max_length");
+    if (maxLength === undefined) throw invalid("max_length");
+    const requiredAtSignUp = raw["required_at_sign_up"];
+    // A form that takes a missing one for "no" would leave out what Chabi then asks for.
+    if (typeof requiredAtSignUp !== "boolean") throw invalid("required_at_sign_up");
+    return { name: text(raw, "name"), label: text(raw, "label"), type: text(raw, "type"), options: texts(raw, "options"), maxLength, requiredAtSignUp, raw };
+  });
 }
 
 /** `now` is the client's clock, in milliseconds, when the answer arrived. */
@@ -246,6 +259,11 @@ function putFlag(body: Record<string, unknown>, member: string, value: unknown, 
   body[member] = value;
 }
 
+function putFields(body: Record<string, unknown>, given: unknown): void {
+  const fields = given === undefined ? undefined : writeFields(given);
+  if (fields !== undefined) body["fields"] = fields;
+}
+
 export function input(value: unknown): Record<string, unknown> {
   if (typeof value !== "object" || value === null) throw new TypeError("the call takes an object");
   return value as Record<string, unknown>;
@@ -271,6 +289,8 @@ const ENROLL = route("POST", "/api/v1/auth/login/mfa/enroll");
 const REFRESH = route("POST", "/api/v1/auth/refresh");
 const LOGOUT = route("POST", "/api/v1/auth/logout");
 const PROFILE = route("GET", "/api/v1/users/me");
+const UPDATE_PROFILE = route("PATCH", "/api/v1/users/me");
+const SIGN_UP_FIELDS = route("GET", "/api/v1/auth/sign-up-fields");
 const INTROSPECT = route("POST", "/api/v1/auth/introspect");
 const AUTHORIZE = route("POST", "/api/v1/oauth/authorize");
 const TOKEN = route("POST", "/api/v1/oauth/token");
@@ -291,7 +311,7 @@ export const LIST_USER_GROUPS = route("GET", "/api/v1/tenants/{tenant_id}/users/
 
 /** Every route an operation calls (`request` takes its own). A test looks each one up in src/api/openapi.yaml. */
 export const ROUTES: readonly Route[] = Object.freeze([
-  REGISTER, LOGIN, LOGIN_MFA, ENROLL, REFRESH, LOGOUT, PROFILE, INTROSPECT, AUTHORIZE, TOKEN,
+  REGISTER, LOGIN, LOGIN_MFA, ENROLL, REFRESH, LOGOUT, PROFILE, UPDATE_PROFILE, SIGN_UP_FIELDS, INTROSPECT, AUTHORIZE, TOKEN,
   CREATE_GROUP, LIST_GROUPS, GET_GROUP, UPDATE_GROUP, DELETE_GROUP, LIST_GROUP_ROLES, ASSIGN_GROUP_ROLE,
   UNASSIGN_GROUP_ROLE, LIST_GROUP_MEMBERS, ADD_GROUP_MEMBER, REMOVE_GROUP_MEMBER, LIST_USER_GROUPS,
 ]);
@@ -325,10 +345,11 @@ export class AuthApi {
     return this.#http.call<T>(...route, { body: identified.body, authorization: identified.authorization, headers: extra?.headers });
   }
 
-  async register(given: { email: string; password: string; name?: string }, extra?: CallExtra): Promise<User> {
+  async register(given: { email: string; password: string; name?: string; fields?: UserFieldsInput }, extra?: CallExtra): Promise<User> {
     const from = input(given);
     const body: Record<string, unknown> = { email: need(from["email"], "email"), password: need(from["password"], "password") };
     putText(body, "name", from["name"], "name");
+    putFields(body, from["fields"]);
     return toUser(await this.#post(REGISTER, body, extra));
   }
 
@@ -372,6 +393,23 @@ export class AuthApi {
 
   async profile(accessToken: string, extra?: CallExtra): Promise<Profile> {
     return toProfile(await this.#http.call(...PROFILE, { bearer: need(accessToken, "accessToken"), headers: extra?.headers }));
+  }
+
+  async updateProfile(accessToken: string, given: ProfileUpdate, extra?: CallExtra): Promise<Profile> {
+    const bearer = need(accessToken, "accessToken");
+    const from = input(given);
+    const body: Record<string, unknown> = {};
+    putText(body, "name", from["name"], "name");
+    putFields(body, from["fields"]);
+    return toProfile(await this.#http.call(...UPDATE_PROFILE, { body, bearer, headers: extra?.headers }));
+  }
+
+  async signUpFields(extra?: CallExtra): Promise<SignUpField[]> {
+    // A GET has no body, so what would be in one goes into the query: the client ID of a public
+    // application. A confidential one is in the header, and never in a URL.
+    const query = new URLSearchParams(this.#identify({}).body as Record<string, string>).toString();
+    const [method, path] = SIGN_UP_FIELDS;
+    return toSignUpFields(await this.request(method, query === "" ? path : `${path}?${query}`, {}, extra));
   }
 
   /**

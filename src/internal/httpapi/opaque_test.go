@@ -88,11 +88,20 @@ type opaqueHarness struct {
 
 func newOPAQUEHarness(t *testing.T, on bool, mod func(*httpapi.Config)) *opaqueHarness {
 	t.Helper()
+	return newOPAQUEHarnessWith(t, on, nil, mod)
+}
+
+// newOPAQUEHarnessWith is newOPAQUEHarness with more service options.
+func newOPAQUEHarnessWith(t *testing.T, on bool, opt func(*service.Options), mod func(*httpapi.Config)) *opaqueHarness {
+	t.Helper()
 	st := &auditStore{Store: memory.New()}
 	env := testutil.NewEnv(t, st, func(o *service.Options) {
 		o.MFAKey = strings.Repeat("m", 32)
 		if on {
 			o.OPAQUE, o.OPAQUEKey = stubPake{}, bytes.Repeat([]byte{7}, 32)
+		}
+		if opt != nil {
+			opt(o)
 		}
 	})
 	h := &opaqueHarness{harness: &harness{t: t, env: env}, logs: &logBuffer{}, audits: st, seen: map[string][]string{}}

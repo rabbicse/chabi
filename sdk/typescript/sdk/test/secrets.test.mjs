@@ -45,6 +45,12 @@ function assertClean(error, ...markers) {
   }
 }
 
+/** The cases below whose secret is in a body and under 16 bytes. */
+const SHORT = new Set([
+  "an MFA code", "a code that is a number", "a member this SDK does not know", "a member further in", "JSON text of the caller",
+  "a password beside a description", "a password beside half of a pair",
+]);
+
 test("a message or a request ID that repeats a secret of the request is not shown", async () => {
   const cases = {
     "a bearer token with its scheme": [bearer, `Bearer ${TOKEN}`],
@@ -81,7 +87,10 @@ test("a message or a request ID that repeats a secret of the request is not show
   for (const [name, [request, echo]] of Object.entries(cases)) {
     for (const error of await errors(request, 400, "invalid_input", `read ${echo}: no`)) {
       assert.ok(error instanceof ChabiApiError, `${name}: ${error}`);
-      assert.deepEqual([error.code, error.message, error.requestId], ["invalid_input", HIDDEN, undefined], name);
+      // A short secret of a body may well be a part of a good request ID, and is compared with the whole of it.
+      const short = SHORT.has(name);
+      assert.deepEqual([error.code, error.message, error.requestId], ["invalid_input", HIDDEN, short ? `read ${echo}: no` : undefined], name);
+      if (short) continue;
       assertClean(error, "MARKER", "493817", BASIC);
     }
   }
@@ -128,4 +137,32 @@ test("a path that holds a secret of the request is not shown", async () => {
     }
   }
   assert.match((await answered(["GET", "/a/b", { bearer: TOKEN }], 500, "")).message, /^GET \/a\/b: /);
+});
+
+test("a request ID is hidden for a short secret of the body only when it is all of it", async () => {
+  const at15 = "0123456789abcde";
+  const at16 = `${at15}f`;
+  const idFor = async (request, id) => (await errors(request, 400, "invalid_input", id)).map((error) => error.requestId);
+  for (const [name, request, id, shown] of [
+    ["15 bytes, a part", post({ password: at15 }), `req-${at15}`, true],
+    ["15 bytes, all of it", post({ password: at15 }), at15.toUpperCase(), false],
+    ["15 bytes, all of it, percent-encoded", post({ password: "a/b" }), "a%2Fb", false],
+    ["15 bytes in a form, a part", form("code", at15), `req-${at15}`, true],
+    ["15 bytes in a form, all of it", form("code", at15), at15, false],
+    ["16 bytes, a part", post({ password: at16 }), `req-${at16}`, false],
+    ["16 bytes in a form, a part", form("code", at16), `req-${at16}`, false],
+    ["8 letters of 2 bytes, a part", post({ password: "\u00e9".repeat(8) }), `req-${"\u00e9".repeat(8)}`, false],
+    // These keep the older rule: a part is enough, however short.
+    ["a short bearer token", ["GET", "/x", { bearer: "abc123" }], "req-abc123", false],
+    ["a short client secret", ["POST", "/x", { authorization: `Basic ${Buffer.from("app:s3cr3t").toString("base64")}` }], "req-s3cr3t", false],
+    ["a short value of the query", get("/x?token=abc123"), "req-abc123", false],
+    ...["client_secret", "Client_Secret", "clientSecret", "sign_in_client_secret", "client_\u017fecret"].flatMap((name) => [
+      [`a short ${name}`, post({ [name]: "s3cr3t" }), "req-s3cr3t", false],
+      [`a short ${name} in a form`, form(name, "s3cr3t"), "req-s3cr3t", false],
+    ]),
+    ["a short client secret further in", post({ a: [{ client_secret: "s3cr3t" }] }), "req-s3cr3t", false],
+    ["a user field of that name", post({ fields: { client_secret: "s3cr3t" } }), "req-s3cr3t", true],
+  ]) {
+    assert.deepEqual(await idFor(request, id), shown ? [id, id] : [undefined, undefined], name);
+  }
 });

@@ -23,6 +23,11 @@ type AuthServiceClient interface {
 	// PERMISSION_DENIED "sign_up_closed", for any address, when the tenant has
 	// closed sign-up (sign_up, see TenantPolicy).
 	Register(ctx context.Context, in *RegisterRequest, opts ...grpc.CallOption) (*RegisterResponse, error)
+	// ListSignUpFields lists the user fields that users of the application's
+	// tenant fill in themselves (edit "user"), oldest first, for a sign-up form.
+	// Use the application's credentials as for Register. The list is the same
+	// while the tenant has closed sign-up.
+	ListSignUpFields(ctx context.Context, in *ListSignUpFieldsRequest, opts ...grpc.CallOption) (*ListSignUpFieldsResponse, error)
 	// Login checks an email and password and opens a session.
 	//
 	// A wrong email and a wrong password give the same answer
@@ -250,6 +255,15 @@ func (c *authServiceClient) Register(ctx context.Context, in *RegisterRequest, o
 	return out, nil
 }
 
+func (c *authServiceClient) ListSignUpFields(ctx context.Context, in *ListSignUpFieldsRequest, opts ...grpc.CallOption) (*ListSignUpFieldsResponse, error) {
+	out := new(ListSignUpFieldsResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AuthService/ListSignUpFields", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *authServiceClient) Login(ctx context.Context, in *LoginRequest, opts ...grpc.CallOption) (*LoginResponse, error) {
 	out := new(LoginResponse)
 	err := c.cc.Invoke(ctx, "/chabi.v1.AuthService/Login", in, out, opts...)
@@ -448,6 +462,11 @@ type AuthServiceServer interface {
 	// PERMISSION_DENIED "sign_up_closed", for any address, when the tenant has
 	// closed sign-up (sign_up, see TenantPolicy).
 	Register(context.Context, *RegisterRequest) (*RegisterResponse, error)
+	// ListSignUpFields lists the user fields that users of the application's
+	// tenant fill in themselves (edit "user"), oldest first, for a sign-up form.
+	// Use the application's credentials as for Register. The list is the same
+	// while the tenant has closed sign-up.
+	ListSignUpFields(context.Context, *ListSignUpFieldsRequest) (*ListSignUpFieldsResponse, error)
 	// Login checks an email and password and opens a session.
 	//
 	// A wrong email and a wrong password give the same answer
@@ -665,6 +684,9 @@ type UnimplementedAuthServiceServer struct {
 func (UnimplementedAuthServiceServer) Register(context.Context, *RegisterRequest) (*RegisterResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method Register not implemented")
 }
+func (UnimplementedAuthServiceServer) ListSignUpFields(context.Context, *ListSignUpFieldsRequest) (*ListSignUpFieldsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListSignUpFields not implemented")
+}
 func (UnimplementedAuthServiceServer) Login(context.Context, *LoginRequest) (*LoginResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method Login not implemented")
 }
@@ -754,6 +776,24 @@ func _AuthService_Register_Handler(srv interface{}, ctx context.Context, dec fun
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(AuthServiceServer).Register(ctx, req.(*RegisterRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AuthService_ListSignUpFields_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListSignUpFieldsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).ListSignUpFields(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AuthService/ListSignUpFields",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuthServiceServer).ListSignUpFields(ctx, req.(*ListSignUpFieldsRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1146,6 +1186,10 @@ var AuthService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Register",
 			Handler:    _AuthService_Register_Handler,
+		},
+		{
+			MethodName: "ListSignUpFields",
+			Handler:    _AuthService_ListSignUpFields_Handler,
 		},
 		{
 			MethodName: "Login",

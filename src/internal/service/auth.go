@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sort"
 	"strings"
@@ -179,6 +180,8 @@ type RegisterInput struct {
 	Email    string
 	Password string
 	Name     string
+	// Fields are the values of the tenant's fields, as JSON by name.
+	Fields map[string]json.RawMessage
 }
 
 // Register creates a user in the application's tenant.
@@ -193,34 +196,44 @@ type RegisterInput struct {
 // verification the caller learns of the conflict (ErrEmailTaken): an
 // unverified address proves nothing about its owner, so there is no inbox to
 // move the answer to.
-func (s *Service) Register(ctx context.Context, app *domain.Application, in RegisterInput, m Meta) (*domain.User, error) {
+func (s *Service) Register(ctx context.Context, app *domain.Application, in RegisterInput, m Meta) (*UserView, error) {
 	if err := s.checkSignUpOpen(ctx, app.TenantID); err != nil {
 		return nil, err
 	}
-	u, err := s.newPasswordUser(ctx, app.TenantID, in.Email, in.Password, in.Name, false)
+	n, err := s.checkNewUser(ctx, app.TenantID, in, editorUser)
 	if err != nil {
 		return nil, err
 	}
+	// One reading of the clock for both answers, before the email is looked up.
+	u := s.newUser(security.NewID(), app.TenantID, n)
 	err = s.insertUser(ctx, u)
 	if errors.Is(err, domain.ErrEmailTaken) && s.opt.RequireEmailVerification {
-		return s.registerTaken(ctx, app, u, m)
+		return s.registerTaken(ctx, app, u, n, m)
 	}
 	if err != nil {
 		return nil, err
 	}
+	s.registered(ctx, app, u, n, m)
+	return userViewFrom(u, n.fields.declared)
+}
+
+// registered audits a sign-up and sends the verification email.
+func (s *Service) registered(ctx context.Context, app *domain.Application, u *domain.User, n *newUser, m Meta) {
 	m.ActorType, m.ActorID = "user", u.ID
-	s.audit(ctx, u.TenantID, "user.registered", m, u.ID, map[string]string{"client_id": app.ClientID})
+	s.audit(ctx, u.TenantID, "user.registered", m, u.ID,
+		auditFields(map[string]string{"client_id": app.ClientID}, n.fields.names(n.values)))
 	s.sendVerification(ctx, u)
-	return u, nil
 }
 
 // registerTaken handles a registration for an address that has an account.
 // The input was fully validated (and the password hashed, or the OPAQUE
 // upload checked) before the conflict was found, so the work done matches a
-// real sign-up. u is the user that could not be stored. The answer is made
-// from it, with the times it already had: a time read here, after the lookup
-// and the audit event, would lie later in the request than that of a new user.
-func (s *Service) registerTaken(ctx context.Context, app *domain.Application, u *domain.User, m Meta) (*domain.User, error) {
+// real sign-up. u is the user that could not be stored, made from n. The answer
+// is made from it, with the values that were sent and the times it already had:
+// a time read here, after the lookup and the audit event, would lie later in the
+// request than that of a new user. The values of the account's owner are neither
+// read nor changed.
+func (s *Service) registerTaken(ctx context.Context, app *domain.Application, u *domain.User, n *newUser, m Meta) (*UserView, error) {
 	existing, err := s.store.GetUserByEmail(ctx, app.TenantID, u.Email)
 	if err != nil {
 		return nil, err
@@ -237,24 +250,24 @@ func (s *Service) registerTaken(ctx context.Context, app *domain.Application, u 
 		s.deliver(ctx, mailer.Message{To: existing.Email, Subject: "You already have an account", Body: body})
 	}
 	s.audit(ctx, app.TenantID, "user.register.duplicate", m, existing.ID, map[string]string{"client_id": app.ClientID})
-	return &domain.User{ID: security.NewID(), TenantID: u.TenantID, Email: u.Email, Name: u.Name,
-		Status: u.Status, CreatedAt: u.CreatedAt, UpdatedAt: u.CreatedAt}, nil
+	return userViewFrom(&domain.User{ID: security.NewID(), TenantID: u.TenantID, Email: u.Email, Name: u.Name,
+		Status: u.Status, CreatedAt: u.CreatedAt, UpdatedAt: u.CreatedAt, Fields: u.Fields}, n.fields.declared)
 }
 
-func (s *Service) createUser(ctx context.Context, tenantID, rawEmail, password, rawName string, verified bool) (*domain.User, error) {
-	u, err := s.newPasswordUser(ctx, tenantID, rawEmail, password, rawName, verified)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.insertUser(ctx, u); err != nil {
-		return nil, err
-	}
-	return u, nil
+// newUser is what a new user is made of, already checked.
+type newUser struct {
+	email, name string
+	hash        string // the password hash, or an OPAQUE record's marker; "" for none
+	verified    bool
+	values      map[string]json.RawMessage // by the ID of the field
+	fields      *fieldSet                  // what values were checked against
 }
 
-// newPasswordUser checks the input and hashes the password. It stores nothing.
-func (s *Service) newPasswordUser(ctx context.Context, tenantID, rawEmail, password, rawName string, verified bool) (*domain.User, error) {
-	email, err := normalizeEmail(rawEmail)
+// checkNewUser checks everything about a new user with a password, in the order
+// name, email, password, fields, and hashes the password. Nothing is looked up
+// about the address, so an error does not tell whether it has an account.
+func (s *Service) checkNewUser(ctx context.Context, tenantID string, in RegisterInput, by fieldEditor) (*newUser, error) {
+	email, name, err := checkEmailAndName(in.Email, in.Name)
 	if err != nil {
 		return nil, err
 	}
@@ -262,39 +275,48 @@ func (s *Service) newPasswordUser(ctx context.Context, tenantID, rawEmail, passw
 	if err != nil {
 		return nil, err
 	}
-	if err := s.validatePassword(password, email, p.PasswordMinLength); err != nil {
+	if err := s.validatePassword(in.Password, email, p.PasswordMinLength); err != nil {
 		return nil, err
 	}
-	email, name, err := newUserFields(email, rawName)
+	fields, values, err := s.checkFields(ctx, tenantID, in.Fields, by, by == editorUser)
 	if err != nil {
 		return nil, err
 	}
-	hash, err := s.hasher.Hash(password)
+	hash, err := s.hasher.Hash(in.Password)
 	if err != nil {
 		return nil, err
 	}
-	return s.newUser(security.NewID(), tenantID, email, name, hash, verified), nil
+	return &newUser{email: email, name: name, hash: hash, values: values, fields: fields}, nil
 }
 
-// newUserFields checks the email and name of a new user, as every way of
+// checkEmailAndName checks the email and name of a new user, as every way of
 // signing up does.
-func newUserFields(rawEmail, rawName string) (email, name string, err error) {
-	if email, err = normalizeEmail(rawEmail); err != nil {
+func checkEmailAndName(rawEmail, rawName string) (email, name string, err error) {
+	if name, err = validateDisplayName("name", rawName, false); err != nil {
 		return "", "", err
 	}
-	if name, err = validateDisplayName("name", rawName, false); err != nil {
+	if email, err = normalizeEmail(rawEmail); err != nil {
 		return "", "", err
 	}
 	return email, name, nil
 }
 
-// newUser is a new user with the given ID and a password hash that is already
-// made, created now. It stores nothing. The email and name must have passed
-// newUserFields.
-func (s *Service) newUser(id, tenantID, email, name, hash string, verified bool) *domain.User {
+// newUser is n as a new user with the given ID, created now. It stores nothing.
+// Sign-up calls it before the address is looked up, for a new address and a
+// taken one alike.
+func (s *Service) newUser(id, tenantID string, n *newUser) *domain.User {
 	now := s.now()
-	return &domain.User{ID: id, TenantID: tenantID, Email: email, Name: name, PasswordHash: hash,
-		Status: domain.StatusActive, EmailVerified: verified, CreatedAt: now, UpdatedAt: now}
+	return &domain.User{ID: id, TenantID: tenantID, Email: n.email, Name: n.name, PasswordHash: n.hash,
+		Status: domain.StatusActive, EmailVerified: n.verified, CreatedAt: now, UpdatedAt: now, Fields: n.values}
+}
+
+// createUser stores n as a new user with the given ID.
+func (s *Service) createUser(ctx context.Context, id, tenantID string, n *newUser) (*domain.User, error) {
+	u := s.newUser(id, tenantID, n)
+	if err := s.insertUser(ctx, u); err != nil {
+		return nil, err
+	}
+	return u, nil
 }
 
 // insertUser stores a new user. Any conflict, of the email or the ID, is
@@ -309,12 +331,13 @@ func (s *Service) insertUser(ctx context.Context, u *domain.User) error {
 
 // Login verifies credentials and opens a session. For a user with MFA, it
 // returns ErrMFARequired instead, and LoginMFA finishes the sign-in.
-func (s *Service) Login(ctx context.Context, app *domain.Application, rawEmail, password string, m Meta) (*Tokens, *domain.User, error) {
+func (s *Service) Login(ctx context.Context, app *domain.Application, rawEmail, password string, m Meta) (*Tokens, *UserView, error) {
 	// Before the password: with a bad proof a right and a wrong one must not
 	// be answered differently.
 	if err := s.checkIssuance(app, m); err != nil {
 		return nil, nil, err
 	}
+	m.answersUser = true
 	u, m, err := s.verifyCredentials(ctx, app, rawEmail, password, m)
 	if err != nil {
 		return nil, nil, err
@@ -323,12 +346,20 @@ func (s *Service) Login(ctx context.Context, app *domain.Application, rawEmail, 
 }
 
 // signIn opens a session for a user who has completed every sign-in step.
-func (s *Service) signIn(ctx context.Context, app *domain.Application, u *domain.User, m Meta) (*Tokens, *domain.User, error) {
+func (s *Service) signIn(ctx context.Context, app *domain.Application, u *domain.User, m Meta) (*Tokens, *UserView, error) {
 	// Before the proof is recorded: a sign-in refused for its size writes
 	// nothing but its audit event.
 	g, err := s.checkTokenFits(ctx, app, u, m.authMethods, m.grants, m)
 	if err != nil {
 		return nil, nil, err
+	}
+	// The step that completed the sign-in has made the view already, before it
+	// recorded anything, unless its caller did not set answersUser.
+	view := m.view
+	if view == nil {
+		if view, err = s.userView(ctx, u); err != nil {
+			return nil, nil, err
+		}
 	}
 	// Before a session is opened. The entry points have already refused a
 	// proof that is missing or does not verify, so what is left is mostly a
@@ -344,6 +375,7 @@ func (s *Service) signIn(ctx context.Context, app *domain.Application, u *domain
 	if err != nil {
 		return nil, nil, err
 	}
+	view.signedIn(u) // a sign-in that skipped MFA is recorded only now
 	tokens, err := s.issueTokens(ctx, app, u, sess, m, "", g)
 	if err != nil {
 		return nil, nil, err
@@ -354,7 +386,7 @@ func (s *Service) signIn(ctx context.Context, app *domain.Application, u *domain
 		md["method"] = m.method
 	}
 	s.audit(ctx, u.TenantID, "user.login.succeeded", m, u.ID, s.bindingMetadata(ctx, md, m, tokens))
-	return tokens, u, nil
+	return tokens, view, nil
 }
 
 // verifyCredentials is the first step of every password sign-in: lockout,
@@ -499,6 +531,9 @@ func (s *Service) afterFirstFactor(ctx context.Context, app *domain.Application,
 		if err := fits(f.authMethod()); err != nil {
 			return nil, m, err
 		}
+		if err := s.prepareView(ctx, u, &m); err != nil {
+			return nil, m, err
+		}
 		if err := s.recordSignIn(ctx, u, f, now); err != nil {
 			return nil, m, err
 		}
@@ -514,6 +549,13 @@ func (s *Service) afterFirstFactor(ctx context.Context, app *domain.Application,
 		if err := fits(f.authMethod(), domain.AuthWebAuthn); err != nil {
 			return nil, m, err
 		}
+		// Before the count is reset: the skip completes the sign-in.
+		device := s.trustedDevice(ctx, app, u, mfa, m)
+		if device != "" {
+			if err := s.prepareView(ctx, u, &m); err != nil {
+				return nil, m, err
+			}
+		}
 		// After the password, this resets only the count of wrong
 		// passwords. Wrong codes have their own count, which a password
 		// cannot reset. They have not signed in yet, so the last sign-in
@@ -521,7 +563,6 @@ func (s *Service) afterFirstFactor(ctx context.Context, app *domain.Application,
 		if err := s.firstFactorPassed(ctx, u, f); err != nil {
 			return nil, m, err
 		}
-		device := s.trustedDevice(ctx, app, u, mfa, m)
 		if device == "" {
 			return nil, m, s.requireMFA(ctx, app, u, mfa, f)
 		}
@@ -553,6 +594,9 @@ func (s *Service) afterFirstFactor(ctx context.Context, app *domain.Application,
 			return nil, m, err
 		}
 		return nil, m, s.requireEnrollment(app, u, f)
+	}
+	if err := s.prepareView(ctx, u, &m); err != nil {
+		return nil, m, err
 	}
 	if err := s.recordSignIn(ctx, u, f, now); err != nil {
 		return nil, m, err
@@ -662,7 +706,7 @@ func (s *Service) issueTokens(ctx context.Context, app *domain.Application, u *d
 		return nil, err
 	}
 	if g == nil {
-		if g, err = s.grantsOf(ctx, u); err != nil {
+		if g, err = s.grantsOf(ctx, app, u); err != nil {
 			return nil, err
 		}
 	}
@@ -739,8 +783,9 @@ func (s *Service) Refresh(ctx context.Context, app *domain.Application, refreshT
 		if err := s.checkIssuanceKey(app, m, live.DPoPJKT); err != nil {
 			return nil, err
 		}
-		// So is one whose access token would be too long: it works again once
-		// the user's roles are reduced. The size is not checked again after
+		// So is one whose access token would be too long, or whose user, roles or
+		// fields cannot be read: it works again once that is over, for example
+		// when the user's roles are reduced. The size is not checked again after
 		// consuming: the token is made from the grants checked here.
 		if g, err = s.refreshGrants(ctx, app, liveSess, m); err != nil {
 			return nil, err
@@ -839,11 +884,19 @@ func (s *Service) liveRefreshToken(ctx context.Context, app *domain.Application,
 
 // refreshGrants refuses a refresh of the live session sess if its user's
 // access token would be too long. It changes nothing, but audits that refusal.
-// Anything else, a read error included, is no error, and Refresh goes on
-// exactly as it would without it. The grants are those it checked, or nil.
+// A failed read of the user, their roles or their fields is an error too, so
+// that it does not cost the token; one of the shared sign-in is not. For
+// anything else Refresh goes on exactly as it would without it. The grants are
+// those it checked, or nil.
 func (s *Service) refreshGrants(ctx context.Context, app *domain.Application, sess *domain.Session, m Meta) (*grants, error) {
 	u, err := s.store.GetUser(ctx, sess.TenantID, sess.UserID)
-	if err != nil || u.Status != domain.StatusActive {
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if u.Status != domain.StatusActive {
 		return nil, nil
 	}
 	// A session whose shared sign-in has ended is unusable whatever its size:
@@ -851,11 +904,7 @@ func (s *Service) refreshGrants(ctx context.Context, app *domain.Application, se
 	if s.checkSSOLink(ctx, sess) != nil {
 		return nil, nil
 	}
-	g, err := s.checkTokenFits(ctx, app, u, sess.AuthMethods, nil, m)
-	if errors.Is(err, domain.ErrTokenTooLarge) {
-		return nil, err
-	}
-	return g, nil
+	return s.checkTokenFits(ctx, app, u, sess.AuthMethods, nil, m)
 }
 
 // Logout revokes the session a refresh token belongs to. It always succeeds,

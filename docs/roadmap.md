@@ -47,6 +47,9 @@ for a date. Items move to the [changelog](../CHANGELOG.md) when they ship.
   with ES256 are in place (new, not independently reviewed). Still missing: nonces from the
   server, binding an authorization code to the key (`dpop_jkt`), other algorithms, support in
   the SDKs and the examples, and an independent review.
+- **More for user fields.** [User fields](user-fields.md) are in place (new, not independently
+  reviewed). Still missing: types other than string, integer and boolean, asking for required
+  fields at a sign-up through a provider, finding users by a value, and an independent review.
 
 ## After that
 

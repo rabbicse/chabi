@@ -323,13 +323,13 @@ func newSSOWorldOn(t *testing.T, base store.Store, mod func(*service.Options)) *
 	st := &ssoStore{Store: base}
 	w := &ssoWorld{world: &world{Env: testutil.NewEnv(t, st, mod), t: t}, st: st}
 	w.tenant, w.app, w.secret = w.newTenant("acme")
-	var err error
-	w.signIn, _, err = w.Svc.CreateApplication(ctx, w.tenant.ID, service.ApplicationInput{Name: ptr("sign-in"),
+	signIn, _, err := w.Svc.CreateApplication(ctx, w.tenant.ID, service.ApplicationInput{Name: ptr("sign-in"),
 		RedirectURIs: &[]string{"https://login.example.com/cb"}}, meta)
 	must(t, err)
-	w.target, _, err = w.Svc.CreateApplication(ctx, w.tenant.ID, service.ApplicationInput{Name: ptr("b"),
+	target, _, err := w.Svc.CreateApplication(ctx, w.tenant.ID, service.ApplicationInput{Name: ptr("b"),
 		Type: ptr(domain.AppPublic), RedirectURIs: &[]string{ssoRedirect}}, meta)
 	must(t, err)
+	w.signIn, w.target = signIn.Application, target.Application
 	must(t, w.Svc.SetTenantSSOApplication(ctx, w.tenant.ID, w.signIn.ID, meta))
 	must(t, w.Svc.SetApplicationSSO(ctx, w.tenant.ID, w.target.ID, true, meta))
 	w.user = w.register("ada@example.com")

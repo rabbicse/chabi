@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -505,6 +506,97 @@ func TestLiveTheSetUpOfMFAThatATenantRequires(t *testing.T) {
 	}
 	replaced := must(session.ReplaceAccessToken(t.Context(), tokens.AccessToken))(t)
 	accepted(t, "a session after the set-up", e.verifier(t, native.ID), replaced, user.ID)
+}
+
+// The values go through a real Chabi with every digit, and into the token of an application that
+// lists the fields.
+func TestLiveUserFields(t *testing.T) {
+	const largest = 9007199254740991
+	e := settings(t)
+	admin := func(method, path string, body, into any) {
+		t.Helper()
+		answer := must(e.app.Request(t.Context(), method, "/api/v1/tenants"+path, chabi.RequestOptions{Bearer: e.adminKey, Body: body}))(t)
+		if err := json.Unmarshal(answer, into); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A tenant of its own: a field that is required would stop the other tests.
+	var tenant struct{ ID string }
+	admin("POST", "", map[string]any{"slug": "go-sdk-fields-" + strings.ToLower(rand.Text()), "name": "User fields"}, &tenant)
+	for _, field := range []map[string]any{
+		{"name": "team", "label": "Team", "type": "string", "options": []string{"Research", "Sales"}, "edit": "user", "required_at_sign_up": true},
+		{"name": "badge", "label": "Badge number", "type": "integer", "edit": "user"},
+		{"name": "remote", "label": "Works remotely", "type": "boolean", "edit": "user"},
+		{"name": "level", "label": "Level", "type": "integer", "edit": "admin"},
+	} {
+		admin("POST", "/"+tenant.ID+"/user-fields", field, &struct{}{})
+	}
+	var web, native struct {
+		ID     string       `json:"client_id"`
+		Secret chabi.Secret `json:"client_secret"`
+	}
+	admin("POST", "/"+tenant.ID+"/applications", map[string]any{"name": "web", "type": "confidential", "token_fields": []string{"badge", "remote"}}, &web)
+	admin("POST", "/"+tenant.ID+"/applications", map[string]any{"name": "native", "type": "public", "redirect_uris": []string{e.pkceRedirect}}, &native)
+	server := e.confidential(t, web.ID, web.Secret)
+	program := must(chabi.NewPublicClient(e.config(native.ID)))(t)
+
+	for name, client := range map[string]interface {
+		SignUpFields(context.Context) ([]chabi.SignUpField, error)
+	}{"a server": server, "a program": program} {
+		list := must(client.SignUpFields(t.Context()))(t)
+		// By name: Chabi can give fields that were made in the same millisecond in any order.
+		fields := map[string]chabi.SignUpField{}
+		for _, field := range list {
+			fields[field.Name] = field
+		}
+		team := fields["team"]
+		if len(list) != 3 || team.Type != chabi.FieldString || !team.RequiredAtSignUp || len(team.Options) != 2 ||
+			fields["badge"].Type != chabi.FieldInteger || fields["remote"].Type != chabi.FieldBoolean {
+			t.Errorf("%s: the sign-up fields are %+v", name, list)
+		}
+	}
+	has := func(what string, got, want map[string]any) {
+		t.Helper()
+		if !maps.Equal(got, want) {
+			t.Errorf("%s: the fields are %#v, want %#v", what, got, want)
+		}
+	}
+	refusedField := func(what, name string, err error) {
+		t.Helper()
+		refused(t, what, err, 400, chabi.CodeValidationFailed)
+		var e *chabi.Error
+		if errors.As(err, &e); e.Details()["fields."+name] == "" {
+			t.Errorf("%s: the details do not name the field", what)
+		}
+	}
+
+	given := newUser()
+	registration := chabi.Registration{Email: given.Email, Password: given.Password, Name: "Ada"}
+	_, err := server.Register(t.Context(), registration)
+	refusedField("without a field that is required", "team", err)
+	registration.Fields = map[string]any{"team": "Research", "badge": largest + 1}
+	_, err = server.Register(t.Context(), registration)
+	refusedField("a number that is too large", "badge", err)
+	registration.Fields = map[string]any{"team": "Research", "badge": largest, "remote": false}
+	all := map[string]any{"team": "Research", "badge": int64(largest), "remote": false}
+	user := must(server.Register(t.Context(), registration))(t)
+	has("the new user", user.Fields, all)
+
+	tokens := must(server.Login(t.Context(), given))(t)
+	has("the user who signed in", tokens.User.Fields, all)
+	claims := accepted(t, "the token", e.verifier(t, web.ID), tokens.AccessToken, user.ID)
+	has("the token", claims.Fields, map[string]any{"badge": int64(largest), "remote": false})
+	profile := must(server.UpdateProfile(t.Context(), tokens.AccessToken, chabi.ProfileUpdate{Fields: map[string]any{"badge": -largest, "remote": nil}}))(t)
+	has("the changed profile", profile.Fields, map[string]any{"team": "Research", "badge": int64(-largest)})
+	has("the profile", must(server.Profile(t.Context(), tokens.AccessToken))(t).Fields, profile.Fields)
+	_, err = server.UpdateProfile(t.Context(), tokens.AccessToken, chabi.ProfileUpdate{Fields: map[string]any{"level": 1}})
+	refusedField("a field that administrators set", "level", err)
+
+	// An application that lists none.
+	through := must(program.SignInWithPKCE(t.Context(), chabi.AuthorizeRequest{RedirectURI: e.pkceRedirect, Credentials: &given}))(t)
+	if claims := accepted(t, "with PKCE", e.verifier(t, native.ID), through.AccessToken, user.ID); claims.Fields == nil || len(claims.Fields) != 0 {
+		t.Errorf("the token of an application that lists no fields has %#v", claims.Fields)
+	}
 }
 
 // enroll is what sdk/go/README.md shows ("When the tenant requires MFA"): keep them the same.

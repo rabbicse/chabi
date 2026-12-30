@@ -19,7 +19,8 @@ import { changedGroup, manage, newGroup, toGroup, toList, toRole } from "./group
 import { assertHeader } from "./http.js";
 import type { Pkce } from "./pkce.js";
 import type {
-  Authorization, Group, GroupInput, GroupUpdate, Introspection, MfaEnrollment, Page, Profile, Role, Tokens, User,
+  Authorization, Group, GroupInput, GroupUpdate, Introspection, MfaEnrollment, Page, Profile, ProfileUpdate, Role, SignUpField, Tokens, User,
+  UserFieldsInput,
 } from "./types.js";
 import { VERSION } from "./version.js";
 
@@ -105,7 +106,7 @@ function extraOf(call: Call | undefined): CallExtra {
 
 /**
  * One for the whole server: it keeps nothing about a user. The client ID and the secret go
- * as HTTP Basic with every call but `profile`, `authorize`, those for groups, and `request`
+ * as HTTP Basic with every call but `profile`, `updateProfile`, `authorize`, those for groups, and `request`
  * with `bearer` or with `identify: false`, and the secret goes nowhere else.
  *
  * The methods for groups are an administrator's. `bearer` is the access token of one, or
@@ -160,7 +161,13 @@ export class ConfidentialClient {
     }
   }
 
-  async register(input: { email: string; password: string; name?: string }, call?: Call): Promise<User> {
+  /**
+   * Makes an account. `fields` has the values of the tenant's user fields: `signUpFields` says
+   * which there are, and which a registration needs. A number that JSON does not carry exactly
+   * is a TypeError before anything is sent; every other rule is Chabi's (`validation_failed`,
+   * with `fields.<name>` in `details`).
+   */
+  async register(input: { email: string; password: string; name?: string; fields?: UserFieldsInput }, call?: Call): Promise<User> {
     return this.#api.register(input, extraOf(call));
   }
 
@@ -202,6 +209,20 @@ export class ConfidentialClient {
 
   async profile(accessToken: string, call?: Call): Promise<Profile> {
     return this.#api.profile(accessToken, extraOf(call));
+  }
+
+  /**
+   * Changes the user's own name, values of user fields, or both, and gives the profile after
+   * it. What is left out keeps its value, and `null` clears a field. Users can set the fields
+   * that are theirs to edit; any other is refused as one that does not exist.
+   */
+  async updateProfile(accessToken: string, input: ProfileUpdate, call?: Call): Promise<Profile> {
+    return this.#api.updateProfile(accessToken, input, extraOf(call));
+  }
+
+  /** The user fields that a sign-up form asks for, oldest first. They are the same while the tenant has closed sign-up. */
+  async signUpFields(call?: Call): Promise<SignUpField[]> {
+    return this.#api.signUpFields(extraOf(call));
   }
 
   /**

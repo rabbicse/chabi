@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -17,15 +18,24 @@ import (
 // The other checks here ask the same question earlier, before a sign-in or a
 // refresh changes anything.
 
-// grants are what a user's access token says they may do.
-type grants struct{ roles, perms []string }
+// grants are what the access token of a user for one application says beyond who
+// they are: what they may do, and the fields that the application lists.
+type grants struct {
+	roles, perms []string
+	fields       map[string]json.RawMessage // by name; nil when there are none
+}
 
-func (s *Service) grantsOf(ctx context.Context, u *domain.User) (*grants, error) {
+// grantsOf reads them now. app is the application that the token is for.
+func (s *Service) grantsOf(ctx context.Context, app *domain.Application, u *domain.User) (*grants, error) {
 	roles, perms, err := s.rolesOf(ctx, u.TenantID, u.ID)
 	if err != nil {
 		return nil, err
 	}
-	return &grants{roles: roles, perms: perms}, nil
+	fields, err := s.tokenFields(ctx, app, u)
+	if err != nil {
+		return nil, err
+	}
+	return &grants{roles: roles, perms: perms, fields: fields}, nil
 }
 
 // accessClaims are the claims of a user's access token for sess. cnf is nil
@@ -35,7 +45,7 @@ func (s *Service) accessClaims(app *domain.Application, u *domain.User, sess *do
 		Issuer: s.opt.Issuer, Subject: u.ID, Audience: jwt.Audience{app.ClientID},
 		ExpiresAt: now.Add(time.Duration(app.AccessTokenTTL) * time.Second).Unix(), NotBefore: now.Unix(), IssuedAt: now.Unix(),
 		ID: security.NewID(), SessionID: sess.ID, TenantID: u.TenantID, ClientID: app.ClientID,
-		Email: u.Email, Roles: g.roles, Permissions: g.perms, TokenUse: jwt.UseAccess,
+		Email: u.Email, Roles: g.roles, Permissions: g.perms, Fields: g.fields, TokenUse: jwt.UseAccess,
 		AuthTime: authTimeOf(sess).Unix(), AMR: amrOf(sess.AuthMethods), Confirmation: cnf,
 	}
 }
@@ -54,10 +64,16 @@ var sizedBinding = &jwt.Confirmation{JKT: base64.RawURLEncoding.EncodeToString(m
 // grants it read are returned, so that the token can be made from exactly
 // what was checked. A sign-in that goes on to use something up keeps them, so
 // that roles added meanwhile cannot refuse it half way.
+//
+// app is the application the user signs in to. In a shared sign-in the token is
+// for another one, m.tokenFor, which is then checked in its place.
 func (s *Service) checkTokenFits(ctx context.Context, app *domain.Application, u *domain.User, methods []string, g *grants, m Meta) (*grants, error) {
+	if m.tokenFor != nil {
+		app = m.tokenFor
+	}
 	if g == nil {
 		var err error
-		if g, err = s.grantsOf(ctx, u); err != nil {
+		if g, err = s.grantsOf(ctx, app, u); err != nil {
 			return nil, err
 		}
 	}

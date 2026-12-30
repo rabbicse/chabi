@@ -25,8 +25,12 @@ var errPreconditionFailed = domain.E(domain.KindPreconditionFailed, "preconditio
 func ETag(v any) string {
 	b, err := json.Marshal(v)
 	if err != nil {
-		// The representations are plain structs; this cannot happen.
-		panic("service: cannot compute the entity tag: " + err.Error())
+		// The representations are plain structs that always marshal, but for the
+		// values of user fields, which are JSON from the store: a damaged one
+		// ends up here. There is no right tag then. Every transport answers a
+		// panic with internal_error, and no tag. They log the panic, so it has
+		// none of err, which quotes the value.
+		panic("service: cannot compute the entity tag: a value is not JSON")
 	}
 	sum := sha256.Sum256(b)
 	return `"` + base64.RawURLEncoding.EncodeToString(sum[:])[:22] + `"`
@@ -91,6 +95,13 @@ func checkIfMatch(h string, current any) error {
 		}
 	}
 	return errPreconditionFailed
+}
+
+// comparesTag reports whether checkIfMatch looks at the representation: not for
+// "" and "*". A malformed value counts as a tag, for checkIfMatch to refuse.
+func comparesTag(h string) bool {
+	any, _, _ := ParseETags(h)
+	return h != "" && !any
 }
 
 // errKeptChanging answers an update without a precondition whose record

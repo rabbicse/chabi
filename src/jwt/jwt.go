@@ -10,6 +10,7 @@
 package jwt
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/rsa"
 	"encoding/base64"
@@ -85,6 +86,9 @@ type Claims struct {
 	Email       string   `json:"email,omitempty"`
 	Roles       []string `json:"roles,omitempty"`
 	Permissions []string `json:"permissions,omitempty"`
+	// Fields are the values of the user fields that the application lists, by
+	// name, in a user's access token. They are data and grant nothing.
+	Fields map[string]json.RawMessage `json:"fields,omitempty"`
 	// Scope is set on a client-credentials token that carries permissions:
 	// the names in Permissions, joined with spaces.
 	Scope string `json:"scope,omitempty"`
@@ -197,7 +201,7 @@ func (s Signer) signingInput(c Claims) (string, crypto.Hash, error) {
 	if err != nil {
 		return "", 0, err
 	}
-	p, err := json.Marshal(c)
+	p, err := marshalClaims(c)
 	if err != nil {
 		return "", 0, err
 	}
@@ -207,6 +211,19 @@ func (s Signer) signingInput(c Claims) (string, crypto.Hash, error) {
 		return "", 0, ErrTooLarge
 	}
 	return input, hash, nil
+}
+
+// marshalClaims writes <, > and & as they are. json.Marshal makes six bytes of
+// each, for HTML, which the base64url of a token never is: a field full of them
+// would make a token too large that has room for it.
+func marshalClaims(c Claims) ([]byte, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(c); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
 }
 
 // KeyFunc resolves a key ID to the public key that may verify alg. It must

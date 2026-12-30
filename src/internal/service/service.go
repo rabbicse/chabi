@@ -116,7 +116,7 @@ type Meta struct {
 	IfMatch     string
 	IfNoneMatch string
 	// IdempotencyKey is the Idempotency-Key of a create (or its GraphQL/gRPC
-	// argument); "" means none. Only the five admin creates read it.
+	// argument); "" means none. Only the creates that call idempotent read it.
 	IdempotencyKey string
 	// Replayed, when not nil, is set to true by a create that returned the
 	// resource an earlier request with the same key created.
@@ -144,6 +144,14 @@ type Meta struct {
 	// grants are what this request read to check that the user's token fits,
 	// for the sign-in that follows the check; else nil.
 	grants *grants
+	// tokenFor is the application whose token a shared sign-in leads to, set
+	// before its first step; nil when it is the one the user signs in to.
+	tokenFor *domain.Application
+	// answersUser is set by a sign-in that answers with the user, for the step
+	// that completes it to make view before it uses anything up or records the
+	// sign-in (prepareView).
+	answersUser bool
+	view        *UserView
 	// recoveryCodes are the codes of an enrolment this sign-in finished, to
 	// be returned with its answer. They must never be logged or audited.
 	recoveryCodes []string

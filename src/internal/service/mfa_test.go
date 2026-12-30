@@ -483,7 +483,7 @@ func TestMFATokenIsBound(t *testing.T) {
 	}
 	token := w.challenge()
 	for name, bad := range map[string]error{
-		"another application": try(otherApp, token),
+		"another application": try(otherApp.Application, token),
 		"another tenant":      try(foreignApp, token),
 		"damaged":             try(w.app, token[:len(token)-4]+"AAAA"),
 		"empty":               try(w.app, ""),
@@ -599,7 +599,7 @@ func TestMFAAuthorize(t *testing.T) {
 
 	res, err = w.Svc.AuthorizeWithMFA(ctx, req, token, w.code(), "https://app.example.com", meta)
 	must(t, err)
-	tok, scope, err := w.Svc.ExchangeCode(ctx, app, res.Code, req.RedirectURI, verifier, meta)
+	tok, scope, err := w.Svc.ExchangeCode(ctx, app.Application, res.Code, req.RedirectURI, verifier, meta)
 	must(t, err)
 	if tok.IDToken == "" || scope != "openid" || res.State != "s" || w.sessions() != before+1 {
 		t.Fatal("the right code must complete the sign-in")
@@ -637,15 +637,16 @@ func TestMFABlocksLegacySignIn(t *testing.T) {
 		RedirectURIs: &[]string{"https://app.example.com/cb"}}, meta)
 	must(t, err)
 	verifier := []byte("0123456789abcdef0123456789abcdef")
-	w.user, err = w.Svc.LegacyRegister(ctx, app, "ada", "ada@example.com",
+	u, err := w.Svc.LegacyRegister(ctx, app.Application, "ada", "ada@example.com",
 		base64.RawURLEncoding.EncodeToString([]byte("salt-salt-salt-1")), base64.RawURLEncoding.EncodeToString(verifier), meta)
 	must(t, err)
+	w.user = u.User
 	verify := func() (string, error) {
-		id, challenge, _, err := w.Svc.LegacyChallenge(ctx, app, "ada")
+		id, challenge, _, err := w.Svc.LegacyChallenge(ctx, app.Application, "ada")
 		must(t, err)
 		mac := hmac.New(sha256.New, verifier)
 		mac.Write(challenge)
-		return w.Svc.LegacyVerify(ctx, app, "ada", id, mac.Sum(nil), meta)
+		return w.Svc.LegacyVerify(ctx, app.Application, "ada", id, mac.Sum(nil), meta)
 	}
 	authorize := func(login string) error {
 		_, err := w.Svc.LegacyAuthorize(ctx, login, service.AuthorizeRequest{ClientID: app.ClientID,
@@ -660,7 +661,7 @@ func TestMFABlocksLegacySignIn(t *testing.T) {
 
 	halfway, err := verify()
 	must(t, err)
-	must(t, w.Svc.ForgotPassword(ctx, app, "ada@example.com", meta))
+	must(t, w.Svc.ForgotPassword(ctx, app.Application, "ada@example.com", meta))
 	must(t, w.Svc.ResetPassword(ctx, w.lastToken("chp_"), password, meta))
 	w.p = w.principal(w.login("ada@example.com"))
 	w.enrol()

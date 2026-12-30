@@ -121,7 +121,7 @@ func newEnv(t *testing.T) *env {
 			MFARememberDays: 30, MFARequired: domain.MFARequiredAdmins, PasswordMinLength: 12, MaxFailedLogins: 3, LockoutSeconds: 1800, SignUp: domain.SignUpInvited},
 		app: &domain.Application{ID: "app_1", TenantID: "ten_1", Name: "Web", Type: domain.AppConfidential, ClientID: "client-1",
 			ClientSecretHash: "hash-1", RedirectURIs: []string{"https://app.example/cb"}, AllowedOrigins: []string{},
-			WebAuthnRPID: "app.example", WebAuthnOrigins: []string{"https://app.example"}, TrackDevices: true,
+			WebAuthnRPID: "app.example", WebAuthnOrigins: []string{"https://app.example"}, TrackDevices: true, TokenFields: []string{"field-2", "field-1"},
 			AccessTokenTTL: 900, RefreshTokenTTL: 3600, Status: domain.StatusActive, CreatedAt: now, UpdatedAt: now}}
 	if err := e.db.CreateTenant(t.Context(), e.tenant); err != nil {
 		t.Fatal(err)
@@ -646,10 +646,10 @@ func TestRecordKindsChangeWithTheirFields(t *testing.T) {
 		record         any
 		fields         string
 	}{
-		{cached.ApplicationKind, "application:5", domain.Application{}, "ID string, TenantID string, Name string, Type string, ClientID string, " +
+		{cached.ApplicationKind, "application:6", domain.Application{}, "ID string, TenantID string, Name string, Type string, ClientID string, " +
 			"ClientSecretHash string, RedirectURIs []string, AllowedOrigins []string, AccessTokenTTL int64, RefreshTokenTTL int64, " +
 			"Status string, CreatedAt time.Time, UpdatedAt time.Time, SSOEnabled bool, WebAuthnRPID string, WebAuthnOrigins []string, " +
-			"TrackDevices bool, RequireDPoP bool"},
+			"TrackDevices bool, RequireDPoP bool, TokenFields []string"},
 		{cached.TenantKind, "tenant:5", domain.Tenant{}, "ID string, Slug string, Name string, Status string, CreatedAt time.Time, UpdatedAt time.Time, " +
 			"SSOApplicationID string, MFARememberDays int, MFARequired string, PasswordMinLength int, MaxFailedLogins int, LockoutSeconds int, SignUp string"},
 	} {
@@ -661,6 +661,35 @@ func TestRecordKindsChangeWithTheirFields(t *testing.T) {
 			t.Errorf("%s has the fields %q; if they changed, change its kind, then update this test", c.kind, got)
 		}
 	}
+}
+
+// The domain type leaves the token fields out of its JSON, so a cached copy
+// could lose them, and with them what the application's tokens carry.
+func TestCachedApplicationKeepsTokenFields(t *testing.T) {
+	check := func(t *testing.T, e *env, l store.Lookup) {
+		t.Helper()
+		for round, reads := range []int64{1, 0} { // from the main database, then from the cache
+			before := e.db.lookups.Load()
+			got, err := l.GetApplicationByClientID(t.Context(), "client-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n := e.db.lookups.Load() - before; n != reads {
+				t.Errorf("read %d used the main database %d times, want %d", round+1, n, reads)
+			}
+			if !slices.Equal(got.TokenFields, []string{"field-2", "field-1"}) {
+				t.Errorf("read %d: TokenFields = %q, want [field-2 field-1]", round+1, got.TokenFields)
+			}
+		}
+	}
+	eachMode(t, func(t *testing.T, mode cached.Mode) {
+		e := newEnv(t)
+		check(t, e, e.instance(mode).Lookup())
+	})
+	t.Run("memory", func(t *testing.T) {
+		e := newEnv(t)
+		check(t, e, e.local(e.db, 0).Lookup())
+	})
 }
 
 // A copy that the previous version cached has no sign_up, so this version must

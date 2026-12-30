@@ -215,16 +215,18 @@ New. They work as in the [REST API](api.md#conditional-requests), with arguments
 of headers. There is no `304` in GraphQL: `If-None-Match` on reads has no counterpart.
 
 - **`etag: String!`** is a field of `Tenant`, `Application`, `User`, `Role`, `Group`,
-  `IdentityProvider`, `Webhook` and `Profile`, including the items of lists. It is a quoted string.
+  `UserField`, `IdentityProvider`, `Webhook` and `Profile`, including the items of lists. It is a
+  quoted string.
 - **`ifMatch`** is an argument of `updateTenant`, `updateApplication`, `updateUser`, `updateRole`,
-  `updateGroup`, `setRolePermissions`, `updateMe`, `updateWebhook` and `setIdentityProvider`. Pass
+  `updateGroup`, `updateUserField`, `setRolePermissions`, `updateMe`, `updateWebhook` and
+  `setIdentityProvider`. Pass
   an `etag` you read, a comma-separated list of them, or `"*"` for any existing resource. A stale
   tag fails the field with `precondition_failed`. Weak tags never match.
 - **`ifNoneMatch`** is an argument of `setIdentityProvider` only, and only `"*"` is
   useful: it means create only, and fails with `precondition_failed` if the provider
   exists.
 - **`idempotencyKey`** is an argument of `createTenant`, `createApplication`,
-  `createUser`, `createPermission` and `createRole`. The rules (1 to 255 visible ASCII
+  `createUser`, `createPermission`, `createRole` and `createUserField`. The rules (1 to 255 visible ASCII
   characters, 24 hours, scoped to the caller, tenant and operation) are those of
   [REST idempotency keys](api.md#idempotency-keys). A retry with the same body returns
   the resource as it is now. The password of `createUser` is not compared, so a retry that differs only in it replays
@@ -276,7 +278,7 @@ queries.
 ### Rate limiting
 
 The fields that take credentials are rate limited per client address, with the budget
-set by `CHABI_RATE_LIMIT_PER_MINUTE` and `CHABI_RATE_LIMIT_BURST`: `register`,
+set by `CHABI_RATE_LIMIT_PER_MINUTE` and `CHABI_RATE_LIMIT_BURST`: `register`, `signUpFields`,
 `login`, `loginMfa`, `beginMfaEnrollment`, `refresh`, `logout`, `introspectToken`,
 `requestEmailVerification`, `confirmEmail`, `forgotPassword`, `resetPassword`,
 `authorize`, `token`, `revokeToken`, `userinfo`, `changePassword`, `beginTotp`, `confirmTotp`,
@@ -867,6 +869,47 @@ curl -s localhost:8080/graphql \
   -H "Authorization: Bearer $CHABI_ADMIN_KEY" -H "Content-Type: application/json" \
   -d "{\"query\": \"{ effectivePermissions(tenantId: \\\"$TENANT_ID\\\", userId: \\\"$USER_ID\\\") { permission roles { name direct groups { name } } } }\"}"
 ```
+
+### User fields
+
+New, not independently reviewed. [User fields](user-fields.md) are fields that a tenant declares for
+its users.
+
+| Field | REST |
+|---|---|
+| `userFields(tenantId)` | `GET /api/v1/tenants/{tenant_id}/user-fields` |
+| `userField(tenantId, id)` | `GET …/user-fields/{id}` |
+| `createUserField(tenantId, name, label, type, options, maxLength, edit, visibleToUser, requiredAtSignUp, idempotencyKey)` | `POST …/user-fields` |
+| `updateUserField(tenantId, id, label, options, maxLength, edit, visibleToUser, requiredAtSignUp, ifMatch)` | `PATCH …/user-fields/{id}` |
+| `deleteUserField(tenantId, id)` | `DELETE …/user-fields/{id}` |
+| `signUpFields(clientId, clientSecret)` | `GET /api/v1/auth/sign-up-fields` |
+
+`signUpFields` takes the application's credentials; the others need the root admin key or an
+administrator of the tenant. `tokenFields` of an application lists the names whose values go into its
+users' access tokens and `userinfo`.
+
+**Values** are the scalar `UserFields`, a JSON object with the names as keys. `User`, `Profile` and
+`UserInfo` have it as `fields`, and `register`, `startOpaqueRegister`, `updateMe`, `createUser` and
+`updateUser` take it. Send it as one variable:
+
+```sh
+curl -s localhost:8080/graphql -H "Authorization: Bearer $ACCESS_TOKEN" -H "Content-Type: application/json" \
+  -d '{"query": "mutation($f: UserFields) { updateMe(fields: $f) { fields } }",
+       "variables": {"f": {"department": "Sales", "badge": null}}}'
+```
+
+- The example needs `department` and `badge` to be declared with `edit: user`. If one name is refused, nothing
+  is stored, also when its value is `null`.
+- `null` clears a value, and a name that is left out keeps it. **A variable inside the object that the
+  request does not set counts as `null`**, so `fields: {badge: $badge}` without a `badge` clears it.
+- **A decimal is read as a 64-bit float**, rounded to the nearest one, and accepted when that is a
+  whole number in the field's range: `1.0` is `1`. REST refuses `1.0`.
+- A number out of the field's range is `validation_failed` on `fields.<name>`. A number written in
+  the document that does not fit in 64 bits is `invalid_query`, and so is a `fields` that is not an
+  object.
+- `updateMe` needs a `name` or a value in `fields`.
+- The errors include `name_taken`, `user_field_limit_reached` and `user_field_in_token`. `name` and
+  `type` are not arguments of `updateUserField`, so sending one is `invalid_query`.
 
 ### List users
 
