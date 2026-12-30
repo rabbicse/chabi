@@ -14,7 +14,8 @@ breaking changes; they are marked **Breaking**.
   P-256 key can send a DPoP proof (RFC 9449, ES256 only) with a request that returns tokens, over
   REST, GraphQL and gRPC. The access token is then bound to the key (`cnf.jkt`, `token_type`
   `DPoP`), and Chabi's own API refuses it without a new proof by the same key. A client that sends
-  no proof, to an application that does not require one, sees no change. See
+  no proof, to an application that does not require one, sees no change. Chabi makes no claim of
+  conformance to RFC 9449. See
   [sender-constrained tokens](docs/authentication.md#sender-constrained-tokens-dpop).
   - **A resource server that ignores `cnf` accepts a bound token as a bearer token.** See
     [accepting tokens bound to a key](docs/integration.md#accepting-tokens-bound-to-a-key).

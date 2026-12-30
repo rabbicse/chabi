@@ -671,7 +671,8 @@ Known differences and limits:
 **New, not independently reviewed.** DPoP proofs (RFC 9449) are implemented and tested: ES256
 proofs, `cnf.jkt` in access tokens, bound refresh tokens for public applications, single use of
 a proof at Chabi, the check on Chabi's own API, and the application setting `require_dpop`. How
-to use them is in [authentication.md](authentication.md#sender-constrained-tokens-dpop).
+to use them is in [authentication.md](authentication.md#sender-constrained-tokens-dpop). Chabi makes
+no claim of conformance to RFC 9449.
 
 What Chabi does:
 
@@ -696,6 +697,9 @@ Limits:
   in the client, such as an injected script in a web page, can make proofs.
 - **A proof covers the method, the address and the access token,** not the query, the body or
   other headers.
+- **A proof that never reached Chabi can still be used.** Whoever captures a request, token and
+  proof together, before Chabi accepts it can send the proof once, for about 70 seconds, with the
+  same method and address. The same goes for a request that the rate limit refused.
 - **No nonce from the server.** A `nonce` in a proof is ignored. So a client whose clock is more
   than 60 seconds slow or 10 seconds fast cannot use DPoP, and whoever can sign with the key for
   a moment can prepare proofs for later.
