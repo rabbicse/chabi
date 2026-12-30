@@ -55,11 +55,12 @@ func fullMethod(m protoreflect.MethodDescriptor) string {
 }
 
 // invoke calls an RPC with a request that is empty apart from tenant_id,
-// when the request has such a field. It is enough to reach the access check
+// when the request has such a field; "" leaves it unset. It is enough to reach
+// the access check
 // of any RPC, which is what the tests using it are about.
 func (h *harness) invoke(ctx context.Context, m protoreflect.MethodDescriptor, tenantID string) error {
 	req := dynamicpb.NewMessage(m.Input())
-	if fd := m.Input().Fields().ByName("tenant_id"); fd != nil {
+	if fd := m.Input().Fields().ByName("tenant_id"); fd != nil && tenantID != "" {
 		req.Set(fd, protoreflect.ValueOfString(tenantID))
 	}
 	return h.conn.Invoke(ctx, fullMethod(m), req, dynamicpb.NewMessage(m.Output()))

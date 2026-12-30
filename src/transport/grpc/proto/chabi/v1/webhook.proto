@@ -13,8 +13,10 @@ option go_package = "github.com/rabbicse/chabi/src/transport/grpc/chabipb;chabip
 //
 // Every RPC needs "authorization: Bearer <credential>" metadata. For a
 // tenant's endpoints the credential is the root admin key or the access token
-// of an administrator of that tenant. An empty tenant_id means the server-wide
-// endpoints, which get the events of every tenant and need the root admin key.
+// of an administrator of that tenant. Leaving tenant_id unset means the
+// SERVER-WIDE endpoints, which get the events of every tenant and need the root
+// admin key: a root client that forgets to set it registers one of those, so
+// check the tenant_id of the returned webhook. Set but empty is refused.
 // While the server has no CHABI_WEBHOOK_KEY, every RPC fails with
 // PERMISSION_DENIED, reason "webhooks_unavailable".
 //
@@ -109,8 +111,9 @@ message WebhookDelivery {
 }
 
 message CreateWebhookRequest {
-  // Empty means the server-wide endpoints, which need the root key.
-  string tenant_id = 1;
+  // Unset means the server-wide endpoints, which need the root key and get the
+  // events of every tenant. Set but empty is INVALID_ARGUMENT (validation_failed).
+  optional string tenant_id = 1;
   // An https URL without user name, password or fragment, at a public address.
   string url = 2;
   string description = 3;
@@ -128,8 +131,9 @@ message CreateWebhookResponse {
 }
 
 message ListWebhooksRequest {
-  // Empty means the server-wide endpoints, which need the root key.
-  string tenant_id = 1;
+  // Unset means the server-wide endpoints, which need the root key and get the
+  // events of every tenant. Set but empty is INVALID_ARGUMENT (validation_failed).
+  optional string tenant_id = 1;
   // Page size, 1 to 100. 0 means the default of 20.
   int32 limit = 2;
   // Number of endpoints to skip.
@@ -149,8 +153,9 @@ message ListWebhooksResponse {
 }
 
 message GetWebhookRequest {
-  // Empty means the server-wide endpoints, which need the root key.
-  string tenant_id = 1;
+  // Unset means the server-wide endpoints, which need the root key and get the
+  // events of every tenant. Set but empty is INVALID_ARGUMENT (validation_failed).
+  optional string tenant_id = 1;
   string id = 2;
 }
 
@@ -160,8 +165,9 @@ message GetWebhookResponse {
 
 // UpdateWebhookRequest changes only the fields that are set.
 message UpdateWebhookRequest {
-  // Empty means the server-wide endpoints, which need the root key.
-  string tenant_id = 1;
+  // Unset means the server-wide endpoints, which need the root key and get the
+  // events of every tenant. Set but empty is INVALID_ARGUMENT (validation_failed).
+  optional string tenant_id = 1;
   string id = 2;
   optional string url = 3;
   optional string description = 4;
@@ -178,16 +184,18 @@ message UpdateWebhookResponse {
 }
 
 message DeleteWebhookRequest {
-  // Empty means the server-wide endpoints, which need the root key.
-  string tenant_id = 1;
+  // Unset means the server-wide endpoints, which need the root key and get the
+  // events of every tenant. Set but empty is INVALID_ARGUMENT (validation_failed).
+  optional string tenant_id = 1;
   string id = 2;
 }
 
 message DeleteWebhookResponse {}
 
 message RotateWebhookSecretRequest {
-  // Empty means the server-wide endpoints, which need the root key.
-  string tenant_id = 1;
+  // Unset means the server-wide endpoints, which need the root key and get the
+  // events of every tenant. Set but empty is INVALID_ARGUMENT (validation_failed).
+  optional string tenant_id = 1;
   string id = 2;
 }
 
@@ -198,8 +206,9 @@ message RotateWebhookSecretResponse {
 }
 
 message TestWebhookRequest {
-  // Empty means the server-wide endpoints, which need the root key.
-  string tenant_id = 1;
+  // Unset means the server-wide endpoints, which need the root key and get the
+  // events of every tenant. Set but empty is INVALID_ARGUMENT (validation_failed).
+  optional string tenant_id = 1;
   string id = 2;
 }
 
@@ -209,8 +218,9 @@ message TestWebhookResponse {
 }
 
 message ListWebhookDeliveriesRequest {
-  // Empty means the server-wide endpoints, which need the root key.
-  string tenant_id = 1;
+  // Unset means the server-wide endpoints, which need the root key and get the
+  // events of every tenant. Set but empty is INVALID_ARGUMENT (validation_failed).
+  optional string tenant_id = 1;
   string webhook_id = 2;
   // Filter: "pending", "delivered" or "failed". Empty means all states.
   string state = 3;
@@ -233,8 +243,9 @@ message ListWebhookDeliveriesResponse {
 }
 
 message RedeliverWebhookRequest {
-  // Empty means the server-wide endpoints, which need the root key.
-  string tenant_id = 1;
+  // Unset means the server-wide endpoints, which need the root key and get the
+  // events of every tenant. Set but empty is INVALID_ARGUMENT (validation_failed).
+  optional string tenant_id = 1;
   string webhook_id = 2;
   string delivery_id = 3;
 }

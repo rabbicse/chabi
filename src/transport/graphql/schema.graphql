@@ -158,7 +158,9 @@ type Query {
   # tenant whose endpoints are meant and needs one of its administrators or the
   # root admin key. Without tenantId (or with null) the server-wide endpoints
   # are meant, which get the events of every tenant and need the root admin
-  # key; an empty tenantId fails with validation_failed. Every field fails with
+  # key: a root client that leaves it out by mistake registers an endpoint for
+  # every tenant, so check the tenantId of the answer. An empty tenantId fails
+  # with validation_failed. Every field fails with
   # webhooks_unavailable while the server has no CHABI_WEBHOOK_KEY.
 
   "New, not independently reviewed. Webhook endpoints, newest first. Without tenantId: the server-wide ones (root admin key only)."
@@ -170,7 +172,7 @@ type Query {
   optionally only those in one state (pending, delivered or failed). Delivered
   ones are kept for 7 days and failed ones for 30.
   """
-  webhookDeliveries(tenantId: ID, webhookId: ID!, state: String, limit: Int, cursor: String): WebhookDeliveryConnection
+  webhookDeliveries(tenantId: ID, webhookId: ID!, state: String, limit: Int, offset: Int, cursor: String): WebhookDeliveryConnection
 }
 
 type Mutation {

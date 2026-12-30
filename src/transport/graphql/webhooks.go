@@ -10,19 +10,11 @@ import (
 )
 
 // webhookAdmin authorises management of the webhooks of the tenant named by an
-// argument, or with a null tenantId of the server-wide ones, which need the
-// root key. An empty tenantId is refused: it is a mistake of the caller, and
-// must not mean the whole server.
+// argument, or with a null tenantId of the server-wide ones, and returns the
+// tenant ID for the service.
 func (r *resolver) webhookAdmin(ctx context.Context, tenantID *graphql.ID) (string, service.Meta, error) {
-	if tenantID != nil && *tenantID == "" {
-		return "", service.Meta{}, domain.Invalid("tenant_id", "must not be empty")
-	}
-	c, id := callerFrom(ctx), string(deref(tenantID))
-	m, err := r.gate.WebhookAdmin(ctx, c.bearer, id, c.meta)
-	if err == nil && !r.svc.WebhooksEnabled() {
-		err = domain.ErrWebhooksUnavailable // whatever the arguments are
-	}
-	return id, m, err
+	c := callerFrom(ctx)
+	return r.gate.WebhookAdmin(ctx, c.bearer, (*string)(tenantID), c.meta)
 }
 
 type webhookInput struct {
@@ -73,14 +65,13 @@ func (r *resolver) WebhookDeliveries(ctx context.Context, args struct {
 	TenantID  *graphql.ID
 	WebhookID graphql.ID
 	State     *string
-	Limit     *int32
-	Cursor    *string
+	pageArgs
 }) (*connection[webhookDelivery], error) {
 	tenantID, _, err := r.webhookAdmin(ctx, args.TenantID)
 	if err != nil {
 		return nil, err
 	}
-	p, err := pageArgs{Limit: args.Limit, Cursor: args.Cursor}.page()
+	p, err := args.page()
 	if err != nil {
 		return nil, err
 	}

@@ -60,8 +60,9 @@ func TestTenantAdminNeedsATenant(t *testing.T) {
 	}
 }
 
-func TestWebhookAdminNeedsRootForTheServer(t *testing.T) {
-	env := testutil.NewEnv(t, memory.New(), nil)
+func TestWebhookAdmin(t *testing.T) {
+	st := memory.New()
+	env := testutil.NewEnv(t, st, func(o *service.Options) { o.WebhookKey = []byte("0123456789abcdef0123456789abcdef") })
 	must := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -97,33 +98,59 @@ func TestWebhookAdminNeedsRootForTheServer(t *testing.T) {
 	}
 	a, adminA, userA := newTenant("a-corp")
 	_, adminB, _ := newTenant("b-corp")
-	g, noKey := access.New(env.Svc, unitAdminKey, nil), access.New(env.Svc, "", nil)
+	g, noAdminKey := access.New(env.Svc, unitAdminKey, nil), access.New(env.Svc, "", nil)
+	// The same store on a server without CHABI_WEBHOOK_KEY.
+	off := access.New(testutil.NewEnv(t, st, nil).Svc, unitAdminKey, nil)
 
+	const forbidden, unauthenticated, invalidToken = "forbidden", "unauthenticated", "invalid_token"
+	server, empty := (*string)(nil), ptr("")
 	for _, c := range []struct {
-		name, token, tenantID string
-		gate                  *access.Gate
-		want                  error
-		actor                 string
+		name, token string
+		tenantID    *string
+		gate        *access.Gate
+		want        string // error code, "" for none
+		actor       string
 	}{
-		{"server, root", unitAdminKey, "", g, nil, "root"},
-		{"server, tenant administrator", adminA, "", g, domain.ErrForbidden, ""},
-		{"server, user", userA, "", g, domain.ErrForbidden, ""},
-		{"server, no token", "", "", g, domain.ErrUnauthenticated, ""},
-		{"tenant, root", unitAdminKey, a, g, nil, "root"},
-		{"tenant, its administrator", adminA, a, g, nil, "user"},
-		{"tenant, another administrator", adminB, a, g, domain.ErrForbidden, ""},
-		{"tenant, user", userA, a, g, domain.ErrForbidden, ""},
-		{"tenant, no token", "", a, g, domain.ErrUnauthenticated, ""},
-		{"no admin key: server, tenant administrator", adminA, "", noKey, domain.ErrForbidden, ""},
-		{"no admin key: server, no token", "", "", noKey, domain.ErrUnauthenticated, ""},
+		{"server, root", unitAdminKey, server, g, "", "root"},
+		{"server, tenant administrator", adminA, server, g, forbidden, ""},
+		{"server, user", userA, server, g, forbidden, ""},
+		{"server, no token", "", server, g, unauthenticated, ""},
+		{"tenant, root", unitAdminKey, &a, g, "", "root"},
+		{"tenant, its administrator", adminA, &a, g, "", "user"},
+		{"tenant, another administrator", adminB, &a, g, forbidden, ""},
+		{"tenant, user", userA, &a, g, forbidden, ""},
+		{"tenant, no token", "", &a, g, unauthenticated, ""},
+		{"no admin key: server, the key", unitAdminKey, server, noAdminKey, invalidToken, ""},
+		{"no admin key: server, tenant administrator", adminA, server, noAdminKey, forbidden, ""},
+		{"no admin key: server, no token", "", server, noAdminKey, unauthenticated, ""},
+		// An empty tenant ID is a mistake, not the server, whoever makes it.
+		// Someone unknown learns nothing about it.
+		{"empty, root", unitAdminKey, empty, g, "validation_failed", ""},
+		{"empty, tenant administrator", adminA, empty, g, "validation_failed", ""},
+		{"empty, no token", "", empty, g, unauthenticated, ""},
+		{"empty, wrong token", "nonsense", empty, g, invalidToken, ""},
+		// Whether webhooks are on is said last, and only to an administrator.
+		{"off: server, root", unitAdminKey, server, off, "webhooks_unavailable", ""},
+		{"off: tenant, its administrator", adminA, &a, off, "webhooks_unavailable", ""},
+		{"off: tenant, user", userA, &a, off, forbidden, ""},
+		{"off: server, no token", "", server, off, unauthenticated, ""},
+		{"off: empty, root", unitAdminKey, empty, off, "validation_failed", ""},
 	} {
-		m, err := c.gate.WebhookAdmin(ctx, c.token, c.tenantID, service.Meta{})
-		if !errors.Is(err, c.want) || c.want == nil && m.ActorType != c.actor {
-			t.Errorf("%s: actor %q, error %v; want %q, %v", c.name, m.ActorType, err, c.actor, c.want)
+		id, m, err := c.gate.WebhookAdmin(ctx, c.token, c.tenantID, service.Meta{})
+		var de *domain.Error
+		if c.want != "" {
+			if !errors.As(err, &de) || de.Code != c.want || id != "" {
+				t.Errorf("%s: tenant %q, error %v; want %s", c.name, id, err, c.want)
+			}
+			continue
 		}
-	}
-	if _, err := noKey.WebhookAdmin(ctx, unitAdminKey, "", service.Meta{}); err == nil {
-		t.Error("the key was accepted although the gate has no admin key")
+		wantID := ""
+		if c.tenantID != nil {
+			wantID = *c.tenantID
+		}
+		if err != nil || m.ActorType != c.actor || id != wantID {
+			t.Errorf("%s: tenant %q, actor %q, error %v; want %q, %q", c.name, id, m.ActorType, err, wantID, c.actor)
+		}
 	}
 }
 

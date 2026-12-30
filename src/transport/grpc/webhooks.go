@@ -3,7 +3,6 @@ package grpcapi
 import (
 	"context"
 
-	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/service"
 	"github.com/rabbicse/chabi/src/transport/grpc/chabipb"
 )
@@ -13,22 +12,18 @@ import (
 // and RedeliverWebhook are throttled by the interceptor (credentialMethods).
 
 // webhookAdmin authorises management of the webhooks of the tenant named in
-// the request, or with an empty tenant ID of the server-wide ones, which need
-// the root key.
-func (a *api) webhookAdmin(ctx context.Context, tenantID string) (service.Meta, error) {
-	m, err := a.gate.WebhookAdmin(ctx, bearer(ctx), tenantID, meta(ctx))
-	if err == nil && !a.svc.WebhooksEnabled() {
-		err = domain.ErrWebhooksUnavailable // whatever the request holds
-	}
-	return m, err
+// the request, or with an unset tenant_id of the server-wide ones, and returns
+// the tenant ID for the service.
+func (a *api) webhookAdmin(ctx context.Context, tenantID *string) (string, service.Meta, error) {
+	return a.gate.WebhookAdmin(ctx, bearer(ctx), tenantID, meta(ctx))
 }
 
 func (a *api) CreateWebhook(ctx context.Context, req *chabipb.CreateWebhookRequest) (*chabipb.CreateWebhookResponse, error) {
-	m, err := a.webhookAdmin(ctx, req.GetTenantId())
+	tenantID, m, err := a.webhookAdmin(ctx, req.TenantId)
 	if err != nil {
 		return nil, err
 	}
-	e, secret, err := a.svc.CreateWebhook(ctx, req.GetTenantId(), service.WebhookInput{
+	e, secret, err := a.svc.CreateWebhook(ctx, tenantID, service.WebhookInput{
 		URL: &req.Url, Description: &req.Description, EventTypes: &req.EventTypes, Enabled: req.Enabled}, m)
 	if err != nil {
 		return nil, err
@@ -37,14 +32,15 @@ func (a *api) CreateWebhook(ctx context.Context, req *chabipb.CreateWebhookReque
 }
 
 func (a *api) ListWebhooks(ctx context.Context, req *chabipb.ListWebhooksRequest) (*chabipb.ListWebhooksResponse, error) {
-	if _, err := a.webhookAdmin(ctx, req.GetTenantId()); err != nil {
+	tenantID, _, err := a.webhookAdmin(ctx, req.TenantId)
+	if err != nil {
 		return nil, err
 	}
 	pg, err := pageOf(req)
 	if err != nil {
 		return nil, err
 	}
-	list, info, err := a.svc.ListWebhooks(ctx, req.GetTenantId(), pg)
+	list, info, err := a.svc.ListWebhooks(ctx, tenantID, pg)
 	if err != nil {
 		return nil, err
 	}
@@ -52,10 +48,11 @@ func (a *api) ListWebhooks(ctx context.Context, req *chabipb.ListWebhooksRequest
 }
 
 func (a *api) GetWebhook(ctx context.Context, req *chabipb.GetWebhookRequest) (*chabipb.GetWebhookResponse, error) {
-	if _, err := a.webhookAdmin(ctx, req.GetTenantId()); err != nil {
+	tenantID, _, err := a.webhookAdmin(ctx, req.TenantId)
+	if err != nil {
 		return nil, err
 	}
-	e, err := a.svc.GetWebhook(ctx, req.GetTenantId(), req.GetId())
+	e, err := a.svc.GetWebhook(ctx, tenantID, req.GetId())
 	if err != nil {
 		return nil, err
 	}
@@ -63,14 +60,14 @@ func (a *api) GetWebhook(ctx context.Context, req *chabipb.GetWebhookRequest) (*
 }
 
 func (a *api) UpdateWebhook(ctx context.Context, req *chabipb.UpdateWebhookRequest) (*chabipb.UpdateWebhookResponse, error) {
-	m, err := a.webhookAdmin(ctx, req.GetTenantId())
+	tenantID, m, err := a.webhookAdmin(ctx, req.TenantId)
 	if err != nil {
 		return nil, err
 	}
 	if _, err := ifMatch(req.IfMatch).apply(&m); err != nil {
 		return nil, err
 	}
-	e, err := a.svc.UpdateWebhook(ctx, req.GetTenantId(), req.GetId(), service.WebhookInput{
+	e, err := a.svc.UpdateWebhook(ctx, tenantID, req.GetId(), service.WebhookInput{
 		URL: req.Url, Description: req.Description, EventTypes: replacement(req.GetEventTypes()), Enabled: req.Enabled}, m)
 	if err != nil {
 		return nil, err
@@ -79,22 +76,22 @@ func (a *api) UpdateWebhook(ctx context.Context, req *chabipb.UpdateWebhookReque
 }
 
 func (a *api) DeleteWebhook(ctx context.Context, req *chabipb.DeleteWebhookRequest) (*chabipb.DeleteWebhookResponse, error) {
-	m, err := a.webhookAdmin(ctx, req.GetTenantId())
+	tenantID, m, err := a.webhookAdmin(ctx, req.TenantId)
 	if err != nil {
 		return nil, err
 	}
-	if err := a.svc.DeleteWebhook(ctx, req.GetTenantId(), req.GetId(), m); err != nil {
+	if err := a.svc.DeleteWebhook(ctx, tenantID, req.GetId(), m); err != nil {
 		return nil, err
 	}
 	return &chabipb.DeleteWebhookResponse{}, nil
 }
 
 func (a *api) RotateWebhookSecret(ctx context.Context, req *chabipb.RotateWebhookSecretRequest) (*chabipb.RotateWebhookSecretResponse, error) {
-	m, err := a.webhookAdmin(ctx, req.GetTenantId())
+	tenantID, m, err := a.webhookAdmin(ctx, req.TenantId)
 	if err != nil {
 		return nil, err
 	}
-	e, secret, err := a.svc.RotateWebhookSecret(ctx, req.GetTenantId(), req.GetId(), m)
+	e, secret, err := a.svc.RotateWebhookSecret(ctx, tenantID, req.GetId(), m)
 	if err != nil {
 		return nil, err
 	}
@@ -102,11 +99,11 @@ func (a *api) RotateWebhookSecret(ctx context.Context, req *chabipb.RotateWebhoo
 }
 
 func (a *api) TestWebhook(ctx context.Context, req *chabipb.TestWebhookRequest) (*chabipb.TestWebhookResponse, error) {
-	m, err := a.webhookAdmin(ctx, req.GetTenantId())
+	tenantID, m, err := a.webhookAdmin(ctx, req.TenantId)
 	if err != nil {
 		return nil, err
 	}
-	d, err := a.svc.TestWebhook(ctx, req.GetTenantId(), req.GetId(), m)
+	d, err := a.svc.TestWebhook(ctx, tenantID, req.GetId(), m)
 	if err != nil {
 		return nil, err
 	}
@@ -118,14 +115,15 @@ func (a *api) TestWebhook(ctx context.Context, req *chabipb.TestWebhookRequest) 
 }
 
 func (a *api) ListWebhookDeliveries(ctx context.Context, req *chabipb.ListWebhookDeliveriesRequest) (*chabipb.ListWebhookDeliveriesResponse, error) {
-	if _, err := a.webhookAdmin(ctx, req.GetTenantId()); err != nil {
+	tenantID, _, err := a.webhookAdmin(ctx, req.TenantId)
+	if err != nil {
 		return nil, err
 	}
 	pg, err := pageOf(req)
 	if err != nil {
 		return nil, err
 	}
-	list, info, err := a.svc.ListWebhookDeliveries(ctx, req.GetTenantId(), req.GetWebhookId(), req.GetState(), pg)
+	list, info, err := a.svc.ListWebhookDeliveries(ctx, tenantID, req.GetWebhookId(), req.GetState(), pg)
 	if err != nil {
 		return nil, err
 	}
@@ -141,11 +139,11 @@ func (a *api) ListWebhookDeliveries(ctx context.Context, req *chabipb.ListWebhoo
 }
 
 func (a *api) RedeliverWebhook(ctx context.Context, req *chabipb.RedeliverWebhookRequest) (*chabipb.RedeliverWebhookResponse, error) {
-	m, err := a.webhookAdmin(ctx, req.GetTenantId())
+	tenantID, m, err := a.webhookAdmin(ctx, req.TenantId)
 	if err != nil {
 		return nil, err
 	}
-	d, err := a.svc.RedeliverWebhook(ctx, req.GetTenantId(), req.GetWebhookId(), req.GetDeliveryId(), m)
+	d, err := a.svc.RedeliverWebhook(ctx, tenantID, req.GetWebhookId(), req.GetDeliveryId(), m)
 	if err != nil {
 		return nil, err
 	}

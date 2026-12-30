@@ -28,19 +28,17 @@ func (a *API) webhookRoutes(prefix string) {
 	a.handle("POST "+prefix+"/{id}/deliveries/{delivery_id}/redeliver", a.redeliverWebhook)
 }
 
-// webhookAdmin authorises management of the webhooks the route names. The
-// tenant ID "" means the server-wide ones, so it comes only from a route
-// below serverWebhooks: anywhere else an empty one is refused here.
+// webhookAdmin authorises management of the webhooks the route names, and
+// returns the tenant ID for the service. Only a route below serverWebhooks
+// means the server-wide ones: on any other, a missing tenant ID is an empty
+// one, which the gate refuses.
 func (a *API) webhookAdmin(r *http.Request) (string, service.Meta, error) {
-	tenantID := r.PathValue("tenant_id")
-	if _, path, _ := strings.Cut(r.Pattern, " "); tenantID == "" && path != serverWebhooks && !strings.HasPrefix(path, serverWebhooks+"/") {
-		return "", service.Meta{}, domain.Invalid("tenant_id", "must not be empty")
+	var tenantID *string
+	if _, path, _ := strings.Cut(r.Pattern, " "); path != serverWebhooks && !strings.HasPrefix(path, serverWebhooks+"/") {
+		id := r.PathValue("tenant_id")
+		tenantID = &id
 	}
-	m, err := a.gate.WebhookAdmin(r.Context(), bearer(r), tenantID, metaFrom(r))
-	if err == nil && !a.svc.WebhooksEnabled() {
-		err = domain.ErrWebhooksUnavailable // whatever the request holds
-	}
-	return tenantID, m, err
+	return a.gate.WebhookAdmin(r.Context(), bearer(r), tenantID, metaFrom(r))
 }
 
 // webhookView is an endpoint as it is returned: never with a secret, sealed or

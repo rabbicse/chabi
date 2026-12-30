@@ -9,6 +9,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/types/dynamicpb"
 
 	"github.com/rabbicse/chabi/src/internal/webhook"
 	"github.com/rabbicse/chabi/src/transport/grpc/chabipb"
@@ -16,8 +17,17 @@ import (
 
 const hookURL = "https://siem.example.com/chabi"
 
+// scopeOf is the tenant_id of a request. In these tests "" stands for the
+// server-wide endpoints, which a request names by leaving the field unset.
+func scopeOf(tenant string) *string {
+	if tenant == "" {
+		return nil
+	}
+	return &tenant
+}
+
 func newHook(tenantID string, types ...string) *chabipb.CreateWebhookRequest {
-	return &chabipb.CreateWebhookRequest{TenantId: tenantID, Url: hookURL, Description: "SIEM", EventTypes: types}
+	return &chabipb.CreateWebhookRequest{TenantId: scopeOf(tenantID), Url: hookURL, Description: "SIEM", EventTypes: types}
 }
 
 func TestWebhookService(t *testing.T) {
@@ -40,15 +50,15 @@ func TestWebhookService(t *testing.T) {
 				t.Fatalf("created: %v", made)
 			}
 			id := hook.GetId()
-			if l := must(h.hooks.ListWebhooks(ctx, &chabipb.ListWebhooksRequest{TenantId: tenant}))(t); l.GetTotal() != 1 || !proto.Equal(l.GetWebhooks()[0], hook) {
+			if l := must(h.hooks.ListWebhooks(ctx, &chabipb.ListWebhooksRequest{TenantId: scopeOf(tenant)}))(t); l.GetTotal() != 1 || !proto.Equal(l.GetWebhooks()[0], hook) {
 				t.Fatalf("list: %v", l)
 			}
-			if g := must(h.hooks.GetWebhook(ctx, &chabipb.GetWebhookRequest{TenantId: tenant, Id: id}))(t); !proto.Equal(g.GetWebhook(), hook) {
+			if g := must(h.hooks.GetWebhook(ctx, &chabipb.GetWebhookRequest{TenantId: scopeOf(tenant), Id: id}))(t); !proto.Equal(g.GetWebhook(), hook) {
 				t.Fatalf("get: %v", g)
 			}
 
 			update := func(change func(*chabipb.UpdateWebhookRequest)) (*chabipb.Webhook, error) {
-				req := &chabipb.UpdateWebhookRequest{TenantId: tenant, Id: id}
+				req := &chabipb.UpdateWebhookRequest{TenantId: scopeOf(tenant), Id: id}
 				change(req)
 				res, err := h.hooks.UpdateWebhook(ctx, req)
 				return res.GetWebhook(), err
@@ -65,18 +75,18 @@ func TestWebhookService(t *testing.T) {
 			_, err = update(func(r *chabipb.UpdateWebhookRequest) { r.EventTypes = &chabipb.StringList{} })
 			expect(t, err, codes.InvalidArgument, "validation_failed")
 
-			rot := must(h.hooks.RotateWebhookSecret(ctx, &chabipb.RotateWebhookSecretRequest{TenantId: tenant, Id: id}))(t)
+			rot := must(h.hooks.RotateWebhookSecret(ctx, &chabipb.RotateWebhookSecretRequest{TenantId: scopeOf(tenant), Id: id}))(t)
 			if s := rot.GetSecret(); !strings.HasPrefix(s, "whsec_") || s == made.GetSecret() || rot.GetWebhook().GetPreviousSecretUntil() == nil {
 				t.Fatalf("rotate: %v", rot)
 			}
 
-			test := must(h.hooks.TestWebhook(ctx, &chabipb.TestWebhookRequest{TenantId: tenant, Id: id}))(t).GetDelivery()
+			test := must(h.hooks.TestWebhook(ctx, &chabipb.TestWebhookRequest{TenantId: scopeOf(tenant), Id: id}))(t).GetDelivery()
 			if test.GetState() != "pending" || test.GetNextAttemptAt() == nil || test.GetFinishedAt() != nil || test.GetEndpointId() != id ||
 				test.GetEvent().GetType() != "webhook.test" || test.GetEvent().GetId() != test.GetEventId() || test.GetEvent().GetTenantId() != tenant {
 				t.Fatalf("test: %v", test)
 			}
 			redeliver := func(delivery string) (*chabipb.WebhookDelivery, error) {
-				res, err := h.hooks.RedeliverWebhook(ctx, &chabipb.RedeliverWebhookRequest{TenantId: tenant, WebhookId: id, DeliveryId: delivery})
+				res, err := h.hooks.RedeliverWebhook(ctx, &chabipb.RedeliverWebhookRequest{TenantId: scopeOf(tenant), WebhookId: id, DeliveryId: delivery})
 				return res.GetDelivery(), err
 			}
 			_, err = redeliver(test.GetId())
@@ -86,7 +96,7 @@ func TestWebhookService(t *testing.T) {
 			must(h.auth.Login(h.basic(c), &chabipb.LoginRequest{Email: "admin@example.com", Password: password}))(t)
 			h.work()
 			deliveries := func(req *chabipb.ListWebhookDeliveriesRequest) (*chabipb.ListWebhookDeliveriesResponse, error) {
-				req.TenantId, req.WebhookId = tenant, id
+				req.TenantId, req.WebhookId = scopeOf(tenant), id
 				return h.hooks.ListWebhookDeliveries(ctx, req)
 			}
 			all := must(deliveries(&chabipb.ListWebhookDeliveriesRequest{}))(t)
@@ -129,7 +139,7 @@ func TestWebhookService(t *testing.T) {
 				"no event types":  {Url: hookURL},
 			} {
 				t.Log(name)
-				req.TenantId = tenant
+				req.TenantId = scopeOf(tenant)
 				_, err := h.hooks.CreateWebhook(ctx, req)
 				expect(t, err, codes.InvalidArgument, "validation_failed")
 			}
@@ -143,13 +153,13 @@ func TestWebhookService(t *testing.T) {
 			if u := must(update(func(r *chabipb.UpdateWebhookRequest) { r.Enabled = &off }))(t); u.GetStatus() != "disabled" || u.GetDisabledReason() != "admin" {
 				t.Fatalf("disabled: %v", u)
 			}
-			_, err = h.hooks.TestWebhook(ctx, &chabipb.TestWebhookRequest{TenantId: tenant, Id: id})
+			_, err = h.hooks.TestWebhook(ctx, &chabipb.TestWebhookRequest{TenantId: scopeOf(tenant), Id: id})
 			expect(t, err, codes.AlreadyExists, "webhook_disabled")
 			_, err = redeliver(test.GetId())
 			expect(t, err, codes.AlreadyExists, "webhook_disabled")
 
-			must(h.hooks.DeleteWebhook(ctx, &chabipb.DeleteWebhookRequest{TenantId: tenant, Id: id}))(t)
-			_, err = h.hooks.GetWebhook(ctx, &chabipb.GetWebhookRequest{TenantId: tenant, Id: id})
+			must(h.hooks.DeleteWebhook(ctx, &chabipb.DeleteWebhookRequest{TenantId: scopeOf(tenant), Id: id}))(t)
+			_, err = h.hooks.GetWebhook(ctx, &chabipb.GetWebhookRequest{TenantId: scopeOf(tenant), Id: id})
 			expect(t, err, codes.NotFound, "not_found")
 		})
 	}
@@ -158,13 +168,13 @@ func TestWebhookService(t *testing.T) {
 // namedHookCalls calls every RPC that names an endpoint.
 func namedHookCalls(h *harness, ctx context.Context, tenant, id, delivery string) map[string]error {
 	errs := map[string]error{}
-	_, errs["get"] = h.hooks.GetWebhook(ctx, &chabipb.GetWebhookRequest{TenantId: tenant, Id: id})
-	_, errs["update"] = h.hooks.UpdateWebhook(ctx, &chabipb.UpdateWebhookRequest{TenantId: tenant, Id: id})
-	_, errs["rotate"] = h.hooks.RotateWebhookSecret(ctx, &chabipb.RotateWebhookSecretRequest{TenantId: tenant, Id: id})
-	_, errs["test"] = h.hooks.TestWebhook(ctx, &chabipb.TestWebhookRequest{TenantId: tenant, Id: id})
-	_, errs["deliveries"] = h.hooks.ListWebhookDeliveries(ctx, &chabipb.ListWebhookDeliveriesRequest{TenantId: tenant, WebhookId: id})
-	_, errs["redeliver"] = h.hooks.RedeliverWebhook(ctx, &chabipb.RedeliverWebhookRequest{TenantId: tenant, WebhookId: id, DeliveryId: delivery})
-	_, errs["delete"] = h.hooks.DeleteWebhook(ctx, &chabipb.DeleteWebhookRequest{TenantId: tenant, Id: id})
+	_, errs["get"] = h.hooks.GetWebhook(ctx, &chabipb.GetWebhookRequest{TenantId: scopeOf(tenant), Id: id})
+	_, errs["update"] = h.hooks.UpdateWebhook(ctx, &chabipb.UpdateWebhookRequest{TenantId: scopeOf(tenant), Id: id})
+	_, errs["rotate"] = h.hooks.RotateWebhookSecret(ctx, &chabipb.RotateWebhookSecretRequest{TenantId: scopeOf(tenant), Id: id})
+	_, errs["test"] = h.hooks.TestWebhook(ctx, &chabipb.TestWebhookRequest{TenantId: scopeOf(tenant), Id: id})
+	_, errs["deliveries"] = h.hooks.ListWebhookDeliveries(ctx, &chabipb.ListWebhookDeliveriesRequest{TenantId: scopeOf(tenant), WebhookId: id})
+	_, errs["redeliver"] = h.hooks.RedeliverWebhook(ctx, &chabipb.RedeliverWebhookRequest{TenantId: scopeOf(tenant), WebhookId: id, DeliveryId: delivery})
+	_, errs["delete"] = h.hooks.DeleteWebhook(ctx, &chabipb.DeleteWebhookRequest{TenantId: scopeOf(tenant), Id: id})
 	return errs
 }
 
@@ -179,7 +189,7 @@ func TestWebhookScopes(t *testing.T) {
 	ids, deliveries := map[string]string{}, map[string]string{}
 	for _, tenant := range scopes {
 		ids[tenant] = must(h.hooks.CreateWebhook(h.root(), newHook(tenant, "*")))(t).GetWebhook().GetId()
-		deliveries[tenant] = must(h.hooks.TestWebhook(h.root(), &chabipb.TestWebhookRequest{TenantId: tenant, Id: ids[tenant]}))(t).GetDelivery().GetId()
+		deliveries[tenant] = must(h.hooks.TestWebhook(h.root(), &chabipb.TestWebhookRequest{TenantId: scopeOf(tenant), Id: ids[tenant]}))(t).GetDelivery().GetId()
 	}
 	for _, in := range scopes {
 		for _, of := range scopes {
@@ -203,10 +213,40 @@ func TestWebhookScopes(t *testing.T) {
 		}
 	}
 	for _, tenant := range scopes {
-		l := must(h.hooks.ListWebhooks(h.root(), &chabipb.ListWebhooksRequest{TenantId: tenant}))(t)
+		l := must(h.hooks.ListWebhooks(h.root(), &chabipb.ListWebhooksRequest{TenantId: scopeOf(tenant)}))(t)
 		if l.GetTotal() != 1 || l.GetWebhooks()[0].GetId() != ids[tenant] {
 			t.Errorf("list of %q: %v", tenant, l)
 		}
+	}
+}
+
+// A client that sets tenant_id to an empty string has lost a tenant ID. That
+// is not the server, even for root, and says so before anything else but who
+// is calling.
+func TestWebhookEmptyTenantIsRefused(t *testing.T) {
+	for name, configure := range map[string]func(*setup){"on": withWebhooks(&hookSender{}), "off": nil} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, configure)
+			tid, c := h.tenant("acme")
+			uid, tok := h.user(c, "admin@example.com")
+			h.makeAdmin(tid, uid)
+			for _, m := range methodsOf([]protoreflect.FileDescriptor{chabipb.File_chabi_v1_webhook_proto}) {
+				req := dynamicpb.NewMessage(m.Input())
+				req.Set(m.Input().Fields().ByName("tenant_id"), protoreflect.ValueOfString(""))
+				call := func(ctx context.Context) error {
+					return h.conn.Invoke(ctx, fullMethod(m), req, dynamicpb.NewMessage(m.Output()))
+				}
+				t.Log(m.Name())
+				expect(t, call(h.root()), codes.InvalidArgument, "validation_failed")
+				expect(t, call(h.bearer(tok.GetAccessToken())), codes.InvalidArgument, "validation_failed")
+				expect(t, call(h.ctx()), codes.Unauthenticated, "unauthenticated")
+			}
+			if name == "on" {
+				if l := must(h.hooks.ListWebhooks(h.root(), &chabipb.ListWebhooksRequest{}))(t); l.GetTotal() != 0 {
+					t.Errorf("a refused call made a server-wide webhook: %v", l)
+				}
+			}
+		})
 	}
 }
 
@@ -221,7 +261,7 @@ func TestWebhooksWithoutAKey(t *testing.T) {
 		}
 	}
 	// Whatever the request holds.
-	_, err := h.hooks.ListWebhooks(h.root(), &chabipb.ListWebhooksRequest{TenantId: tid, Limit: 101})
+	_, err := h.hooks.ListWebhooks(h.root(), &chabipb.ListWebhooksRequest{TenantId: &tid, Limit: 101})
 	expect(t, err, codes.PermissionDenied, "webhooks_unavailable")
 }
 
@@ -250,7 +290,7 @@ func TestWebhookSecretIsShownOnce(t *testing.T) {
 					}
 				}
 			}
-			rot := must(h.hooks.RotateWebhookSecret(h.root(), &chabipb.RotateWebhookSecretRequest{TenantId: tenant, Id: id}))(t)
+			rot := must(h.hooks.RotateWebhookSecret(h.root(), &chabipb.RotateWebhookSecretRequest{TenantId: scopeOf(tenant), Id: id}))(t)
 			e, err := h.env.Store.GetWebhookEndpoint(context.Background(), tenant, id)
 			if err != nil {
 				t.Fatal(err)
@@ -259,14 +299,14 @@ func TestWebhookSecretIsShownOnce(t *testing.T) {
 			hidden("rotate", rot)
 			secrets["second secret"] = rot.GetSecret()
 
-			hidden("list", must(h.hooks.ListWebhooks(h.root(), &chabipb.ListWebhooksRequest{TenantId: tenant}))(t))
-			hidden("get", must(h.hooks.GetWebhook(h.root(), &chabipb.GetWebhookRequest{TenantId: tenant, Id: id}))(t))
-			hidden("update", must(h.hooks.UpdateWebhook(h.root(), &chabipb.UpdateWebhookRequest{TenantId: tenant, Id: id}))(t))
-			test := must(h.hooks.TestWebhook(h.root(), &chabipb.TestWebhookRequest{TenantId: tenant, Id: id}))(t)
+			hidden("list", must(h.hooks.ListWebhooks(h.root(), &chabipb.ListWebhooksRequest{TenantId: scopeOf(tenant)}))(t))
+			hidden("get", must(h.hooks.GetWebhook(h.root(), &chabipb.GetWebhookRequest{TenantId: scopeOf(tenant), Id: id}))(t))
+			hidden("update", must(h.hooks.UpdateWebhook(h.root(), &chabipb.UpdateWebhookRequest{TenantId: scopeOf(tenant), Id: id}))(t))
+			test := must(h.hooks.TestWebhook(h.root(), &chabipb.TestWebhookRequest{TenantId: scopeOf(tenant), Id: id}))(t)
 			hidden("test", test)
 			h.work()
-			hidden("deliveries", must(h.hooks.ListWebhookDeliveries(h.root(), &chabipb.ListWebhookDeliveriesRequest{TenantId: tenant, WebhookId: id}))(t))
-			hidden("redeliver", must(h.hooks.RedeliverWebhook(h.root(), &chabipb.RedeliverWebhookRequest{TenantId: tenant, WebhookId: id, DeliveryId: test.GetDelivery().GetId()}))(t))
+			hidden("deliveries", must(h.hooks.ListWebhookDeliveries(h.root(), &chabipb.ListWebhookDeliveriesRequest{TenantId: scopeOf(tenant), WebhookId: id}))(t))
+			hidden("redeliver", must(h.hooks.RedeliverWebhook(h.root(), &chabipb.RedeliverWebhookRequest{TenantId: scopeOf(tenant), WebhookId: id, DeliveryId: test.GetDelivery().GetId()}))(t))
 			hidden("audit trail", must(h.audit.ListAuditEvents(h.root(), &chabipb.ListAuditEventsRequest{TenantId: tid, Limit: 100}))(t))
 		})
 	}
@@ -281,9 +321,9 @@ func TestWebhookRefusedAddress(t *testing.T) {
 	sender.answer(webhook.Result{Reason: webhook.ReasonBlockedAddress})
 	for tenant, want := range map[string]string{tid: "dns", "": "blocked_address"} {
 		id := must(h.hooks.CreateWebhook(h.root(), newHook(tenant, "webhook.none")))(t).GetWebhook().GetId()
-		must(h.hooks.TestWebhook(h.root(), &chabipb.TestWebhookRequest{TenantId: tenant, Id: id}))(t)
+		must(h.hooks.TestWebhook(h.root(), &chabipb.TestWebhookRequest{TenantId: scopeOf(tenant), Id: id}))(t)
 		h.work()
-		l := must(h.hooks.ListWebhookDeliveries(h.root(), &chabipb.ListWebhookDeliveriesRequest{TenantId: tenant, WebhookId: id}))(t)
+		l := must(h.hooks.ListWebhookDeliveries(h.root(), &chabipb.ListWebhookDeliveriesRequest{TenantId: scopeOf(tenant), WebhookId: id}))(t)
 		if d := l.GetDeliveries()[0]; d.GetLastError() != want || d.GetLastStatus() != 0 {
 			t.Errorf("%q: %v, want the reason %q", tenant, d, want)
 		}

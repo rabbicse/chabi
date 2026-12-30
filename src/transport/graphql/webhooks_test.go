@@ -25,8 +25,8 @@ const (
 	deleteHook     = `mutation($t: ID, $id: ID!) { deleteWebhook(tenantId: $t, id: $id) }`
 	rotateHook     = `mutation($t: ID, $id: ID!) { rotateWebhookSecret(tenantId: $t, id: $id) { secret webhook { ` + hookFields + ` } } }`
 	testHook       = `mutation($t: ID, $id: ID!) { testWebhook(tenantId: $t, id: $id) { ` + deliveryFields + ` } }`
-	hookDeliveries = `query($t: ID, $id: ID!, $state: String, $limit: Int, $cursor: String) {
-		webhookDeliveries(tenantId: $t, webhookId: $id, state: $state, limit: $limit, cursor: $cursor) {
+	hookDeliveries = `query($t: ID, $id: ID!, $state: String, $limit: Int, $offset: Int, $cursor: String) {
+		webhookDeliveries(tenantId: $t, webhookId: $id, state: $state, limit: $limit, offset: $offset, cursor: $cursor) {
 			items { ` + deliveryFields + ` } total nextCursor } }`
 	redeliverHook = `mutation($t: ID, $id: ID!, $d: ID!) { redeliverWebhook(tenantId: $t, webhookId: $id, deliveryId: $d) { ` + deliveryFields + ` } }`
 )
@@ -122,6 +122,11 @@ func TestWebhooks(t *testing.T) {
 			if second.str("webhookDeliveries.items.0.id") != did || second.at("webhookDeliveries.nextCursor") != nil {
 				t.Fatalf("second page: %s", second.Raw)
 			}
+			if r := h.ok(call(hookDeliveries, "id", id, "limit", 1, "offset", 1)); r.str("webhookDeliveries.items.0.id") != did || r.num("webhookDeliveries.total") != 2 {
+				t.Fatalf("offset 1: %s", r.Raw)
+			}
+			h.fails(call(hookDeliveries, "id", id, "offset", -1), "validation_failed")
+			h.fails(call(hookDeliveries, "id", id, "offset", 1, "cursor", first.str("webhookDeliveries.nextCursor")), "validation_failed")
 			if r := h.ok(call(hookDeliveries, "id", id, "state", "failed")); r.num("webhookDeliveries.total") != 0 {
 				t.Fatalf("failed ones: %s", r.Raw)
 			}
@@ -226,6 +231,8 @@ func TestWebhookScopes(t *testing.T) {
 		if r.Errors[0].Extensions.Details["tenant_id"] == "" {
 			t.Errorf("%s: the argument is not named: %s", field, r.Raw)
 		}
+		h.fails(h.gql(adminA, q, hookVars(q, "", ids[nil], deliveries[nil])), "validation_failed")
+		h.fails(h.gql("", q, hookVars(q, "", ids[nil], deliveries[nil])), "unauthenticated")
 	}
 	if r := h.ok(h.gql(adminKey, listHooks, M{"t": nil})); r.num("webhooks.total") != 1 {
 		t.Errorf("a refused field changed the server-wide webhooks: %s", r.Raw)
