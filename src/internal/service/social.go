@@ -94,6 +94,7 @@ func (s *Service) FinishExternalLogin(ctx context.Context, app *domain.Applicati
 	if err != nil {
 		return nil, nil, err
 	}
+	m.answersUser = true
 	u, m, err := s.externalSignIn(ctx, app, p, id, m)
 	if err != nil {
 		return nil, nil, err
