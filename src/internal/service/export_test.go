@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/social"
@@ -53,3 +54,6 @@ func EnrollmentTokenFor(s *Service, app *domain.Application, u *domain.User) str
 func SealTOTPSecret(s *Service, rec *domain.MFA, secret []byte) string {
 	return s.vault.Seal(sealTOTP, mfaOwner(rec), secret)
 }
+
+// WebhookJitter applies the service's retry jitter to d.
+func WebhookJitter(s *Service, d time.Duration) time.Duration { return s.opt.WebhookJitter(d) }

@@ -24,6 +24,7 @@ import (
 	"github.com/rabbicse/chabi/src/internal/security"
 	"github.com/rabbicse/chabi/src/internal/social"
 	"github.com/rabbicse/chabi/src/internal/store"
+	"github.com/rabbicse/chabi/src/internal/webhook"
 	"github.com/rabbicse/chabi/src/jwt"
 )
 
@@ -63,6 +64,14 @@ type Options struct {
 	// social.Default() once SocialKey is set, and it needs SocialKey.
 	SocialKey []byte
 	Social    *social.Client
+	// WebhookKey is CHABI_WEBHOOK_KEY: it turns on webhooks and seals their
+	// signing secrets. Webhooks sends the requests; nil means
+	// webhook.Default() once WebhookKey is set, and it needs WebhookKey.
+	// WebhookJitter lengthens the wait before a retry; nil adds up to 10% at
+	// random.
+	WebhookKey    []byte
+	Webhooks      webhook.Sender
+	WebhookJitter func(time.Duration) time.Duration
 	// WebAuthn turns on security keys as a second factor. Nil means off.
 	WebAuthn fido.Verifier
 	// Passkeys turns on passwordless sign-in with passkeys. It needs WebAuthn.
@@ -144,6 +153,9 @@ type Service struct {
 	// socialVault and social are nil unless social sign-in is on.
 	socialVault *security.Vault
 	social      *social.Client
+	// webhookVault and webhooks are nil unless webhooks are on.
+	webhookVault *security.Vault
+	webhooks     webhook.Sender
 	// webauthn is nil unless security keys are on.
 	webauthn fido.Verifier
 	// passkeys is true when passwordless passkeys are on (needs webauthn).
@@ -239,6 +251,25 @@ func New(st store.Store, keys *security.KeyRing, mail mailer.Mailer, opt Options
 		}
 	} else if opt.Social != nil {
 		return nil, errors.New("service: Social needs SocialKey")
+	}
+	if len(opt.WebhookKey) > 0 {
+		secret, err := hkdf.Key(sha256.New, opt.WebhookKey, nil, "chabi webhook vault v1", 32)
+		if err != nil {
+			return nil, errors.New("service: cannot derive the webhook vault key")
+		}
+		v, err := security.NewVault(hex.EncodeToString(secret))
+		if err != nil {
+			return nil, err
+		}
+		s.webhookVault, s.webhooks = v, opt.Webhooks
+		if s.webhooks == nil {
+			s.webhooks = webhook.Default()
+		}
+		if s.opt.WebhookJitter == nil {
+			s.opt.WebhookJitter = defaultWebhookJitter
+		}
+	} else if opt.Webhooks != nil {
+		return nil, errors.New("service: Webhooks needs WebhookKey")
 	}
 	if opt.Passkeys && opt.WebAuthn == nil {
 		return nil, errors.New("service: Passkeys needs WebAuthn")

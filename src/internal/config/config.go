@@ -49,8 +49,13 @@ type Config struct {
 	// SocialKey is the decoded CHABI_SOCIAL_KEY (at least 32 bytes). Nil means
 	// social sign-in is off.
 	SocialKey []byte
-	RSABits   int
-	AdminKey  string
+	// WebhookKey is the decoded CHABI_WEBHOOK_KEY (at least 32 bytes). Nil
+	// means webhooks are off. WebhookWorker is CHABI_WEBHOOK_WORKER: false
+	// lets an instance serve the API without delivering.
+	WebhookKey    []byte
+	WebhookWorker bool
+	RSABits       int
+	AdminKey      string
 
 	// AccessTokenAlg and IDTokenAlg sign access tokens and OpenID Connect ID
 	// tokens. OpenID Connect requires RS256 for ID tokens, so it is their default.
@@ -216,6 +221,8 @@ func load(get func(string) string) (*Config, error) {
 	}
 	c.OPAQUEKey = l.opaqueKey("CHABI_OPAQUE_KEY")
 	c.SocialKey = l.opaqueKey("CHABI_SOCIAL_KEY")
+	c.WebhookKey = l.opaqueKey("CHABI_WEBHOOK_KEY")
+	c.WebhookWorker = l.bool("CHABI_WEBHOOK_WORKER", true)
 	c.Passkeys = l.bool("CHABI_PASSKEYS", false)
 	c.LegacyEnv = l.legacy
 	l.errs = append(l.errs, c.validate()...)
