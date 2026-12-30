@@ -319,6 +319,7 @@ func (s *Service) Login(ctx context.Context, app *domain.Application, rawEmail, 
 	if err := s.checkIssuance(app, m); err != nil {
 		return nil, nil, err
 	}
+	m.answersUser = true
 	u, m, err := s.verifyCredentials(ctx, app, rawEmail, password, m)
 	if err != nil {
 		return nil, nil, err
@@ -334,8 +335,8 @@ func (s *Service) signIn(ctx context.Context, app *domain.Application, u *domain
 	if err != nil {
 		return nil, nil, err
 	}
-	// Also before the session, so that a failed read leaves none behind. A
-	// second step has made the view already, before it was spent.
+	// The step that completed the sign-in has made the view already, before it
+	// recorded anything, unless its caller did not set answersUser.
 	view := m.view
 	if view == nil {
 		if view, err = s.userView(ctx, u); err != nil {
@@ -512,6 +513,9 @@ func (s *Service) afterFirstFactor(ctx context.Context, app *domain.Application,
 		if err := fits(f.authMethod()); err != nil {
 			return nil, m, err
 		}
+		if err := s.prepareView(ctx, u, &m); err != nil {
+			return nil, m, err
+		}
 		if err := s.recordSignIn(ctx, u, f, now); err != nil {
 			return nil, m, err
 		}
@@ -527,6 +531,13 @@ func (s *Service) afterFirstFactor(ctx context.Context, app *domain.Application,
 		if err := fits(f.authMethod(), domain.AuthWebAuthn); err != nil {
 			return nil, m, err
 		}
+		// Before the count is reset: the skip completes the sign-in.
+		device := s.trustedDevice(ctx, app, u, mfa, m)
+		if device != "" {
+			if err := s.prepareView(ctx, u, &m); err != nil {
+				return nil, m, err
+			}
+		}
 		// After the password, this resets only the count of wrong
 		// passwords. Wrong codes have their own count, which a password
 		// cannot reset. They have not signed in yet, so the last sign-in
@@ -534,7 +545,6 @@ func (s *Service) afterFirstFactor(ctx context.Context, app *domain.Application,
 		if err := s.firstFactorPassed(ctx, u, f); err != nil {
 			return nil, m, err
 		}
-		device := s.trustedDevice(ctx, app, u, mfa, m)
 		if device == "" {
 			return nil, m, s.requireMFA(ctx, app, u, mfa, f)
 		}
@@ -566,6 +576,9 @@ func (s *Service) afterFirstFactor(ctx context.Context, app *domain.Application,
 			return nil, m, err
 		}
 		return nil, m, s.requireEnrollment(app, u, f)
+	}
+	if err := s.prepareView(ctx, u, &m); err != nil {
+		return nil, m, err
 	}
 	if err := s.recordSignIn(ctx, u, f, now); err != nil {
 		return nil, m, err
