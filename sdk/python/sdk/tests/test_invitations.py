@@ -502,6 +502,29 @@ class SecretTest(unittest.TestCase):
                             self.assertEqual(caught.exception.code, "invalid_verification_token")
                             self.assertEqual((caught.exception.message, caught.exception.request_id), want)
 
+    def test_the_lifetime_and_the_status_hide_nothing(self) -> None:
+        def said(text: str) -> Callable[[Request], Response]:
+            error = {"code": "validation_failed", "message": f"not {text}"}
+            return answering(400, {"error": error, "meta": {"request_id": f"r-{text}"}})
+
+        for text, call in (
+            ("2592001", lambda client: client.create_invitation(ADMIN_TOKEN, "tenant-1", ADDRESS, expires_in_seconds=2592001)),
+            ("2592001", lambda client: client.resend_invitation(ADMIN_TOKEN, *IDS, expires_in_seconds=2592001)),
+            ("pending", lambda client: client.list_invitations(ADMIN_TOKEN, "tenant-1", status="pending")),
+        ):
+            for client in servers(said(text)):
+                with self.subTest(client=type(client).__name__, text=text):
+                    with self.assertRaises(ChabiApiError) as caught:
+                        done(call(client))
+                    self.assertEqual((caught.exception.message, caught.exception.request_id), (f"not {text}", f"r-{text}"))
+        # The value of a custom field that has such a name still counts.
+        for name, value in (("status", "TEAM-MARKER-LONG"), ("expires_in_seconds", 8675309123)):
+            for client in servers(said(str(value))):
+                with self.subTest(client=type(client).__name__, field=name):
+                    with self.assertRaises(ChabiApiError) as caught:
+                        done(client.create_invitation(ADMIN_TOKEN, "tenant-1", ADDRESS, fields={name: value}))
+                    self.assertEqual(caught.exception.message, HIDDEN)
+
     def test_a_new_token_is_in_no_error(self) -> None:
         """The answer has the token, and is cut, is not JSON or is no answer of Chabi."""
         good = json.dumps({"data": {"invitation": INVITATION, "token": INVITATION_TOKEN}}).encode()
@@ -517,7 +540,8 @@ class SecretTest(unittest.TestCase):
     def test_the_codes_of_invitations(self) -> None:
         codes = (Codes.SIGN_UP_CLOSED, Codes.INVITATION_CLOSED, Codes.INVITATION_IN_PROGRESS)
         self.assertEqual(codes, ("sign_up_closed", "invitation_closed", "invitation_in_progress"))
-        self.assertLessEqual(set(codes), Codes.ALL)
+        self.assertEqual(Codes.INVALID_VERIFICATION_TOKEN, "invalid_verification_token")
+        self.assertLessEqual({*codes, Codes.INVALID_VERIFICATION_TOKEN}, Codes.ALL)
         with server_side() as (fake, _):
             for client in both_confidential(fake):
                 for call, path, code in (

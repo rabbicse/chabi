@@ -252,8 +252,8 @@ user = client.accept_invitation(token, password, name, fields={"team": None})  #
 - An argument that is not given is not sent. Without `name` in `accept_invitation` the person has the name
   of the invitation, and an empty one clears it. `None` for a value of `fields` removes the one from the
   invitation.
-- The application must be of the invitation's tenant. A bad token is `invalid_verification_token`,
-  whatever is wrong with it.
+- The application must be of the invitation's tenant. A bad token is `invalid_verification_token`
+  (`Codes.INVALID_VERIFICATION_TOKEN`), whatever is wrong with it.
 - **A new invitation for the same address replaces the open one,** whose token stops working. There is no
   `Idempotency-Key`: when an answer is lost, make the invitation again.
 - The values of an invitation are gone once it is closed or expired. One that is sent again after it expired
@@ -348,10 +348,11 @@ an error when it has a value of 16 bytes or more in it, or a shorter one as a wh
 - **Which values count:** the credentials in `Authorization` (the token, or the application's
   credentials and the client secret alone), and **every text and number in the body and the query**, whatever it
   is for, except those of `client_id`, `email`, `name`, `description`, `redirect_uri`, `scope`,
-  `grant_type`, `response_type`, `code_challenge`, `code_challenge_method`, `limit` and `offset`.
+  `grant_type`, `response_type`, `code_challenge`, `code_challenge_method`, `limit`, `offset`, `status` and
+  `expires_in_seconds`.
   A value in `fields` counts whatever its field is called, `name` too, and there `True` and `False` count as well.
 - **So a harmless message can be hidden too, and a short value hides many.** After `request` with the
-  body `{"status":"active"}` each message with "active" in it is hidden, and after `{"days":3}` each
+  body `{"mode":"active"}` each message with "active" in it is hidden, and after `{"days":3}` each
   with a "3". After `fields={"newsletter": False}` each message with the word "false" is hidden.
 - **A request ID is not hidden for a short value in it.** A value of the body under 16 bytes, such as a small
   number, hides the request ID only when it is all of it. A longer one hides it as a part too, and so do a token,
