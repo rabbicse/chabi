@@ -206,7 +206,7 @@ func TestETagHeaders(t *testing.T) {
 
 	// Lists carry no tag.
 	for _, path := range []string{"/api/v1/tenants", tp + "/applications", tp + "/users", tp + "/roles", tp + "/permissions", tp + "/identity-providers",
-		tp + "/user-fields", tp + "/groups", f.groupPath + "/roles", f.groupPath + "/members", tp + "/users/" + f.userID + "/groups"} {
+		tp + "/user-fields", tp + "/invitations", tp + "/groups", f.groupPath + "/roles", f.groupPath + "/members", tp + "/users/" + f.userID + "/groups"} {
 		if r := f.expect(f.do("GET", path, adminKey, nil), 200, ""); r.Header.Get("ETag") != "" {
 			t.Fatalf("GET %s has an ETag", path)
 		}
@@ -401,6 +401,11 @@ func TestPreconditionOnUnsupportedRoute(t *testing.T) {
 		{"POST", tp + "/user-fields", adminKey, M{"name": "other", "label": "Other", "type": "string"}},
 		{"GET", tp + "/user-fields", adminKey, nil},
 		{"DELETE", f.fieldPath, adminKey, nil},
+		{"POST", tp + "/invitations", adminKey, M{"email": "new@example.com"}},
+		{"GET", tp + "/invitations", adminKey, nil},
+		{"GET", tp + "/invitations/x", adminKey, nil},
+		{"POST", tp + "/invitations/x/resend", adminKey, M{}},
+		{"DELETE", tp + "/invitations/x", adminKey, nil},
 		{"PUT", f.groupPath + "/roles/" + f.roleID, adminKey, nil},
 		{"PUT", f.groupPath + "/members/" + f.userID, adminKey, nil},
 		{"POST", "/api/v1/users/me/password", f.access, M{"current_password": password, "new_password": password + "!"}},
