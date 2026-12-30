@@ -1,7 +1,11 @@
 package graphqlapi_test
 
 import (
+	"encoding/json"
+	"fmt"
+	"maps"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -57,17 +61,65 @@ type socialHarness struct {
 	client, spa          string // "id:secret" of the confidential app, client ID of the public one
 	adaID, access, adaRT string
 	seen                 []string // values that must never reach the log
+
+	oidc    *socialtest.OIDCFake // of newGenericHarness only
+	answers strings.Builder      // every answer to gql
+}
+
+// gql is harness.gql, and keeps the answer.
+func (h *socialHarness) gql(auth, query string, vars M, headers ...string) result {
+	h.t.Helper()
+	r := h.harness.gql(auth, query, vars, headers...)
+	fmt.Fprintln(&h.answers, r.Header, r.Raw)
+	return r
+}
+
+// checkSecrets wants none of secrets in an answer, and neither them nor what
+// the harness has seen in the log.
+func (h *socialHarness) checkSecrets(secrets ...string) {
+	h.t.Helper()
+	answers, logs := h.answers.String(), h.logs.String()
+	if !strings.Contains(answers, `"clientSecretSet":true`) || !strings.Contains(logs, "/graphql") {
+		h.t.Fatal("the answers or the log were not captured")
+	}
+	for _, s := range secrets {
+		if s == "" || strings.Contains(answers, s) {
+			h.t.Errorf("an answer contains a secret value (or it is empty) %q", s[:min(len(s), 8)]+"...")
+		}
+	}
+	for _, s := range append(secrets, h.seen...) {
+		if s != "" && strings.Contains(logs, s) {
+			h.t.Errorf("the log contains a secret value %q", s[:min(len(s), 8)]+"...")
+		}
+	}
 }
 
 func newSocialHarness(t *testing.T, on bool, mod func(*setup)) *socialHarness {
 	t.Helper()
 	fake := socialtest.New(t)
-	h := newHarness(t, func(s *setup) {
+	return socialHarnessOn(t, fake, func(o *service.Options) {
 		if on {
-			s.Service = func(o *service.Options) {
-				o.SocialKey, o.Social = []byte(strings.Repeat("s", 32)), fake.Client(5*time.Second)
-			}
+			o.SocialKey, o.Social = []byte(strings.Repeat("s", 32)), fake.Client(5*time.Second)
 		}
+	}, mod)
+}
+
+// newGenericHarness is newSocialHarness with social sign-in on, a fake generic
+// provider, and generic providers on or off.
+func newGenericHarness(t *testing.T, on bool) *socialHarness {
+	t.Helper()
+	fake, oidc := socialtest.New(t), socialtest.NewOIDC(t)
+	h := socialHarnessOn(t, fake, func(o *service.Options) {
+		o.SocialKey, o.SocialOIDC, o.Social = []byte(strings.Repeat("s", 32)), on, fake.ClientWith(oidc, 5*time.Second)
+	}, nil)
+	h.oidc, oidc.Now = oidc, h.env.Clock.Now
+	return h
+}
+
+func socialHarnessOn(t *testing.T, fake *socialtest.Fake, opt func(*service.Options), mod func(*setup)) *socialHarness {
+	t.Helper()
+	h := newHarness(t, func(s *setup) {
+		s.Service = opt
 		if mod != nil {
 			mod(s)
 		}
@@ -124,6 +176,8 @@ func (h *socialHarness) consent(st start, user any) string {
 		code, _ = h.fake.ConsentGoogle(st.url, u)
 	case socialtest.GitHubUser:
 		code, _ = h.fake.ConsentGitHub(st.url, u)
+	case socialtest.OIDCUser:
+		code, _ = h.oidc.Consent(st.url, u)
 	}
 	h.seen = append(h.seen, code)
 	return code
@@ -413,11 +467,239 @@ func TestSocialIsRateLimited(t *testing.T) {
 	}
 }
 
+const (
+	genericFields = `provider clientId clientSecretSet enabled allowSignUp allowedDomains issuer scopes
+		claimMapping { email emailVerified name } trustEmailVerified displayName`
+	setGenericProvider = `mutation($t: ID!, $p: String!, $in: IdentityProviderInput!, $m: String, $n: String) {
+		setIdentityProvider(tenantId: $t, provider: $p, input: $in, ifMatch: $m, ifNoneMatch: $n) { etag ` + genericFields + ` }
+	}`
+	listGenericProviders = `query($t: ID!) { identityProviders(tenantId: $t) { etag ` + genericFields + ` } }`
+)
+
+// putOIDC creates or changes the generic provider name.
+func (h *socialHarness) putOIDC(name string, in M) result {
+	h.t.Helper()
+	return h.gql(adminKey, setGenericProvider, M{"t": h.tenantID, "p": name, "in": in})
+}
+
+// oidcInput is what creating a provider at the harness's fake needs, and extra.
+func (h *socialHarness) oidcInput(extra M) M {
+	in := M{"clientId": "cid-oidc", "clientSecret": socialtest.DefaultClientSecret, "issuer": h.oidc.Issuer}
+	maps.Copy(in, extra)
+	return in
+}
+
+type providerView struct {
+	Provider           string
+	ClientID           string
+	ClientSecretSet    bool
+	Enabled            bool
+	AllowSignUp        bool
+	AllowedDomains     []string
+	Issuer             string
+	Scopes             []string
+	ClaimMapping       map[string]string
+	TrustEmailVerified bool
+	DisplayName        string
+}
+
+// viewIn is the provider at path.
+func viewIn(r result, path string) (v providerView) {
+	r.t.Helper()
+	raw, _ := json.Marshal(r.at(path))
+	if err := json.Unmarshal(raw, &v); err != nil || v.Provider == "" {
+		r.t.Fatalf("no provider at %q: %s", path, r.Raw)
+	}
+	return v
+}
+
+// failsOn wants a validation_failed about field.
+func (h *socialHarness) failsOn(r result, field string) {
+	h.t.Helper()
+	h.fails(r, "validation_failed")
+	if d := r.Errors[0].Extensions.Details; len(d) != 1 || d[field] == "" {
+		h.t.Fatalf("details %v, want %s", d, field)
+	}
+}
+
+// The cases of TestGenericProviderOverHTTP.
+func TestGenericProvider(t *testing.T) {
+	h := newGenericHarness(t, true)
+	const newSecret = "a-replacement-client-secret"
+	const set = "setIdentityProvider"
+
+	// Creating: an issuer is needed, and its discovery document is read.
+	h.failsOn(h.putOIDC("acme-sso", M{"clientId": "cid-oidc", "clientSecret": newSecret}), "issuer")
+	h.failsOn(h.putOIDC("acme-sso", h.oidcInput(M{"issuer": "https://id.example/?q=1"})), "issuer")
+	h.failsOn(h.putOIDC("A B", h.oidcInput(nil)), "provider")
+	broken := socialtest.NewOIDC(t)
+	broken.Fail["discovery"] = 500
+	if r := h.fails(h.putOIDC("acme-sso", h.oidcInput(M{"issuer": broken.Issuer})), "provider_discovery_failed"); len(r.Errors[0].Extensions.Details) != 1 ||
+		r.Errors[0].Extensions.Details["reason"] != "provider_status" {
+		t.Fatalf("details of a failed discovery: %s", r.Raw)
+	}
+	if r := h.ok(h.gql(adminKey, listGenericProviders, M{"t": h.tenantID})); len(r.at("identityProviders").([]any)) != 0 {
+		t.Fatalf("a refused provider was stored: %s", r.Raw)
+	}
+	createOnly := func() result {
+		return h.gql(adminKey, setGenericProvider, M{"t": h.tenantID, "p": "acme-sso", "n": "*", "in": h.oidcInput(M{"scopes": []string{"directory"},
+			"claimMapping": M{"email": "upn", "name": "display"}, "trustEmailVerified": true, "allowSignUp": true, "displayName": "Acme SSO"})})
+	}
+	made := h.ok(createOnly())
+	want := providerView{Provider: "acme-sso", ClientID: "cid-oidc", ClientSecretSet: true, Enabled: true, AllowSignUp: true,
+		AllowedDomains: []string{}, Issuer: h.oidc.Issuer, Scopes: []string{"openid", "directory"},
+		ClaimMapping:       map[string]string{"email": "upn", "emailVerified": "email_verified", "name": "display"},
+		TrustEmailVerified: true, DisplayName: "Acme SSO"}
+	if v := viewIn(made, set); !reflect.DeepEqual(v, want) {
+		t.Fatalf("created %+v, want %+v", v, want)
+	}
+	tag := made.str(set + ".etag")
+	listed := h.ok(h.gql(adminKey, listGenericProviders, M{"t": h.tenantID}))
+	if v := viewIn(listed, "identityProviders.0"); !reflect.DeepEqual(v, want) || tag == "" || listed.str("identityProviders.0.etag") != tag {
+		t.Fatalf("tag %q, list %s", tag, listed.Raw)
+	}
+	h.fails(createOnly(), "precondition_failed")
+
+	// Updating: what is left out or null stays; empty is a value.
+	for _, in := range []M{{}, {"issuer": nil, "scopes": nil, "claimMapping": nil, "trustEmailVerified": nil, "displayName": nil},
+		{"issuer": h.oidc.Issuer}} {
+		if v := viewIn(h.ok(h.putOIDC("acme-sso", in)), set); !reflect.DeepEqual(v, want) {
+			t.Fatalf("%v changed the provider to %+v", in, v)
+		}
+	}
+	h.env.Clock.Advance(time.Second)
+	upd := h.ok(h.putOIDC("acme-sso", M{"clientSecret": newSecret, "scopes": []string{}, "claimMapping": M{}, "displayName": ""}))
+	want.Scopes, want.DisplayName = []string{"openid"}, "acme-sso"
+	want.ClaimMapping = map[string]string{"email": "email", "emailVerified": "email_verified", "name": "name"}
+	if v := viewIn(upd, set); !reflect.DeepEqual(v, want) {
+		t.Fatalf("updated %+v, want %+v", v, want)
+	}
+	h.fails(h.gql(adminKey, setGenericProvider, M{"t": h.tenantID, "p": "acme-sso", "in": M{"displayName": "Stale"}, "m": tag}), "precondition_failed")
+	upd = h.ok(h.gql(adminKey, setGenericProvider, M{"t": h.tenantID, "p": "acme-sso", "m": upd.str(set + ".etag"),
+		"in": M{"clientSecret": socialtest.DefaultClientSecret, "claimMapping": M{"email": "upn", "name": nil}}}))
+	want.ClaimMapping["email"] = "upn"
+	if v := viewIn(upd, set); !reflect.DeepEqual(v, want) {
+		t.Fatalf("updated %+v, want %+v", v, want)
+	}
+
+	// Refused, each with the field, and nothing changes.
+	for _, c := range []struct {
+		provider, field string
+		in              M
+	}{
+		{"acme-sso", "issuer", M{"issuer": broken.Issuer, "clientSecret": newSecret}},
+		{"acme-sso", "issuer", M{"issuer": ""}},
+		{"acme-sso", "allow_sign_up", M{"trustEmailVerified": false}},
+		{"acme-sso", "scopes", M{"scopes": []string{"two words"}}},
+		{"acme-sso", "claim_mapping", M{"claimMapping": M{"email": "sub"}}},
+		{"acme-sso", "display_name", M{"displayName": "see https://evil.example"}},
+		{"acme-sso", "display_name", M{"displayName": "=?utf-8?q?x?="}},
+		{"acme-sso", "allowed_domains", M{"allowedDomains": []string{"example.com"}}},
+		{"acme-sso", "client_secret", M{"clientSecret": newSecret + "\n"}},
+		{"google", "issuer", M{"clientId": "x", "clientSecret": newSecret, "issuer": h.oidc.Issuer}},
+		{"google", "trust_email_verified", M{"trustEmailVerified": false}},
+	} {
+		h.failsOn(h.putOIDC(c.provider, c.in), c.field)
+	}
+	// What does not fit the schema is refused too, without the secret in the answer.
+	for _, in := range []M{{"claimMapping": M{"sub": "email"}, "clientSecret": newSecret}, {"clientSecret": []string{newSecret}}} {
+		if r := h.putOIDC("acme-sso", in); len(r.Errors) == 0 {
+			t.Fatalf("%v was accepted: %s", in, r.Raw)
+		}
+	}
+	listed = h.ok(h.gql(adminKey, listGenericProviders, M{"t": h.tenantID}))
+	if len(listed.at("identityProviders").([]any)) != 1 || listed.str("identityProviders.0.etag") != upd.str(set+".etag") {
+		t.Fatalf("a refused change was stored: %s", listed.Raw)
+	}
+
+	// Signing up and in.
+	grace := socialtest.OIDCUser{Sub: "s-grace", Name: "Grace", EmailVerified: true, Extra: map[string]any{"upn": "grace@example.com"}}
+	ada := socialtest.OIDCUser{Sub: "s-ada", Name: "Ada", EmailVerified: true, Extra: map[string]any{"upn": "ada@example.com"}}
+	st := h.startSignIn("acme-sso")
+	if !strings.HasPrefix(st.url, h.oidc.Issuer+"/auth?") {
+		t.Fatalf("authorizationUrl %q", st.url)
+	}
+	signUp := h.ok(h.finishSignIn("acme-sso", st, h.consent(st, grace)))
+	graceAccess := signUp.str("finishExternalLogin.tokens.accessToken")
+	h.seen = append(h.seen, graceAccess, signUp.str("finishExternalLogin.tokens.refreshToken"))
+	if signUp.str("finishExternalLogin.user.email") != "grace@example.com" {
+		t.Fatalf("sign-in answer: %s", signUp.Raw)
+	}
+	mine := h.ok(h.gql(graceAccess, myExternalIdentities, nil))
+	if mine.str("myExternalIdentities.0.provider") != "acme-sso" || mine.str("myExternalIdentities.0.email") != "grace@example.com" {
+		t.Fatalf("grace's identities: %s", mine.Raw)
+	}
+	st = h.startSignIn("acme-sso")
+	h.fails(h.finishSignIn("acme-sso", st, "not-a-code"), "external_sign_in_failed")
+	h.fails(h.finishSignIn("acme-sso", st, "not-a-code"), "invalid_external_state")
+	st = h.startSignIn("acme-sso")
+	h.fails(h.finishSignIn("acme-sso", st, h.consent(st, ada)), "external_account_not_linked")
+
+	// Linking, signing in with the link, and unlinking.
+	link := h.parseStart(h.ok(h.startLink("acme-sso", password)), "startExternalLink")
+	linked := h.ok(h.gql(h.access, finishExternalLink, M{"p": "acme-sso", "st": link.state, "code": h.consent(link, ada)}))
+	id := linked.str("finishExternalLink.id")
+	if linked.str("finishExternalLink.provider") != "acme-sso" || strings.Contains(linked.Raw, "s-ada") || len(h.identities(h.access)) != 1 {
+		t.Fatalf("linked %s", linked.Raw)
+	}
+	h.fails(h.startLink("acme-sso", password), "conflict")
+	st = h.startSignIn("acme-sso")
+	in := h.ok(h.finishSignIn("acme-sso", st, h.consent(st, ada)))
+	h.seen = append(h.seen, in.str("finishExternalLogin.tokens.accessToken"), in.str("finishExternalLogin.tokens.refreshToken"))
+	if in.str("finishExternalLogin.user.id") != h.adaID {
+		t.Fatalf("signed in as another user: %s", in.Raw)
+	}
+	h.ok(h.gql(h.access, unlinkExternalIdentity, M{"id": id, "pw": password}))
+	if n := len(h.identities(h.access)); n != 0 {
+		t.Fatalf("%d identities after unlinking", n)
+	}
+
+	// A name nobody configured, and one that no provider can have.
+	startAt := func(name string) result {
+		return h.gql(h.client, startExternalLogin, M{"p": name, "r": socialCallback, "c": h.clientID()})
+	}
+	for _, name := range []string{"nope-idp", "A B"} {
+		h.fails(startAt(name), "provider_not_configured")
+		h.fails(h.startLink(name, password), "provider_not_configured")
+	}
+
+	// The provider goes away: a start needs its discovery document, which is kept for an hour.
+	h.env.Clock.Advance(2 * time.Hour)
+	h.oidc.Close()
+	h.fails(startAt("acme-sso"), "external_sign_in_failed")
+	h.ok(h.gql(adminKey, deleteIdentityProvider, M{"t": h.tenantID, "p": "acme-sso"}))
+	h.fails(startAt("acme-sso"), "provider_not_configured")
+
+	// No secret, and nothing the provider issued, is in an answer or in the log.
+	if len(h.oidc.Issued()) == 0 {
+		t.Fatal("the provider issued nothing")
+	}
+	h.checkSecrets(append(h.oidc.Issued(), socialtest.DefaultClientSecret, newSecret)...)
+}
+
+func TestGenericProvidersOff(t *testing.T) {
+	h := newGenericHarness(t, false)
+	h.failsOn(h.putOIDC("acme-sso", h.oidcInput(nil)), "provider")
+	h.fails(h.gql(h.client, startExternalLogin, M{"p": "acme-sso", "r": socialCallback, "c": h.clientID()}), "provider_not_configured")
+	if h.oidc.Hits("discovery") != 0 {
+		t.Fatal("the issuer was contacted")
+	}
+	// Google still works. What only a generic provider has is empty.
+	h.configure("google", true)
+	v := viewIn(h.ok(h.gql(adminKey, listGenericProviders, M{"t": h.tenantID})), "identityProviders.0")
+	if !reflect.DeepEqual(v, providerView{Provider: "google", ClientID: "cid-google", ClientSecretSet: true, Enabled: true, AllowSignUp: true,
+		AllowedDomains: []string{}, Scopes: []string{}, ClaimMapping: map[string]string{"email": "", "emailVerified": "", "name": ""}, DisplayName: "Google"}) {
+		t.Fatalf("google: %+v", v)
+	}
+	st := h.startSignIn("google")
+	h.ok(h.finishSignIn("google", st, h.consent(st, googleGrace)))
+}
+
 // The schema has no field that could carry a provider's client secret, and
 // no answer did.
 func TestIdentityProviderSecretNotExposed(t *testing.T) {
-	h := newSocialHarness(t, true, nil)
-	for _, name := range []string{"IdentityProvider", "ExternalIdentity", "ExternalLoginStart"} {
+	h := newGenericHarness(t, true)
+	for _, name := range []string{"IdentityProvider", "IdentityProviderClaims", "ExternalIdentity", "ExternalLoginStart"} {
 		r := h.ok(h.gql("", `query($n: String!) { __type(name: $n) { fields { name } } }`, M{"n": name}))
 		fields, _ := r.at("__type.fields").([]any)
 		if len(fields) == 0 {
@@ -436,11 +718,10 @@ func TestIdentityProviderSecretNotExposed(t *testing.T) {
 		t.Fatalf("IdentityProviderInput has no clientSecret: %s", r.Raw)
 	}
 	// And no answer does.
-	set := h.configure("github", false)
-	list := h.ok(h.gql(adminKey, identityProviders, M{"t": h.tenantID}))
-	if strings.Contains(set.Raw+list.Raw+h.logs.String(), socialtest.DefaultClientSecret) {
-		t.Fatal("the client secret reached a response or the log")
-	}
+	h.configure("github", false)
+	h.ok(h.putOIDC("acme-sso", h.oidcInput(nil)))
+	h.ok(h.gql(adminKey, listGenericProviders, M{"t": h.tenantID}))
+	h.checkSecrets(socialtest.DefaultClientSecret)
 }
 
 // finishExternalLogin takes a deviceToken and answers with the device, as
