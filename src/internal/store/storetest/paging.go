@@ -101,10 +101,11 @@ func testCursorOnEachList(t *testing.T, f fixture) {
 	u := f.user(tn.ID, "each@example.com")
 	a := f.app(tn.ID, "each")
 	type pos = store.Cursor
-	lists := map[string]struct {
+	type pagedList struct {
 		add  func(i int)
 		list func(p store.Page) ([]pos, error)
-	}{
+	}
+	lists := map[string]pagedList{
 		"applications": {
 			func(i int) { f.app(tn.ID, fmt.Sprintf("each-%d", i)) },
 			func(p store.Page) ([]pos, error) {
@@ -154,6 +155,32 @@ func testCursorOnEachList(t *testing.T, f fixture) {
 				return positions(l, func(x *domain.AuditEvent) pos { return pos{CreatedAt: x.CreatedAt, ID: x.ID} }), err
 			},
 		},
+	}
+	if gs, ok := f.st.(store.Groups); ok {
+		g := f.group(tn.ID, "members")
+		lists["groups"] = pagedList{
+			func(i int) {
+				must(t, gs.CreateGroup(ctx, newGroup(tn.ID, fmt.Sprintf("g%d", i), ts(time.Duration(i+1)*time.Second))))
+			},
+			func(p store.Page) ([]pos, error) {
+				l, _, err := gs.ListGroups(ctx, tn.ID, p)
+				return positions(l, func(x *domain.Group) pos { return pos{CreatedAt: x.CreatedAt, ID: x.ID} }), err
+			},
+		}
+		lists["group members"] = pagedList{
+			func(i int) {
+				m := &domain.User{ID: security.NewID(), TenantID: tn.ID, Email: fmt.Sprintf("member%d@example.com", i), Name: "N",
+					PasswordHash: "h", Status: domain.StatusActive, CreatedAt: ts(time.Duration(i) * time.Second), UpdatedAt: ts(0)}
+				must(t, f.st.CreateUser(ctx, m))
+				must(t, gs.AddGroupMember(ctx, tn.ID, g.ID, m.ID, ts(0)))
+			},
+			func(p store.Page) ([]pos, error) {
+				l, _, err := gs.ListGroupMembers(ctx, tn.ID, g.ID, p)
+				return positions(l, func(x *domain.User) pos { return pos{CreatedAt: x.CreatedAt, ID: x.ID} }), err
+			},
+		}
+	} else {
+		t.Run("groups", func(t *testing.T) { groupsOf(t, f.st) }) // reports the skip
 	}
 	for name, l := range lists {
 		for i := 0; i < 3; i++ {

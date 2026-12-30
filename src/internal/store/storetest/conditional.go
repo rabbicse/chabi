@@ -41,7 +41,7 @@ func (f fixture) casTargets(tn *domain.Tenant) map[string]casTarget {
 	// SetOPAQUERecord compares the user's updated_at; a user of its own.
 	ou := f.user(tn.ID, "opaque@example.com")
 
-	return map[string]casTarget{
+	targets := map[string]casTarget{
 		"tenant": {id: tn.ID,
 			write: func(tenantID, id, v string, at, expect time.Time) error {
 				c := *tn
@@ -145,6 +145,23 @@ func (f fixture) casTargets(tn *domain.Tenant) map[string]casTarget {
 				return x.UpdatedAt, string(r.Record), nil
 			}},
 	}
+	if gs, ok := f.st.(store.Groups); ok {
+		g := f.group(tn.ID, "staff")
+		targets["group"] = casTarget{id: g.ID,
+			write: func(tenantID, id, v string, at, expect time.Time) error {
+				c := *g
+				c.TenantID, c.ID, c.Name, c.UpdatedAt = tenantID, id, v, at
+				return gs.UpdateGroup(ctx, &c, expect)
+			},
+			read: func(id string) (time.Time, string, error) {
+				x, err := gs.GetGroup(ctx, tn.ID, id)
+				if err != nil {
+					return time.Time{}, "", err
+				}
+				return x.UpdatedAt, x.Name, nil
+			}}
+	}
+	return targets
 }
 
 // testConditionalUpdate checks the compare-and-swap of every update that
@@ -154,6 +171,9 @@ func testConditionalUpdate(t *testing.T, f fixture) {
 	missing := map[string]string{"identity provider": domain.ProviderGitHub}
 	// Milliseconds are part of the comparison.
 	at1, at2, at3 := ts(time.Minute).Add(456*time.Millisecond), ts(2*time.Minute).Add(789*time.Millisecond), ts(3*time.Minute)
+	if _, ok := f.st.(store.Groups); !ok {
+		t.Run("group", func(t *testing.T) { groupsOf(t, f.st) }) // reports the skip
+	}
 	for name, c := range f.casTargets(tn) {
 		t.Run(name, func(t *testing.T) {
 			want := func(at time.Time, value string) {

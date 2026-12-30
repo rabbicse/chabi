@@ -196,6 +196,70 @@ type Webhooks interface {
 	RequeueWebhookDelivery(ctx context.Context, tenantID, endpointID, id string, at, expires time.Time) error
 }
 
+// Groups is the persistence of groups. It is not part of Store yet: a backend
+// that has it is asserted to it.
+//
+// The three limits (domain.MaxGroupsPerTenant, MaxRolesPerGroup and
+// MaxGroupsPerUser) are held here, in one atomic step with the write, so that
+// several callers at once can never pass one together. CreateGroup,
+// AssignGroupRole and AddGroupMember check in this order: a record that is
+// missing or in another tenant is domain.ErrNotFound; an assignment or a
+// membership that exists already is a success that writes nothing, also at the
+// limit; then the limit.
+//
+// Changing a group's roles or members does not change its UpdatedAt.
+//
+// Deleting a group, a role or a user ends the assignments and memberships that
+// name it: they give no roles, are in no list and do not count toward a limit.
+type Groups interface {
+	// CreateGroup returns domain.ErrNotFound if there is no tenant g.TenantID,
+	// domain.ErrGroupLimitReached if it has MaxGroupsPerTenant groups, whether
+	// or not the name is taken, and domain.ErrConflict if the name is taken in
+	// the tenant or the ID is used in any.
+	CreateGroup(ctx context.Context, g *domain.Group) error
+	GetGroup(ctx context.Context, tenantID, id string) (*domain.Group, error)
+	ListGroups(ctx context.Context, tenantID string, p Page) ([]*domain.Group, int, error)
+	// UpdateGroup writes Name, Description and UpdatedAt. It is
+	// compare-and-swap on expect, as the updates of Store are, and returns
+	// domain.ErrConflict if another group of the tenant has the name.
+	UpdateGroup(ctx context.Context, g *domain.Group, expect time.Time) error
+	// DeleteGroup also ends its assignments and memberships. A group made
+	// later under the same name has none of them.
+	DeleteGroup(ctx context.Context, tenantID, id string) error
+
+	// AssignGroupRole gives the group a role. Both must belong to tenantID,
+	// otherwise domain.ErrNotFound. At MaxRolesPerGroup it returns
+	// domain.ErrGroupRoleLimitReached.
+	AssignGroupRole(ctx context.Context, tenantID, groupID, roleID string, at time.Time) error
+	// UnassignGroupRole returns domain.ErrNotFound if the group does not have
+	// the role.
+	UnassignGroupRole(ctx context.Context, tenantID, groupID, roleID string) error
+	// ListGroupRoles returns the group's roles with their permissions, sorted
+	// by name; an empty list for an unknown group.
+	ListGroupRoles(ctx context.Context, tenantID, groupID string) ([]*domain.Role, error)
+
+	// AddGroupMember puts the user in the group. Both must belong to tenantID,
+	// otherwise domain.ErrNotFound. At MaxGroupsPerUser it returns
+	// domain.ErrUserGroupLimitReached.
+	AddGroupMember(ctx context.Context, tenantID, groupID, userID string, at time.Time) error
+	// RemoveGroupMember returns domain.ErrNotFound if the user is not in the
+	// group.
+	RemoveGroupMember(ctx context.Context, tenantID, groupID, userID string) error
+	// ListGroupMembers lists the group's users, newest user first (by the
+	// user's CreatedAt, not by when they joined); none for an unknown group.
+	ListGroupMembers(ctx context.Context, tenantID, groupID string, p Page) ([]*domain.User, int, error)
+	// ListUserGroups returns the user's groups, sorted by name; an empty list
+	// for an unknown user.
+	ListUserGroups(ctx context.Context, tenantID, userID string) ([]*domain.Group, error)
+
+	// ListEffectiveUserRoles returns every role the user has, directly or
+	// through a group, each once, with its permissions, sorted by name and
+	// then ID. Groups is sorted the same way and never nil. The list is empty
+	// for an unknown user. The tenant must match on the user's groups and on
+	// the roles. ListUserRoles still returns the direct ones only.
+	ListEffectiveUserRoles(ctx context.Context, tenantID, userID string) ([]*domain.EffectiveRole, error)
+}
+
 // Lookup holds the reads that sign-in makes on almost every request. It may
 // return a cached copy that is slightly out of date, so never change a record
 // from a Lookup and write it back: that could undo someone else's change.

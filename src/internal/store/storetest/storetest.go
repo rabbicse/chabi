@@ -180,6 +180,14 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"DPoPProofRace":                     testDPoPProofRace,
 		"RefreshTokenBinding":               testRefreshTokenBinding,
 		"ApplicationRequireDPoP":            testApplicationRequireDPoP,
+		"Groups":                            testGroups,
+		"GroupRoles":                        testGroupRoles,
+		"GroupMembers":                      testGroupMembers,
+		"EffectiveUserRoles":                testEffectiveUserRoles,
+		"GroupsStayInTheirTenant":           testGroupsStayInTheirTenant,
+		"GroupDeletes":                      testGroupDeletes,
+		"GroupLimits":                       testGroupLimits,
+		"GroupLimitRace":                    testGroupLimitRace,
 	}
 	for name, fn := range tests {
 		t.Run(name, func(t *testing.T) {
