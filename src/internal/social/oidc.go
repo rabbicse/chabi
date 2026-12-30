@@ -6,7 +6,11 @@ package social
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"math/big"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -21,6 +25,11 @@ const (
 
 	authBasic = "client_secret_basic"
 	authPost  = "client_secret_post"
+
+	// A tenant names the issuer, so the cost of its keys is bounded: the size
+	// of the set, and the size of a modulus before any arithmetic on it.
+	maxKeys        = 32
+	maxModulusBits = 8192
 )
 
 // maxCachedIssuers bounds the cache; a variable so that tests can lower it.
@@ -129,6 +138,11 @@ func (c *Client) discover(ctx context.Context, issuer string, now time.Time) (*d
 	}
 	e := c.entry(issuer, now)
 	defer c.release(e)
+	return c.discoverEntry(ctx, e, issuer, now)
+}
+
+// discoverEntry is discover on an entry the caller holds.
+func (c *Client) discoverEntry(ctx context.Context, e *issuerEntry, issuer string, now time.Time) (*discovery, *Failure) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.doc != nil && now.Sub(e.docAt) < discoveryMaxAge {
@@ -143,6 +157,12 @@ func (c *Client) discover(ctx context.Context, issuer string, now time.Time) (*d
 		e.docFail = f.Reason
 		c.setLoaded(e, false)
 		return nil, f
+	}
+	// Keys of another jwks_uri are no longer the provider's. The new ones may
+	// be fetched at once: only the provider's document can cause this, and it
+	// is read at most once an hour.
+	if e.doc != nil && e.doc.JWKS != doc.JWKS {
+		e.keys, e.keysAttempt, e.keysFail = nil, time.Time{}, ""
 	}
 	e.doc, e.docAt, e.docFail = doc, now, ""
 	c.setLoaded(e, true)
@@ -192,4 +212,199 @@ func knownAuthMethods(listed []string) []string {
 		}
 	}
 	return kept
+}
+
+// OIDCProvider is one tenant's generic provider. An empty claim name stands for
+// the standard one.
+type OIDCProvider struct {
+	Issuer, ClientID, ClientSecret string
+	// Scopes are sent as given.
+	Scopes []string
+	// The ID token members that hold the email, its verified flag and the name.
+	EmailClaim, EmailVerifiedClaim, NameClaim string
+}
+
+// OIDCAuthorizationURL is where to send the user's browser. It reads the
+// provider's discovery document; a refusal is a *Failure.
+func (c *Client) OIDCAuthorizationURL(ctx context.Context, p OIDCProvider, redirectURI, state, codeChallenge, nonce string, now time.Time) (string, error) {
+	if p.ClientID == "" {
+		return "", fail("client_not_configured")
+	}
+	doc, f := c.discover(ctx, p.Issuer, now)
+	if f != nil {
+		return "", f
+	}
+	u, err := url.Parse(doc.Authorization)
+	if err != nil {
+		return "", fail("discovery_invalid")
+	}
+	q := u.Query()
+	for k, v := range map[string]string{
+		"response_type":         "code",
+		"client_id":             p.ClientID,
+		"redirect_uri":          redirectURI,
+		"scope":                 strings.Join(p.Scopes, " "),
+		"state":                 state,
+		"nonce":                 nonce,
+		"code_challenge":        codeChallenge,
+		"code_challenge_method": "S256",
+	} {
+		q.Set(k, v)
+	}
+	u.RawQuery = q.Encode()
+	return u.String(), nil
+}
+
+// OIDCExchange redeems the authorization code and returns the identity in the
+// verified ID token. Any provider-side problem is a *Failure.
+func (c *Client) OIDCExchange(ctx context.Context, p OIDCProvider, code, redirectURI, verifier, nonce string, now time.Time) (*Identity, error) {
+	// An empty client ID would match an empty audience.
+	if p.ClientID == "" || p.ClientSecret == "" {
+		return nil, fail("client_not_configured")
+	}
+	if c.CheckIssuer(p.Issuer) != nil {
+		return nil, fail("issuer_invalid")
+	}
+	// Held to the end, so that the document and the keys are one entry's.
+	e := c.entry(p.Issuer, now)
+	defer c.release(e)
+	doc, f := c.discoverEntry(ctx, e, p.Issuer, now)
+	if f != nil {
+		return nil, f
+	}
+	token, f := c.redeemCode(ctx, p, doc, code, redirectURI, verifier)
+	if f != nil {
+		return nil, f
+	}
+	payload, f := c.verifyIssuerToken(ctx, e, token, now)
+	if f != nil {
+		return nil, f
+	}
+	id, f := oidcIdentity(payload, p, nonce, now)
+	if f != nil {
+		return nil, f
+	}
+	return id, nil
+}
+
+// redeemCode returns the ID token the token endpoint gives for code. The URL is
+// from the checked document, and only from there.
+func (c *Client) redeemCode(ctx context.Context, p OIDCProvider, doc *discovery, code, redirectURI, verifier string) (string, *Failure) {
+	form := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"redirect_uri":  {redirectURI},
+		"code_verifier": {verifier},
+	}
+	header := map[string]string{"Accept": "application/json"}
+	switch {
+	case doc.AuthMethods == nil || slices.Contains(doc.AuthMethods, authBasic):
+		// Each part is form-encoded first (RFC 6749 section 2.3.1).
+		header["Authorization"] = "Basic " + base64.StdEncoding.EncodeToString(
+			[]byte(url.QueryEscape(p.ClientID)+":"+url.QueryEscape(p.ClientSecret)))
+	case slices.Contains(doc.AuthMethods, authPost):
+		form.Set("client_id", p.ClientID)
+		form.Set("client_secret", p.ClientSecret)
+	default:
+		return "", fail("provider_auth_method")
+	}
+	raw, f := c.doWith(c.guarded, ctx, "POST", doc.Token, form, header)
+	if f != nil {
+		return "", f
+	}
+	var tok struct {
+		IDToken string `json:"id_token"`
+	}
+	if json.Unmarshal(raw, &tok) != nil || tok.IDToken == "" {
+		return "", fail("provider_response")
+	}
+	return tok.IDToken, nil
+}
+
+// verifyIssuerToken checks the signature of token against the keys of e and
+// returns its payload. An unknown key ID refetches the keys once, at most once
+// a minute for the issuer.
+func (c *Client) verifyIssuerToken(ctx context.Context, e *issuerEntry, token string, now time.Time) ([]byte, *Failure) {
+	keys, gen, f := c.issuerKeys(ctx, e, now)
+	if f != nil {
+		return nil, f
+	}
+	payload, err := verifySignature(token, keys)
+	if errors.Is(err, jwt.ErrUnknownKey) {
+		if keys = c.refetchIssuerKeys(ctx, e, now, gen); keys != nil {
+			payload, err = verifySignature(token, keys)
+		}
+	}
+	if err != nil {
+		return nil, fail(idTokenReason(err))
+	}
+	return payload, nil
+}
+
+// issuerKeys is currentKeys for one issuer. e must hold a document.
+func (c *Client) issuerKeys(ctx context.Context, e *issuerEntry, now time.Time) (jwt.KeyFunc, int, *Failure) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.keys != nil && now.Sub(e.keysAt) < jwksMaxAge {
+		return e.keys, e.gen, nil
+	}
+	if e.keysFail != "" && now.Sub(e.keysAttempt) < jwksMinRefetch {
+		return nil, 0, fail(e.keysFail)
+	}
+	if f := c.fetchKeysLocked(ctx, e, now); f != nil {
+		return nil, 0, f
+	}
+	return e.keys, e.gen, nil
+}
+
+// refetchIssuerKeys is refetchIfStale for one issuer.
+func (c *Client) refetchIssuerKeys(ctx context.Context, e *issuerEntry, now time.Time, gen int) jwt.KeyFunc {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.gen != gen {
+		return e.keys
+	}
+	if now.Sub(e.keysAttempt) < jwksMinRefetch {
+		return nil
+	}
+	if c.fetchKeysLocked(ctx, e, now) != nil {
+		return nil
+	}
+	return e.keys
+}
+
+// fetchKeysLocked is fetchLocked for one issuer. Callers hold e.mu. The URL is
+// that of the document held now, which may be newer than the caller's.
+func (c *Client) fetchKeysLocked(ctx context.Context, e *issuerEntry, now time.Time) *Failure {
+	e.keysAttempt = now
+	raw, f := c.doWith(c.guarded, context.WithoutCancel(ctx), "GET", e.doc.JWKS, nil,
+		map[string]string{"Accept": "application/json"})
+	if f == nil {
+		var set jwt.JWKS
+		if json.Unmarshal(raw, &set) != nil || !acceptableKeys(set) {
+			f = fail("provider_response")
+		} else {
+			e.keys, e.keysAt, e.keysFail = set.KeyFunc(), now, ""
+			e.gen++
+			return nil
+		}
+	}
+	e.keysFail = f.Reason
+	return f
+}
+
+// acceptableKeys bounds a tenant-named key set and requires a signing key in it.
+func acceptableKeys(set jwt.JWKS) bool {
+	if len(set.Keys) > maxKeys {
+		return false
+	}
+	for _, k := range set.Keys {
+		// The decoder of jwt.JWK.RSAPublicKey. An invalid modulus is left to
+		// it, which skips the key.
+		n, err := base64.RawURLEncoding.DecodeString(k.N)
+		if err == nil && new(big.Int).SetBytes(n).BitLen() > maxModulusBits {
+			return false
+		}
+	}
+	return hasSigningKey(set)
 }

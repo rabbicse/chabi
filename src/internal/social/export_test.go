@@ -1,5 +1,7 @@
 package social
 
+import "net/http"
+
 // SetMaxCachedIssuers changes the bound of the issuer cache until restore is
 // called.
 func SetMaxCachedIssuers(n int) (restore func()) {
@@ -31,3 +33,9 @@ func (c *Client) CachedAuthMethods(issuer string) []string {
 
 // CheckURL is checkURL.
 func (c *Client) CheckURL(raw string, max int) bool { return c.checkURL(raw, max) }
+
+// DialEveryRequest makes the guarded client open a connection for each
+// request, so that Egress.Allow sees every one.
+func (c *Client) DialEveryRequest() {
+	c.guarded.Transport.(*http.Transport).DisableKeepAlives = true
+}

@@ -155,6 +155,25 @@ func TestOIDCHTTPLimits(t *testing.T) {
 			wantDiscoveryFailure(t, c.Discover(context.Background(), f.Issuer, t0), tc.reason)
 		})
 	}
+	for name, tc := range map[string]struct {
+		set    func(f *socialtest.OIDCFake)
+		reason string
+	}{
+		"big body":   {func(f *socialtest.OIDCFake) { f.BigBody = true }, "provider_body_too_large"},
+		"slow":       {func(f *socialtest.OIDCFake) { f.Delay = 2 * time.Second }, "provider_timeout"},
+		"status":     {func(f *socialtest.OIDCFake) { f.Fail["token"] = 400 }, "provider_status"},
+		"key status": {func(f *socialtest.OIDCFake) { f.Fail["jwks"] = 500 }, "provider_status"},
+		"redirect":   {func(f *socialtest.OIDCFake) { f.Redirect = true }, "provider_redirect"},
+	} {
+		t.Run("exchange "+name, func(t *testing.T) {
+			e := newOIDCEnv(t)
+			e.c = e.f.Client(500 * time.Millisecond)
+			code := e.code(oidcAlice) // the document is cached now
+			tc.set(e.f)
+			id, err := e.exchange(code)
+			e.refused(id, err, tc.reason)
+		})
+	}
 }
 
 func TestDiscoveryOutageIsRateLimited(t *testing.T) {
@@ -248,6 +267,14 @@ func TestDefaultClientIsStrictForDiscovery(t *testing.T) {
 	wantDiscoveryFailure(t, err, "issuer_invalid")
 	if got := f.Hits("discovery"); got != 0 {
 		t.Fatalf("a strict client asked the fake %d times", got)
+	}
+	p := social.OIDCProvider{Issuer: f.Issuer, ClientID: "client-1", ClientSecret: socialtest.DefaultClientSecret}
+	_, err = f.StrictClient(time.Second).OIDCExchange(context.Background(), p, "code", oidcRedirect, oidcVerifier, oidcNonce, t0)
+	wantDiscoveryFailure(t, err, "issuer_invalid")
+	for _, endpoint := range []string{"discovery", "token", "jwks"} {
+		if got := f.Hits(endpoint); got != 0 {
+			t.Fatalf("a strict client asked %s %d times", endpoint, got)
+		}
 	}
 }
 

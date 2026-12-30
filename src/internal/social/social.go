@@ -56,10 +56,12 @@ type Settings struct {
 	AllowedDomains []string
 }
 
-// Identity is who the provider says signed in. Email is verified by the
-// provider; Name may be empty. The service normalizes the email.
+// Identity is who the provider says signed in. EmailVerified reports whether
+// the provider says it checked Email: always true for Google and GitHub, which
+// are refused otherwise. Name may be empty. The service normalizes the email.
 type Identity struct {
 	Subject, Email, Name string
+	EmailVerified        bool
 }
 
 // Failure is a provider-side problem. Reason is safe to log and audit.

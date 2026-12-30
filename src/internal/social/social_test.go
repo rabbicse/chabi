@@ -185,7 +185,7 @@ func TestGoogleExchange(t *testing.T) {
 	if r.err != nil {
 		t.Fatal(r.err)
 	}
-	if *r.id != (social.Identity{Subject: "g-sub-1", Email: "alice@example.com", Name: "Alice"}) {
+	if *r.id != (social.Identity{Subject: "g-sub-1", Email: "alice@example.com", Name: "Alice", EmailVerified: true}) {
 		t.Fatalf("identity = %+v", r.id)
 	}
 }
@@ -297,7 +297,7 @@ func TestGitHubExchange(t *testing.T) {
 	if r.err != nil {
 		t.Fatal(r.err)
 	}
-	if *r.id != (social.Identity{Subject: "12345", Email: "octo@example.com", Name: "The Octocat"}) {
+	if *r.id != (social.Identity{Subject: "12345", Email: "octo@example.com", Name: "The Octocat", EmailVerified: true}) {
 		t.Fatalf("identity = %+v", r.id)
 	}
 	r = e.github(socialtest.GitHubUser{ID: 12345, Login: "octocat", Emails: emails})
