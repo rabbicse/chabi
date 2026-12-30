@@ -54,6 +54,18 @@ breaking changes; they are marked **Breaking**.
   `chabi:admin`, whatever its name is. Otherwise the key is absent. Events written by 0.3.0 or
   earlier never have it, so the audit trail alone does not show
   [who is an administrator now](docs/authorization.md#who-is-an-administrator-now).
+- The Go, Python and TypeScript SDKs (new, not independently reviewed, not published yet):
+  - **A path is checked before anything is sent.** One with `.` or `..` as a segment, also
+    percent-encoded, a backslash, a `#`, white space, a control character, a character outside
+    ASCII or a bad percent sign is refused. Before, TypeScript encoded or dropped some of these and
+    sent an encoded `/../`, and Python sent a bad percent sign.
+  - **Errors hide more.** In Python and TypeScript, as already in Go, an error no longer shows a
+    token, a password or a secret of the request that the answer repeats. The message then says
+    so, the request ID is left out, and the code can become `unexpected`. All three also leave out
+    a path with a secret in it, and find secrets written with `\/` or in another
+    percent-encoding. A secret that is percent-encoded twice is not found.
+  - In Go, a message or a request ID is no longer hidden because it contains the `limit`, `offset`
+    or `description` of the request.
 
 ## [0.3.0] - 2026-12-30
 
