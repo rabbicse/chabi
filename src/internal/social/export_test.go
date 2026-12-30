@@ -1,6 +1,9 @@
 package social
 
-import "net/http"
+import (
+	"context"
+	"time"
+)
 
 // SetMaxCachedIssuers changes the bound of the issuer cache until restore is
 // called.
@@ -34,8 +37,20 @@ func (c *Client) CachedAuthMethods(issuer string) []string {
 // CheckURL is checkURL.
 func (c *Client) CheckURL(raw string, max int) bool { return c.checkURL(raw, max) }
 
-// DialEveryRequest makes the guarded client open a connection for each
-// request, so that Egress.Allow sees every one.
-func (c *Client) DialEveryRequest() {
-	c.guarded.Transport.(*http.Transport).DisableKeepAlives = true
+// RefetchTwice takes the keys of issuer at first, then plays two sign-ins that
+// both find a key ID missing from them at later. It reports whether each was
+// given keys.
+func (c *Client) RefetchTwice(ctx context.Context, issuer string, first, later time.Time) (bool, bool, error) {
+	e := c.entry(issuer, first)
+	defer c.release(e)
+	if _, f := c.discoverEntry(ctx, e, issuer, first); f != nil {
+		return false, false, f
+	}
+	_, gen, f := c.issuerKeys(ctx, e, first)
+	if f != nil {
+		return false, false, f
+	}
+	a := c.refetchIssuerKeys(ctx, e, later, gen)
+	b := c.refetchIssuerKeys(ctx, e, later, gen)
+	return a != nil, b != nil, nil
 }

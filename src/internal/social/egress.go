@@ -107,9 +107,10 @@ func (c *Client) newGuarded(timeout time.Duration) *http.Client {
 			MaxResponseHeaderBytes: 64 << 10,
 			TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12},
 			ForceAttemptHTTP2:      true,
-			// Tenants name the hosts, so idle connections must not pile up.
-			IdleConnTimeout: 30 * time.Second,
-			MaxIdleConns:    100,
+			// One request per connection. On a kept one, net/http prints with
+			// the global logger whatever the provider sends after its answer,
+			// an echoed code or client secret included.
+			DisableKeepAlives: true,
 		},
 	}
 }

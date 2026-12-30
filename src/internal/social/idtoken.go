@@ -14,6 +14,8 @@ import (
 	"encoding/json"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/rabbicse/chabi/src/jwt"
 )
@@ -81,7 +83,10 @@ func oidcIdentity(payload []byte, p OIDCProvider, nonce string, now time.Time) (
 	}
 	subject := text("sub")
 	email := text(cmp.Or(p.EmailClaim, "email"))
-	if subject == "" || len(subject) > maxSubjectLen || email == "" {
+	// The decoder puts U+FFFD for bytes that are not UTF-8 and for a lone
+	// surrogate, so different subjects would become one.
+	if subject == "" || len(subject) > maxSubjectLen || email == "" ||
+		strings.ContainsFunc(subject, func(r rune) bool { return unicode.IsControl(r) || r == utf8.RuneError }) {
 		return nil, fail("id_token_claims")
 	}
 	return &Identity{

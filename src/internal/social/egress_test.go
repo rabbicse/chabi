@@ -1,9 +1,12 @@
 package social
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -216,9 +220,69 @@ func TestGuardedClientLimits(t *testing.T) {
 	if tr.TLSClientConfig.MinVersion != tls.VersionTLS12 || tr.TLSClientConfig.InsecureSkipVerify {
 		t.Fatal("TLS settings are not strict")
 	}
-	// Tenants name the hosts, so idle connections must not pile up.
-	if tr.IdleConnTimeout != 30*time.Second || tr.MaxIdleConns != 100 {
-		t.Fatalf("idle connections: timeout %v, max %d", tr.IdleConnTimeout, tr.MaxIdleConns)
+	// No connection is left idle: see TestNothingAfterTheAnswerIsLogged.
+	if !tr.DisableKeepAlives {
+		t.Fatal("connections are kept alive")
+	}
+}
+
+// syncBuffer collects what the global logger writes from any goroutine.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+// A provider can send bytes after a complete answer. On a connection that is
+// kept, net/http prints them with the global logger, and they may echo a code
+// or a client secret.
+func TestNothingAfterTheAnswerIsLogged(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		conn, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		if _, err := http.ReadRequest(bufio.NewReader(conn)); err != nil {
+			return
+		}
+		// One write, so that the client has the extra bytes with the answer.
+		_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}SECRET-MARKER"))
+		<-stop
+	}()
+	t.Cleanup(func() { close(stop); l.Close(); wg.Wait() })
+
+	logged := &syncBuffer{}
+	old := log.Writer()
+	log.SetOutput(logged)
+	t.Cleanup(func() { log.SetOutput(old) })
+
+	if f := guardedGet(loopbackOnly(), "http://"+l.Addr().String()+"/"); f != nil {
+		t.Fatal(f)
+	}
+	// The connection's read loop would log just after handing over the body.
+	time.Sleep(300 * time.Millisecond)
+	if got := logged.String(); got != "" {
+		t.Fatalf("logged: %s", got)
 	}
 }
 

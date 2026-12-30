@@ -1,15 +1,18 @@
 package social_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -309,6 +312,14 @@ func TestOIDCIDTokenRules(t *testing.T) {
 		{"sub a number", claim("sub", 7), "id_token_claims"},
 		{"sub 256 bytes", claim("sub", strings.Repeat("s", 256)), "id_token_claims"},
 		{"sub 255 bytes", claim("sub", strings.Repeat("s", 255)), ""},
+		{"sub with NUL", claim("sub", "a\x00"), "id_token_claims"},
+		{"sub with a newline", claim("sub", "a\nb"), "id_token_claims"},
+		{"sub with DEL", claim("sub", "a\x7f"), "id_token_claims"},
+		{"sub with a C1 control", claim("sub", "a\u0085"), "id_token_claims"},
+		{"sub with U+FFFD", claim("sub", "a\ufffd"), "id_token_claims"},
+		{"sub invalid UTF-8", claim("sub", json.RawMessage("\"a\xff\"")), "id_token_claims"},
+		{"sub lone surrogate", claim("sub", json.RawMessage(`"a\ud800"`)), "id_token_claims"},
+		{"sub not ASCII", claim("sub", "zo\u00eb"), ""},
 		{"email missing", without("email"), "id_token_claims"},
 		{"email a number", claim("email", 123), "id_token_claims"},
 		{"email empty", claim("email", ""), "id_token_claims"},
@@ -494,7 +505,6 @@ func TestOIDCEveryRequestIsGuarded(t *testing.T) {
 	allow := g.Allow
 	g.Allow = func(a netip.Addr) bool { dials.Add(1); return allow(a) }
 	e.c = social.NewWithEgress(social.Production, 5*time.Second, g)
-	e.c.DialEveryRequest()
 	e.ok(oidcAlice)
 	if got := dials.Load(); got != 3 {
 		t.Fatalf("guarded connections = %d, want 3", got)
@@ -547,5 +557,124 @@ func withMember(first func(map[string]any), key, value string) func(map[string]a
 		if first != nil {
 			first(doc)
 		}
+	}
+}
+
+// Sign-ins that took the old keys all succeed after one refetch.
+func TestOIDCConcurrentRotation(t *testing.T) {
+	e := newOIDCEnv(t)
+	e.ok(oidcAlice)
+	e.f.RotateKey()
+	*e.now = t0.Add(2 * time.Minute)
+	const n = 8
+	codes := make([]string, n)
+	for i := range codes {
+		codes[i] = e.code(oidcAlice)
+	}
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range codes {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, errs[i] = e.exchange(codes[i])
+		}()
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("exchange %d: %v", i, err)
+		}
+	}
+	if got := e.f.Hits("jwks"); got != 2 {
+		t.Fatalf("key fetches = %d, want 2", got)
+	}
+}
+
+// The same, in a fixed order: a caller whose keys another has since replaced
+// gets the new ones without a fetch of its own.
+func TestOIDCRefetchByAnotherSignInIsUsed(t *testing.T) {
+	e := newOIDCEnv(t)
+	first, second, err := e.c.RefetchTwice(context.Background(), e.f.Issuer, t0, t0.Add(2*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !first || !second || e.f.Hits("jwks") != 2 {
+		t.Fatalf("first got keys %v, second %v, fetches %d", first, second, e.f.Hits("jwks"))
+	}
+}
+
+func TestOIDCCallerGivingUpDoesNotPoisonKeyCache(t *testing.T) {
+	e := newOIDCEnv(t)
+	code := e.code(oidcAlice)
+	// Only the key set is slow, and only the first time.
+	var slow atomic.Bool
+	slow.Store(true)
+	e.f.TamperJWKS = func(map[string]any) {
+		if slow.Swap(false) {
+			time.Sleep(600 * time.Millisecond)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	// The deadline passes while the keys are fetched; the outcome of this call
+	// does not matter, only what it leaves behind.
+	_, _ = e.c.OIDCExchange(ctx, e.p, code, oidcRedirect, oidcVerifier, oidcNonce, *e.now)
+	if got := e.f.Hits("jwks"); got != 1 {
+		t.Fatalf("key fetches = %d, want 1", got)
+	}
+	*e.now = t0.Add(10 * time.Second) // inside the one-minute failure window
+	if _, err := e.signIn(oidcAlice); err != nil {
+		t.Fatalf("a caller that gave up broke the next sign-in: %v", err)
+	}
+}
+
+// What a token without a key ID does with the key sets a provider may have.
+func TestOIDCTokenWithoutKeyID(t *testing.T) {
+	// keys replaces the set with copies of the signing key, one per ID ("": no
+	// kid member). With wrongLast, the last one is another key.
+	keys := func(wrongLast bool, ids ...string) func(set map[string]any) {
+		return func(set map[string]any) {
+			signer := set["keys"].([]any)[0].(map[string]any)
+			var out []any
+			for i, id := range ids {
+				k := maps.Clone(signer)
+				delete(k, "kid")
+				if id != "" {
+					k["kid"] = id
+				}
+				if wrongLast && i == len(ids)-1 {
+					k["n"] = base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{0xff}, 256))
+				}
+				out = append(out, k)
+			}
+			set["keys"] = out
+		}
+	}
+	for name, tc := range map[string]struct {
+		set    func(set map[string]any)
+		reason string // "": accepted
+	}{
+		"several keys with IDs": {keys(false, "a", "b"), "id_token_unknown_key"},
+		"one key with an ID":    {keys(false, "a"), "id_token_unknown_key"},
+		"one key without":       {keys(false, ""), ""},
+		// Keys without an ID replace one another: only the last can verify.
+		"several without, signer last":  {keys(false, "", ""), ""},
+		"several without, signer first": {keys(true, "", ""), "id_token_signature"},
+		"one without among some with":   {keys(false, "a", ""), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newOIDCEnv(t)
+			e.f.TamperJWKS = tc.set
+			e.f.TamperIDToken = func(h, _ map[string]any) { delete(h, "kid") }
+			id, err := e.signIn(oidcAlice)
+			if tc.reason == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			e.refused(id, err, tc.reason)
+		})
 	}
 }
