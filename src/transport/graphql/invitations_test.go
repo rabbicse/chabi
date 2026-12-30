@@ -15,6 +15,7 @@ import (
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/pake"
 	"github.com/rabbicse/chabi/src/internal/pake/paketest"
+	"github.com/rabbicse/chabi/src/internal/security"
 	"github.com/rabbicse/chabi/src/internal/store"
 	"github.com/rabbicse/chabi/src/internal/store/memory"
 )
@@ -554,27 +555,71 @@ func TestAliasedInvitationMutationsAreThrottled(t *testing.T) {
 	}
 }
 
+// setInvitationToken makes a token of the test's own the one that opens a
+// pending invitation.
+func (h *harness) setInvitationToken(tenantID, id, token string) {
+	h.t.Helper()
+	ctx := context.Background()
+	inv, err := h.env.Store.GetInvitation(ctx, tenantID, id, h.env.Clock.Now())
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	old := inv.TokenHash
+	inv.TokenHash = security.HashToken(token)
+	if err := h.env.Store.ResendInvitation(ctx, inv, old); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// hasPieceOf reports whether text has any six characters in a row of what
+// follows the prefix of the token.
+func hasPieceOf(text, token string) bool {
+	body := strings.TrimPrefix(token, "chi_")
+	for i := range len(body) - 5 {
+		if strings.Contains(text, body[i:i+6]) {
+			return true
+		}
+	}
+	return false
+}
+
+// Only a token is masked: a name that has its prefix inside stays readable.
+func TestErrorsKeepNamesThatLookLikeATokenInside(t *testing.T) {
+	h := newHarness(t, nil)
+	for name, query := range map[string]string{
+		"machi_name":    `mutation { inspectInvitation(token: "x", machi_name: "x") { email } }`,
+		"tai_chi_level": `mutation { inspectInvitation(token: "x") { tai_chi_level } }`,
+	} {
+		if r := h.gql("", query, nil); r.codes()[0] != "invalid_query" || !strings.Contains(r.Errors[0].Message, `"`+name+`"`) {
+			t.Errorf("%s is not named: %s", name, r.Raw)
+		}
+	}
+}
+
 // A token is a secret: whatever is wrong with a request, no error repeats it and
 // no log line has it.
 func TestInvitationTokenIsInNoErrorAndNoLog(t *testing.T) {
 	e := newOpaqueEnv(t, true, nil)
-	_, token := e.invite(e.tenant, invitee, nil)
-	body := strings.TrimPrefix(token, "chi_")
+	id, _ := e.invite(e.tenant, invitee, nil)
+	const token = "chi_Qw3-Er_T6yUi-Op_As9Df-Gh_Jk2Lz-Xc_Vb7Nm-Q_W"
+	e.setInvitationToken(e.tenant, id, token)
+	// A bare word cannot have a "-".
+	word := strings.ReplaceAll(token, "-", "_")
+	leaked := func(text string) bool { return hasPieceOf(text, token) || hasPieceOf(text, word) }
 	check := func(what string, r result, code string) {
 		t.Helper()
 		if len(r.Errors) == 0 || r.Errors[0].Extensions.Code != code {
 			t.Errorf("%s: got %s, want %s", what, r.Raw, code)
 		}
-		if strings.Contains(r.Raw, body) {
+		if leaked(r.Raw) {
 			t.Errorf("%s: the answer repeats the token: %s", what, r.Raw)
 		}
-		if strings.Contains(e.logs.String(), body) {
+		if leaked(e.logs.String()) {
 			t.Fatalf("%s: the log has the token", what)
 		}
 	}
 
-	// What the engine refuses. A bare word cannot have a "-".
-	word := "chi_" + strings.ReplaceAll(body, "-", "_")
+	// What the engine refuses.
 	quoted := `"` + token + `"`
 	documents := map[string]string{
 		"a list":                   `inspectInvitation(token: [` + quoted + `]) { email }`,
@@ -588,14 +633,15 @@ func TestInvitationTokenIsInNoErrorAndNoLog(t *testing.T) {
 		"in an input":              `token(input: ` + quoted + `) { accessToken }`,
 		"in the fields":            `acceptInvitation(token: ` + quoted + `, password: "p", fields: ` + quoted + `) { id }`,
 		"an unknown field":         `acceptInvitation(token: ` + quoted + `, password: "p") { nosuch }`,
+		"after a line break":       `inspectInvitation(token: ["token:\n` + token + `"]) { email }`,
+		"a line break, misplaced":  `inspectInvitation("token:\n` + token + `") { email }`,
+		"after a hard space":       `inspectInvitation(token: ["token:\u00a0` + token + `"]) { email }`,
+		"in a link":                `inspectInvitation(token: ["https://app.example.com/join?t=` + token + `"]) { email }`,
 	}
 	for what, doc := range documents {
 		check(what, e.gql(e.client, "mutation { "+doc+" }", nil), "invalid_query")
 	}
-	bare := e.gql(e.client, `mutation { inspectInvitation(token: `+word+`) { email } }`, nil)
-	if check("a bare word", bare, "invalid_query"); strings.Contains(bare.Raw, word[4:]) {
-		t.Errorf("a bare word is repeated: %s", bare.Raw)
-	}
+	check("a bare word", e.gql(e.client, `mutation { inspectInvitation(token: `+word+`) { email } }`, nil), "invalid_query")
 	for what, v := range map[string]any{"a list": []string{token}, "an object": M{"a": token}, "a list of lists": []any{[]string{token}}} {
 		for name, doc := range map[string]string{"inspectInvitation": inspectInvitation, "acceptInvitation": acceptInvitation,
 			"startOpaqueInvitation": startOpaqueInvitationMutation, "finishOpaqueInvitation": finishOpaqueInvitationMutation} {
@@ -626,7 +672,217 @@ func TestInvitationTokenIsInNoErrorAndNoLog(t *testing.T) {
 		t.Fatal(err)
 	}
 	res.Body.Close()
-	if res.StatusCode != 405 || strings.Contains(e.logs.String(), body) || !strings.Contains(e.logs.String(), `"msg":"request"`) {
+	if res.StatusCode != 405 || leaked(e.logs.String()) || !strings.Contains(e.logs.String(), `"msg":"request"`) {
 		t.Errorf("GET: %d, or the log has the token, or no request was logged", res.StatusCode)
 	}
+}
+
+// Every way a token is made, handed over and used, and neither the log nor the
+// audit trail has it or its hash.
+func TestInvitationTokensAreNotLoggedOverGraphQL(t *testing.T) {
+	audits := &auditStore{Store: memory.New()}
+	e := newOpaqueEnv(t, true, func(s *setup) { s.Store = audits })
+	tokens := map[string]string{}
+	id, first := e.invite(e.tenant, invitee, nil)
+	tokens["created"] = first
+	resend := func(v M) result {
+		v["t"], v["i"] = e.tenant, id
+		return e.ok(e.gql(adminKey, resendInvitation, v))
+	}
+	tokens["resent"] = resend(M{"s": false}).str("resendInvitation.token")
+	resend(M{})
+	tokens["mailed by a resend"] = e.mailedToken(invitee)
+	for _, p := range personCalls {
+		e.fails(p.call(e, first), "invalid_verification_token") // replaced
+	}
+	mailed := tokens["mailed by a resend"]
+	e.ok(e.gql(e.client, inspectInvitation, M{"token": mailed}))
+	e.fails(e.accept(e.client, mailed, M{"password": "short"}), "validation_failed")
+	e.ok(e.accept(e.client, mailed, nil))
+
+	e.ok(e.gql(adminKey, createInvitation, M{"t": e.tenant, "e": "heidi@example.com"}))
+	other := e.mailedToken("heidi@example.com")
+	tokens["mailed by a create"] = other
+	reg, record := e.registered("startOpaqueInvitation", e.startInvitation(e.client, other, nil))
+	e.ok(e.finishInvitation(e.client, other, reg, record))
+
+	logs, trail := e.logs.String(), audits.all()
+	if !strings.Contains(logs, `"msg":"request"`) || strings.Count(trail, "Type:invitation.accepted") != 2 {
+		t.Fatal("the log or the audit trail lacks what was done, so the check would prove nothing")
+	}
+	for where, text := range map[string]string{"log": logs, "audit trail": trail} {
+		for how, token := range tokens {
+			if strings.Contains(text, token) || strings.Contains(text, security.HashToken(token)) {
+				t.Errorf("the %s has the %s token or its hash", where, how)
+			}
+		}
+	}
+}
+
+// An answer with a token must not be kept for a retry, so there is no key to
+// ask for one.
+func TestInvitationsTakeNoIdempotencyKey(t *testing.T) {
+	h := newHarness(t, nil)
+	tid, client := h.tenant("acme")
+	id, token := h.invite(tid, invitee, nil)
+	for _, q := range []string{
+		`mutation($t: ID!) { createInvitation(tenantId: $t, email: "new@example.com", idempotencyKey: "k") { token } }`,
+		`mutation($t: ID!, $id: ID!) { resendInvitation(tenantId: $t, id: $id, idempotencyKey: "k") { token } }`,
+	} {
+		if r := h.gql(adminKey, q, vars(q, tid, "", id)); len(r.Errors) == 0 || r.Errors[0].Extensions.Code != "invalid_query" || r.Data != nil {
+			t.Errorf("%s: got %s, want invalid_query", q, r.Raw)
+		}
+	}
+	if l := h.ok(h.gql(adminKey, listInvitations, M{"t": tid})); l.num("invitations.total") != 1 {
+		t.Errorf("a refused create invited: %s", l.Raw)
+	}
+	h.ok(h.gql(client, inspectInvitation, M{"token": token})) // not resent
+}
+
+// restData is the data of a REST answer that must succeed.
+func (h *harness) restData(method, path, auth string, body M) M {
+	h.t.Helper()
+	raw, _ := json.Marshal(body)
+	req, _ := http.NewRequest(method, h.srv.URL+path, strings.NewReader(string(raw)))
+	req.Header.Set("Content-Type", "application/json")
+	if id, secret, ok := strings.Cut(auth, ":"); ok {
+		req.SetBasicAuth(id, secret)
+	} else {
+		req.Header.Set("Authorization", "Bearer "+auth)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var out struct{ Data M }
+	if err := json.NewDecoder(res.Body).Decode(&out); err != nil || res.StatusCode > 299 || out.Data == nil {
+		h.t.Fatalf("%s %s: %d %v", method, path, res.StatusCode, err)
+	}
+	return out.Data
+}
+
+// sameValues wants the members of an object in GraphQL to be those of REST, with
+// its names in camelCase. What REST leaves out is null.
+func sameValues(t *testing.T, what string, got any, want M) {
+	t.Helper()
+	g, _ := got.(M)
+	camel := M{}
+	for name, v := range want {
+		parts := strings.Split(name, "_")
+		for i, p := range parts[1:] {
+			parts[i+1] = strings.ToUpper(p[:1]) + p[1:]
+		}
+		camel[strings.Join(parts, "")] = v
+	}
+	for name, v := range g {
+		if _, ok := camel[name]; !ok && v == nil {
+			camel[name] = nil
+		}
+	}
+	x, _ := json.Marshal(g)
+	y, _ := json.Marshal(camel)
+	if len(g) == 0 || string(x) != string(y) {
+		t.Errorf("%s differs\nGraphQL: %s\nREST:    %s", what, x, y)
+	}
+}
+
+func TestInvitationsAnswerAsREST(t *testing.T) {
+	e := newOpaqueEnv(t, true, nil)
+	h, tid := e.harness, e.tenant
+	h.userField(tid, "nick", "string", "user", true)
+	h.userField(tid, "rating", "integer", "admin", false)
+	_, plain, _ := h.user(e.client, "ada@example.com")
+	list := "/api/v1/tenants/" + tid + "/invitations"
+	const auth, opaque = "/api/v1/auth/invitations/", "/api/v1/auth/opaque/invitation/"
+	extra := M{"n": "Grace", "g": []string{h.group(tid, "staff")}, "r": []string{h.adminRole(tid)}, "f": M{"nick": "Bo", "rating": 5}}
+	id, token := h.invite(tid, invitee, extra)
+	other, otherToken := h.invite(tid, "heidi@example.com", extra)
+
+	// The same record and the same person, read over both.
+	read := func(when, id string) {
+		t.Helper()
+		sameValues(t, when, h.ok(h.gql(adminKey, getInvitation, M{"t": tid, "i": id})).at("invitation"), h.restData("GET", list+"/"+id, adminKey, nil))
+	}
+	read("a pending invitation", id)
+	sameValues(t, "inspect", h.ok(h.gql(e.client, inspectInvitation, M{"token": token})).at("inspectInvitation"),
+		h.restData("POST", auth+"inspect", e.client, M{"token": token}))
+
+	// Management refusals.
+	for _, c := range []struct {
+		what, code, auth string
+		query            string
+		vars             M
+		method, path     string
+		body             M
+	}{
+		{"create by a user", "forbidden", plain, createInvitation, M{"e": "x@example.com"}, "POST", list, M{"email": "x@example.com"}},
+		{"create for nobody", "validation_failed", adminKey, createInvitation, M{"e": "nobody"}, "POST", list, M{"email": "nobody"}},
+		{"create, too short", "validation_failed", adminKey, createInvitation, M{"e": "x@example.com", "x": 60}, "POST", list, M{"email": "x@example.com", "expires_in_seconds": 60}},
+		{"create, unknown role", "validation_failed", adminKey, createInvitation, M{"e": "x@example.com", "r": []string{"x"}}, "POST", list, M{"email": "x@example.com", "role_ids": []string{"x"}}},
+		{"create, unknown group", "validation_failed", adminKey, createInvitation, M{"e": "x@example.com", "g": []string{"x"}}, "POST", list, M{"email": "x@example.com", "group_ids": []string{"x"}}},
+		{"create, unknown field", "validation_failed", adminKey, createInvitation, M{"e": "x@example.com", "f": M{"nosuch": 1}}, "POST", list, M{"email": "x@example.com", "fields": M{"nosuch": 1}}},
+		{"create, taken", "email_taken", adminKey, createInvitation, M{"e": "ada@example.com"}, "POST", list, M{"email": "ada@example.com"}},
+		{"list, status", "validation_failed", adminKey, listInvitations, M{"st": "open"}, "GET", list + "?status=open", nil},
+		{"list, limit", "validation_failed", adminKey, listInvitations, M{"limit": 101}, "GET", list + "?limit=101", nil},
+		{"list by nobody", "unauthenticated", "", listInvitations, M{}, "GET", list, nil},
+		{"get", "not_found", adminKey, getInvitation, M{"i": "x"}, "GET", list + "/x", nil},
+		{"resend, too long", "validation_failed", adminKey, resendInvitation, M{"i": id, "x": 2592001}, "POST", list + "/" + id + "/resend", M{"expires_in_seconds": 2592001}},
+		{"resend", "not_found", adminKey, resendInvitation, M{"i": "x"}, "POST", list + "/x/resend", M{}},
+		{"revoke", "not_found", adminKey, revokeInvitation, M{"i": "x"}, "DELETE", list + "/x", nil},
+	} {
+		t.Run(c.what, func(t *testing.T) {
+			sub := *h
+			sub.t = t
+			c.vars["t"] = tid
+			sub.sameAsREST(sub.gql(c.auth, c.query, c.vars), c.code, sub.rest(c.method, c.path, c.auth, c.body))
+		})
+	}
+
+	// The person's refusals.
+	request, record := pake.EncodeText(paketest.RegistrationRequest()), pake.EncodeText([]byte("rec:x"))
+	for _, c := range []struct {
+		what, code, client string
+		query              string
+		vars               M
+		path               string
+		body               M
+	}{
+		{"inspect", "invalid_verification_token", e.client, inspectInvitation, M{"token": "chi_x"}, auth + "inspect", M{"token": "chi_x"}},
+		{"inspect by nobody", "invalid_client", "", inspectInvitation, M{"token": token}, auth + "inspect", M{"token": token}},
+		{"accept", "invalid_verification_token", e.client, acceptInvitation, M{"token": "chi_x", "password": "p"}, auth + "accept", M{"token": "chi_x", "password": "p"}},
+		{"accept, password", "validation_failed", e.client, acceptInvitation, M{"token": token, "password": "p"}, auth + "accept", M{"token": token, "password": "p"}},
+		{"accept, name", "validation_failed", e.client, acceptInvitation, M{"token": token, "password": password, "name": "a\nb"}, auth + "accept", M{"token": token, "password": password, "name": "a\nb"}},
+		{"accept, hidden field", "validation_failed", e.client, acceptInvitation, M{"token": token, "password": password, "fields": M{"rating": 1}}, auth + "accept", M{"token": token, "password": password, "fields": M{"rating": 1}}},
+		{"start", "invalid_verification_token", e.client, startOpaqueInvitationMutation, M{"token": "chi_x", "registrationRequest": request}, opaque + "start", M{"token": "chi_x", "registration_request": request}},
+		{"start, encoding", "invalid_input", e.client, startOpaqueInvitationMutation, M{"token": token, "registrationRequest": "+/"}, opaque + "start", M{"token": token, "registration_request": "+/"}},
+		{"start, field", "validation_failed", e.client, startOpaqueInvitationMutation, M{"token": token, "registrationRequest": request, "fields": M{"nick": 1}}, opaque + "start", M{"token": token, "registration_request": request, "fields": M{"nick": 1}}},
+		{"finish", "invalid_verification_token", e.client, finishOpaqueInvitationMutation, M{"token": "chi_x", "registrationId": "x", "record": record}, opaque + "finish", M{"token": "chi_x", "registration_id": "x", "record": record}},
+		{"finish, registration", "invalid_input", e.client, finishOpaqueInvitationMutation, M{"token": token, "registrationId": "x", "record": record}, opaque + "finish", M{"token": token, "registration_id": "x", "record": record}},
+	} {
+		t.Run(c.what, func(t *testing.T) {
+			sub := *h
+			sub.t = t
+			sub.sameAsREST(sub.gql(c.client, c.query, c.vars), c.code, sub.rest("POST", c.path, c.client, c.body))
+		})
+	}
+
+	// Accepted once over each, by two persons with the same invitation.
+	mine := h.ok(h.accept(e.client, token, nil))
+	theirs := h.restData("POST", auth+"accept", e.client, M{"token": otherToken, "password": password})
+	for g, r := range map[string]string{"tenantId": "tenant_id", "name": "name", "status": "status", "emailVerified": "email_verified", "fields": "fields"} {
+		x, _ := json.Marshal(mine.at("acceptInvitation." + g))
+		if y, _ := json.Marshal(theirs[r]); string(x) != string(y) {
+			t.Errorf("accept: %s is %s, in REST %s", g, x, y)
+		}
+	}
+	read("accepted over GraphQL", id)
+	read("accepted over REST", other)
+	for _, path := range []string{id, other} {
+		h.sameAsREST(h.gql(adminKey, resendInvitation, M{"t": tid, "i": path}), "invitation_closed", h.rest("POST", list+"/"+path+"/resend", adminKey, M{}))
+		h.sameAsREST(h.gql(adminKey, revokeInvitation, M{"t": tid, "i": path}), "invitation_closed", h.rest("DELETE", list+"/"+path, adminKey, nil))
+	}
+	gone, _ := h.invite(tid, "ivan@example.com", nil)
+	h.ok(h.gql(adminKey, revokeInvitation, M{"t": tid, "i": gone}))
+	read("a revoked invitation", gone)
 }
