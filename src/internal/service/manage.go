@@ -697,7 +697,9 @@ func (s *Service) createRole(ctx context.Context, tenantID, name, description st
 			return nil, err
 		}
 	}
-	s.audit(ctx, tenantID, "role.created", m, r.ID, map[string]string{"name": r.Name})
+	md := map[string]string{"name": r.Name}
+	noteAdminPermission(md, permissions)
+	s.audit(ctx, tenantID, "role.created", m, r.ID, md)
 	return s.store.GetRole(ctx, tenantID, r.ID)
 }
 
@@ -794,7 +796,9 @@ func (s *Service) SetRolePermissions(ctx context.Context, tenantID, roleID strin
 		return nil, err
 	}
 	list, count := auditNames(names)
-	s.audit(ctx, tenantID, "role.permissions_set", m, roleID, map[string]string{"permissions": list, "permission_count": itoa(count)})
+	md := map[string]string{"permissions": list, "permission_count": itoa(count)}
+	noteAdminPermission(md, names) // the whole list: list may be cut
+	s.audit(ctx, tenantID, "role.permissions_set", m, roleID, md)
 	return s.store.GetRole(ctx, tenantID, roleID)
 }
 
@@ -826,11 +830,19 @@ func auditNames(names []string) (list string, distinct int) {
 	return b.String(), len(seen)
 }
 
+// AssignRole gives the user the role. The role is read before the write, so that
+// a failed read refuses the grant instead of leaving it without its record.
 func (s *Service) AssignRole(ctx context.Context, tenantID, userID, roleID string, m Meta) error {
+	r, err := s.store.GetRole(ctx, tenantID, roleID)
+	if err != nil {
+		return err
+	}
 	if err := s.store.AssignRole(ctx, tenantID, userID, roleID, s.now()); err != nil {
 		return err
 	}
-	s.audit(ctx, tenantID, "user.role.assigned", m, userID, map[string]string{"role_id": roleID})
+	md := map[string]string{"role_id": roleID}
+	noteAdminGrant(md, r)
+	s.audit(ctx, tenantID, "user.role.assigned", m, userID, md)
 	return nil
 }
 

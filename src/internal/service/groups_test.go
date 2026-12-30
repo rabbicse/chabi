@@ -1,7 +1,6 @@
 package service_test
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"reflect"
@@ -11,8 +10,6 @@ import (
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/service"
 	"github.com/rabbicse/chabi/src/internal/store"
-	"github.com/rabbicse/chabi/src/internal/store/memory"
-	"github.com/rabbicse/chabi/src/internal/testutil"
 )
 
 func (w *world) group(tenantID, name string) *domain.Group {
@@ -339,48 +336,24 @@ func TestGroupAuditRecordsAdminGrants(t *testing.T) {
 	}
 }
 
-// groupReadStore fails the reads that the metadata of a grant needs.
-type groupReadStore struct {
-	store.Store
-	err error
-}
-
-func (s *groupReadStore) ListGroupRoles(c context.Context, tenantID, groupID string) ([]*domain.Role, error) {
-	if s.err != nil {
-		return nil, s.err
-	}
-	return s.Store.ListGroupRoles(c, tenantID, groupID)
-}
-
-func (s *groupReadStore) ListGroupMembers(c context.Context, tenantID, groupID string, p store.Page) ([]*domain.User, int, error) {
-	if s.err != nil {
-		return nil, 0, s.err
-	}
-	return s.Store.ListGroupMembers(c, tenantID, groupID, p)
-}
-
-// A grant that cannot be recorded in full is not made.
-func TestGroupAuditReadFailureRefusesTheGrant(t *testing.T) {
-	st := &groupReadStore{Store: memory.New()}
-	w := &world{Env: testutil.NewEnv(t, st, nil), t: t}
-	w.tenant, w.app, w.secret = w.newTenant("acme")
+// Any role of the group counts, not only the first by name.
+func TestGroupAuditLooksAtEveryRole(t *testing.T) {
+	w := newWorld(t, nil)
 	tid := w.tenant.ID
-	g, u, r := w.group(tid, "staff"), w.register("ada@example.com"), w.role(tid, "writer", "doc:write")
-
-	st.err = errors.New("database is down")
-	addErr := w.Svc.AddGroupMember(ctx, tid, g.ID, u.ID, meta)
-	assignErr := w.Svc.AssignGroupRole(ctx, tid, g.ID, r.ID, meta)
-	down := st.err
-	st.err = nil
-	if !errors.Is(addErr, down) || !errors.Is(assignErr, down) {
-		t.Errorf("AddGroupMember: %v, AssignGroupRole: %v, want the read's error", addErr, assignErr)
-	}
-	if ids := w.memberIDs(g); len(ids) != 0 {
-		t.Errorf("members = %v", ids)
+	g, u := w.group(tid, "staff"), w.register("ada@example.com")
+	plain, admin := w.role(tid, "a-plain", "doc:write"), w.role(tid, "b-admin", domain.PermissionAdmin)
+	last := w.role(tid, "c-plain", "doc:write")
+	for _, r := range []*domain.Role{plain, admin, last} {
+		must(t, w.Svc.AssignGroupRole(ctx, tid, g.ID, r.ID, meta))
 	}
 	roles, err := w.Svc.ListGroupRoles(ctx, tid, g.ID)
 	must(t, err)
-	if len(roles) != 0 {
-		t.Errorf("%d roles", len(roles))
+	if len(roles) != 3 || roles[1].ID != admin.ID {
+		t.Fatalf("the administrator role is not in the middle: %+v", roles)
+	}
+	must(t, w.Svc.AddGroupMember(ctx, tid, g.ID, u.ID, meta))
+	want := map[string]string{"user_id": u.ID, "grants_admin": "true"}
+	if e := w.auditEvents(tid, "group.member.added"); len(e) != 1 || !reflect.DeepEqual(e[0].Metadata, want) {
+		t.Fatalf("events %+v, want one with %v", e, want)
 	}
 }

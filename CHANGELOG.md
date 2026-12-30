@@ -240,6 +240,9 @@ breaking changes; they are marked **Breaking**.
 - The `role.permissions_set` audit event names each permission once, up to 4 KiB of names, and
   has the number of distinct names in `permission_count`. Before, it held the list as sent,
   so a request that repeated one name could leave an event of about 1 MiB.
+- The audit events `role.created`, `role.permissions_set`, `user.role.assigned` and
+  `application.role.assigned` have `grants_admin` set to `true` when the role holds
+  `chabi:admin`, whatever its name is. Otherwise the key is absent.
 - **Tenant policy.** A tenant administrator (or root) can require a second factor for all
   users or for administrators (`mfa_required`: `off`, `admins`, `all`), and set a longer
   minimum password length (`password_min_length`) and a stricter lockout
