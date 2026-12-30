@@ -97,6 +97,10 @@ message CreateApplicationRequest {
   // AuthService), on any sign-in, refresh or grant. New, not independently
   // reviewed.
   bool require_dpop = 12;
+  // Names of the user fields whose values its users' access tokens and userinfo
+  // carry; at most 10. Users must be able to see each of them. A token keeps the
+  // values it was issued with until it expires; UserInfo has the current ones.
+  repeated string token_fields = 13;
 }
 
 message CreateApplicationResponse {
@@ -162,6 +166,10 @@ message UpdateApplicationRequest {
   // keeps the stored value. Turning it on ends nothing: bearer access tokens
   // issued before work until they expire. New, not independently reviewed.
   optional bool require_dpop = 13;
+  // Names of the user fields whose values its users' access tokens and userinfo
+  // carry; at most 10. Unset keeps the list; set with no values clears it.
+  // Tokens issued before keep what they carry until they expire.
+  StringList token_fields = 14;
 }
 
 message UpdateApplicationResponse {

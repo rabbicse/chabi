@@ -120,6 +120,6 @@ func (a *api) UserInfo(ctx context.Context, _ *chabipb.UserInfoRequest) (*chabip
 	}
 	return &chabipb.UserInfoResponse{
 		Subject: info.Subject, Email: info.Email, Name: info.Name,
-		EmailVerified: info.EmailVerified != nil && *info.EmailVerified,
+		EmailVerified: info.EmailVerified != nil && *info.EmailVerified, Fields: fieldValuesMsg(info.Fields),
 	}, nil
 }

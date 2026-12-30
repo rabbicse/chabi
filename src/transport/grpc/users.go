@@ -24,7 +24,7 @@ func (a *api) CreateUser(ctx context.Context, req *chabipb.CreateUserRequest) (*
 	// absent (nil), as REST and GraphQL pass a field left out, so the same
 	// request has the same idempotency fingerprint in every transport.
 	email, pw := req.GetEmail(), req.GetPassword()
-	in := service.UserInput{Email: &email, Password: &pw}
+	in := service.UserInput{Email: &email, Password: &pw, Fields: fieldsInput(req.GetFields())}
 	if name := req.GetName(); name != "" {
 		in.Name = &name
 	}
@@ -74,7 +74,7 @@ func (a *api) UpdateUser(ctx context.Context, req *chabipb.UpdateUserRequest) (*
 		return nil, err
 	}
 	u, err := a.svc.UpdateUser(ctx, req.GetTenantId(), req.GetId(),
-		service.UserInput{Name: req.Name, Status: req.Status, EmailVerified: req.EmailVerified}, m)
+		service.UserInput{Name: req.Name, Status: req.Status, EmailVerified: req.EmailVerified, Fields: fieldsInput(req.GetFields())}, m)
 	if err != nil {
 		return nil, err
 	}

@@ -92,6 +92,11 @@ var managementFields = []struct {
 	{query: `mutation($t: ID!, $group: ID!, $id: ID!) { addGroupMember(tenantId: $t, groupId: $group, userId: $id) }`},
 	{query: `mutation($t: ID!, $group: ID!, $id: ID!) { removeGroupMember(tenantId: $t, groupId: $group, userId: $id) }`},
 	{query: `mutation($t: ID!, $group: ID!) { deleteGroup(tenantId: $t, id: $group) }`},
+	{query: `query($t: ID!) { userFields(tenantId: $t) { id } }`},
+	{query: `query($t: ID!, $id: ID!) { userField(tenantId: $t, id: $id) { id } }`},
+	{query: `mutation($t: ID!) { createUserField(tenantId: $t, name: "evil", label: "Evil", type: "string") { id } }`},
+	{query: `mutation($t: ID!, $id: ID!) { updateUserField(tenantId: $t, id: $id, label: "x") { id } }`},
+	{query: `mutation($t: ID!, $id: ID!) { deleteUserField(tenantId: $t, id: $id) }`},
 	{query: `{ tenants { total } }`, rootOnly: true},
 	{query: `mutation { createTenant(slug: "mine", name: "Mine") { id } }`, rootOnly: true},
 	{query: `mutation($t: ID!) { updateTenant(id: $t, status: "suspended") { id } }`, rootOnly: true},
@@ -118,7 +123,7 @@ func TestEveryManagementFieldIsCovered(t *testing.T) {
 	schema := graphql.MustParseSchema(graphqlapi.Schema, nil, graphql.UseStringDescriptions())
 	open := map[string]bool{ // fields that are not management fields
 		"introspectToken": true, "userinfo": true, "me": true, "mySessions": true,
-		"register": true, "login": true, "refresh": true, "logout": true, "requestEmailVerification": true, "confirmEmail": true,
+		"signUpFields": true, "register": true, "login": true, "refresh": true, "logout": true, "requestEmailVerification": true, "confirmEmail": true,
 		"forgotPassword": true, "resetPassword": true, "authorize": true, "token": true, "revokeToken": true,
 		"updateMe": true, "changePassword": true, "revokeMySession": true,
 		"loginMfa": true, "beginMfaEnrollment": true, "myMfa": true, "beginTotp": true, "confirmTotp": true, "regenerateRecoveryCodes": true, "disableMfa": true,
@@ -607,6 +612,7 @@ func TestEveryCredentialFieldIsThrottled(t *testing.T) {
 		`mutation { refresh(refreshToken: "x") { accessToken } }`,
 		`mutation { logout }`,
 		`mutation { logout(refreshToken: "x") }`,
+		`{ signUpFields { name } }`,
 		`{ introspectToken(token: "x") { active } }`,
 		`mutation { requestEmailVerification(email: "a@example.com") }`,
 		`mutation { confirmEmail(token: "x") }`,
@@ -643,7 +649,7 @@ func TestEveryCredentialFieldIsThrottled(t *testing.T) {
 
 	// The list above must name every such field of the schema.
 	schema := graphql.MustParseSchema(graphqlapi.Schema, nil, graphql.UseStringDescriptions())
-	credential := []string{"register", "login", "refresh", "logout", "introspectToken", "requestEmailVerification", "confirmEmail",
+	credential := []string{"signUpFields", "register", "login", "refresh", "logout", "introspectToken", "requestEmailVerification", "confirmEmail",
 		"forgotPassword", "resetPassword", "authorize", "token", "revokeToken", "userinfo",
 		"loginMfa", "beginMfaEnrollment", "beginTotp", "confirmTotp", "regenerateRecoveryCodes", "disableMfa", "changePassword",
 		"beginWebauthnRegistration", "confirmWebauthnRegistration", "myWebauthnCredentials", "removeWebauthnCredential", "beginWebauthnLogin",

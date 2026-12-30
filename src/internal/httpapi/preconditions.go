@@ -39,6 +39,7 @@ var conditionalRoutes = map[string]headerUse{
 	"GET " + tenantPath + "/users/{id}":        useIfNoneMatch,
 	"GET " + tenantPath + "/roles/{id}":        useIfNoneMatch,
 	"GET " + tenantPath + "/groups/{id}":       useIfNoneMatch,
+	"GET " + tenantPath + "/user-fields/{id}":  useIfNoneMatch,
 	"GET /api/v1/users/me":                     useIfNoneMatch,
 
 	"PATCH " + tenantPath:                                  useIfMatch,
@@ -47,6 +48,7 @@ var conditionalRoutes = map[string]headerUse{
 	"PATCH " + tenantPath + "/users/{id}":                  useIfMatch,
 	"PATCH " + tenantPath + "/roles/{id}":                  useIfMatch,
 	"PATCH " + tenantPath + "/groups/{id}":                 useIfMatch,
+	"PATCH " + tenantPath + "/user-fields/{id}":            useIfMatch,
 	"PUT " + tenantPath + "/roles/{id}/permissions":        useIfMatch,
 	"PATCH /api/v1/users/me":                               useIfMatch,
 	"PUT " + tenantPath + "/identity-providers/{provider}": useIfMatch | useIfNoneMatch,
@@ -60,6 +62,7 @@ var conditionalRoutes = map[string]headerUse{
 	"POST " + tenantPath + "/users":        useIdempotencyKey,
 	"POST " + tenantPath + "/permissions":  useIdempotencyKey,
 	"POST " + tenantPath + "/roles":        useIdempotencyKey,
+	"POST " + tenantPath + "/user-fields":  useIdempotencyKey,
 }
 
 var errPreconditionNotSupported = domain.E(domain.KindInvalid, "precondition_not_supported",
