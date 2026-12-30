@@ -106,8 +106,11 @@ A user can also clear the value later. The app sees the gap: the name is missing
 ```sh
 curl -X PATCH http://localhost:8080/api/v1/users/me \
   -H "Authorization: Bearer $ACCESS_TOKEN" -H 'Content-Type: application/json' \
-  -d '{"fields":{"department":"Sales","badge":null}}'
+  -d '{"fields":{"department":"Sales","nickname":null}}'
 ```
+
+This changes `department` and clears `nickname`, a second field with `edit: user`. If one name is refused,
+nothing is stored: also a `null` needs a field that exists and that the caller may set.
 
 - **A name that is not sent keeps its value. `null` clears it.** `{}` or `null` as a whole changes
   nothing.
@@ -125,7 +128,9 @@ curl -X PATCH http://localhost:8080/api/v1/users/me \
 
 ## Who sees a value
 
-- **Administrators of the tenant** see every value, in every answer that has a user.
+- **Administrators of the tenant** see every value in the answers of the administration operations, such
+  as `GET /api/v1/tenants/{tenant_id}/users/{id}`. Their own sign-in and `/users/me` show them what any
+  user sees.
 - **Users** see the fields with `visible_to_user`: in the answer to a sign-up or sign-in and in
   `GET /users/me`. Hidden fields are not mentioned there.
 - **The `ETag` of a user covers only what its reader sees.** A change of a hidden value still changes
@@ -162,7 +167,8 @@ more claim:
   field, does not wait for a cache.
 - **Values count towards the [16 KiB of a token](authorization.md#token-size).** A sign-in that would
   need a bigger one fails with `token_too_large`. An administrator can shorten the user's values or
-  take a field off the list.
+  take a field off the list. **Users can do this to themselves** with long values in a listed field with
+  `edit: user`. If they can no longer sign in, they need an administrator.
 
 ## Changing or deleting a field
 
@@ -171,11 +177,27 @@ more claim:
 - **A field that an application lists cannot be hidden:** `user_field_in_token`. Take it out of
   `token_fields` first.
 - **Deleting a field takes its values out of every answer at once,** and its name out of every
-  `token_fields`. The values leave the database later: a user's value goes when that user's record is
-  next changed by the user or an administrator. Until then it is in the database and its backups. If
-  the values must go now, clear them for each user before you delete the field.
+  `token_fields`. They leave the database later, for one user at a time: with the next
+  `PATCH /users/me` of the user, or the next update of the user by an administrator. **A sign-in, a new
+  password, a password reset or a confirmed email address does not remove them.** See
+  [removing the values of a deleted field](#removing-the-values-of-a-deleted-field).
 - **A new field with the name of a deleted one starts empty.** Values belong to the declaration, not
   to its name.
+
+### Removing the values of a deleted field
+
+No single call removes them for all users. To be sure that they are gone from the database:
+
+1. Check that every instance runs this version. An older one does not remove them.
+2. Delete the field, and wait until the requests that were running at that moment have ended. One of
+   them can still store a value.
+3. List all users of the tenant (`GET /api/v1/tenants/{tenant_id}/users`), page by page with the cursor.
+4. Send each of them an update that changes nothing, `PATCH /api/v1/tenants/{tenant_id}/users/{id}` with
+   the body `{}`. A `200` means that this user has no value of a deleted field any more. Repeat the ones
+   that failed.
+
+Each such update is audited as `user.updated` and changes the user's `ETag`. Backups made earlier still
+have the values, and access tokens keep them until they expire.
 
 ## Audit events and webhooks
 
@@ -229,7 +251,16 @@ JSON at all, Chabi cannot read the user's record, nor a list that has it. Repair
 - **A migration adds the table and two columns** (`0020_user_fields` on PostgreSQL and SQLite,
   `0017_user_fields` on MySQL), and MongoDB gets one new index. With `CHABI_AUTO_MIGRATE=false`, run
   `chabi migrate` before you start this version, also if you do not use fields.
-- **Declare fields only once every instance runs this version.** One on the previous version does
-  not know them: it does not ask for a required value and refuses `fields` in a request.
+- **Declare fields only once every instance runs this version.** One on the previous version does not
+  know them and does not ask for a required value. It refuses `fields` over REST and GraphQL, and over
+  gRPC it ignores them without an error, so a sign-up there succeeds and loses its values.
+- **With Redis, a change to an application or a tenant made during a rolling upgrade from 0.3.0 can
+  take up to `CHABI_CACHE_TTL` (30 seconds by default, 5 minutes at most) to reach instances on the
+  other version.** That includes disabling an application and rotating its secret. The two versions do
+  not share cached records, so neither clears the copies of the other.
+- **After a downgrade, fields no longer count.** The old version neither shows nor asks for them, and its
+  tokens and UserInfo have no `fields`; access tokens already issued keep theirs until they expire. The
+  declarations, the values and `token_fields` stay in the database, where the old version can neither
+  show nor remove them. **After the next upgrade they count again.**
 - **The `ETag` of every user and application changes once,** because the answers have a new field.
   See the [changelog](../CHANGELOG.md).

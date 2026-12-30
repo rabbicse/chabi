@@ -1893,14 +1893,16 @@ and `applications.token_fields`, a JSON list of such IDs (migration `0020_user_f
 and SQLite, `0017_user_fields` on MySQL, where `users.fields` can be `NULL`, which means none).
 
 - **Every read ignores an ID whose declaration is gone.** So deleting a field needs no pass over the
-  users: a user's old value is dropped when their record is next changed, and a new field of the same
+  users: `updateUser`, which serves the user's own profile update and an administrator's update, drops the
+  old value. Other writes of the user, such as a new password, keep it. A new field of the same
   name has another ID and starts empty.
-- **Declarations are always read from the main store,** and before the user is written, so a read that
-  fails cannot follow a write.
+- **Declarations are always read from the main store,** and before a user is created or updated, so there
+  a read that fails cannot follow the write. An unlock reads them after it.
 - **A value is stored in one canonical form** and checked against its field's type when it is read.
   See [damaged values](../user-fields.md#damaged-stored-values).
 - **The cached application record is kind `application:6`,** as it has `token_fields`. An instance on
-  the previous version uses another kind, so neither reads the other's copies.
+  the previous version uses another kind, so neither reads or clears the other's copies: during a rolling
+  upgrade, a change can take up to `CHABI_CACHE_TTL` to reach instances on the other version.
 
 An instance on the previous version does not see the columns and does not change them.
 

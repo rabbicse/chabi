@@ -920,7 +920,9 @@ It also has limits:
   `admin->user`. A tenant administrator can do it, so a stolen administrator token can too.
 - **A user can notice that something hidden changed:** `updated_at` of their profile moves.
 - **A token keeps a value until it expires,** also after the field is hidden or deleted.
-- **A deleted field's values stay in the database** until each user is next changed, and in backups.
+- **A deleted field's values stay in the database** until the user's next `PATCH /users/me` or an
+  administrator's next update of the user, and in backups. A sign-in, a new password or a confirmed address
+  does not remove them. See [how to remove them](user-fields.md#removing-the-values-of-a-deleted-field).
 - **Anyone who has the ID of a public application can read its tenant's sign-up fields,** with their
   labels and options.
 

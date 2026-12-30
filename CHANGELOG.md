@@ -36,7 +36,15 @@ breaking changes; they are marked **Breaking**.
     SQLite, `0017_user_fields` on MySQL), and MongoDB gets one new index. With
     `CHABI_AUTO_MIGRATE=false`, **run `chabi migrate` before starting this version, also if you do not
     use the fields.** **Declare fields only once every instance runs this version:** one on the
-    previous version does not know them.
+    previous version does not know them, and over gRPC ignores values without an error. After a downgrade,
+    fields no longer count, except in access tokens already issued, until they expire. The declarations,
+    the values and `token_fields` stay in the database, where the old version can neither show nor remove
+    them. **After the next upgrade they count again.** The values of a deleted field
+    [stay in the database until the user is updated](docs/user-fields.md#removing-the-values-of-a-deleted-field).
+  - **With Redis, also if you do not use the fields:** the cached records of applications and tenants have
+    a new version. A change to an application or a tenant made during a rolling upgrade from 0.3.0, such as
+    disabling it or rotating a client secret, can take up to `CHABI_CACHE_TTL` to reach instances on the
+    other version.
   - **SDKs** (new, not independently reviewed, not published yet): the Go, Python and TypeScript
     clients take `fields` at registration, read the sign-up fields and change a user's own values.
     Users and token claims have the values.

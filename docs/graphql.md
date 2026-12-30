@@ -895,6 +895,8 @@ curl -s localhost:8080/graphql -H "Authorization: Bearer $ACCESS_TOKEN" -H "Cont
        "variables": {"f": {"department": "Sales", "badge": null}}}'
 ```
 
+- The example needs `department` and `badge` to be declared with `edit: user`. If one name is refused, nothing
+  is stored, also when its value is `null`.
 - `null` clears a value, and a name that is left out keeps it. **A variable inside the object that the
   request does not set counts as `null`**, so `fields: {badge: $badge}` without a `badge` clears it.
 - **A decimal is read as a 64-bit float**, rounded to the nearest one, and accepted when that is a
