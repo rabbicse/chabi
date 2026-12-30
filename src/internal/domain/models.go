@@ -446,6 +446,14 @@ const (
 	ProviderGitHub = "github"
 )
 
+// ClaimMapping names the ID token members read from a generic provider. There
+// is no mapping for the subject.
+type ClaimMapping struct {
+	Email         string `json:"email"`
+	EmailVerified string `json:"email_verified"`
+	Name          string `json:"name"`
+}
+
 // IdentityProvider is a tenant's configuration of one social sign-in
 // provider. ClientSecret is sealed; never log, audit or return it.
 type IdentityProvider struct {
@@ -458,7 +466,19 @@ type IdentityProvider struct {
 	AllowedDomains []string
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
+	// Issuer is the issuer URL of a generic OpenID Connect provider, and
+	// empty for Google and GitHub. The fields after it are a generic
+	// provider's too.
+	Issuer             string
+	Scopes             []string
+	ClaimMapping       ClaimMapping
+	TrustEmailVerified bool
+	// DisplayName is what people call the provider.
+	DisplayName string
 }
+
+// Generic reports whether the provider is named by its issuer.
+func (p *IdentityProvider) Generic() bool { return p.Issuer != "" }
 
 // ExternalIdentity links a user to an account at a social provider. Subject
 // is the provider's stable identifier, never the email.
@@ -471,6 +491,9 @@ type ExternalIdentity struct {
 	Email      string
 	CreatedAt  time.Time
 	LastUsedAt *time.Time
+	// Issuer is the issuer of the provider the account was linked at, empty
+	// for Google and GitHub.
+	Issuer string
 }
 
 // ExternalLogin is the state of one sign-in or link in progress at a

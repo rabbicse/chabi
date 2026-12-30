@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -298,6 +299,36 @@ func TestCrossTenantAccessIsDenied(t *testing.T) {
 			t.Errorf("%s with tenant B's ID: got %s, want not_found", q, r.Raw)
 		}
 	}
+	// A generic sign-in provider is its tenant's: another tenant's
+	// administrator cannot read, change or delete it, and another tenant's
+	// application cannot start a sign-in at it.
+	g := newGenericHarness(t, true)
+	g.ok(g.putOIDC("acme-sso", g.oidcInput(nil)))
+	const providers = `query($t: ID!) { identityProviders(tenantId: $t) { provider etag } }`
+	before := g.ok(g.gql(adminKey, providers, M{"t": g.tenantID}))
+	otherTenant, otherClient := g.tenant("beta")
+	otherAdmin, otherAccess, _ := g.user(otherClient, "admin@example.com")
+	g.makeAdmin(otherTenant, otherAdmin)
+	other := g.ok(g.gql(otherAccess, providers, M{"t": otherTenant}))
+	for query, extra := range map[string]M{
+		setGenericProvider: {"in": M{"enabled": false}}, listGenericProviders: nil, deleteIdentityProvider: nil,
+	} {
+		v := M{"t": g.tenantID, "p": "acme-sso"}
+		maps.Copy(v, extra)
+		if r := g.fails(g.gql(otherAccess, query, v), "forbidden"); strings.Contains(r.Raw, g.oidc.Issuer) {
+			t.Fatalf("the refusal shows the provider: %s", r.Raw)
+		}
+	}
+	g.fails(g.gql(otherAccess, setGenericProvider, M{"t": g.tenantID, "p": "other-sso", "in": g.oidcInput(nil)}), "forbidden")
+	if after := g.ok(g.gql(adminKey, providers, M{"t": g.tenantID})); after.Raw != before.Raw || len(other.at("identityProviders").([]any)) != 0 {
+		t.Fatalf("before %s, after %s, the other tenant's own %s", before.Raw, after.Raw, other.Raw)
+	}
+	otherID, _, _ := strings.Cut(otherClient, ":")
+	g.ok(g.gql(adminKey, `mutation($t: ID!, $id: ID!, $u: [String!]) { updateApplication(tenantId: $t, id: $id, input: {redirectUris: $u}) { id } }`,
+		M{"t": otherTenant, "id": g.ok(g.gql(adminKey, `query($t: ID!) { applications(tenantId: $t) { items { id } } }`,
+			M{"t": otherTenant})).str("applications.items.0.id"), "u": []string{socialCallback}}))
+	g.fails(g.gql(otherClient, startExternalLogin, M{"p": "acme-sso", "r": socialCallback, "c": otherID}), "provider_not_configured")
+
 	// A's admin role cannot be granted to B's user.
 	h.fails(h.gql(accessA, `mutation($t: ID!, $u: ID!, $r: ID!) { assignRole(tenantId: $t, userId: $u, roleId: $r) }`,
 		M{"t": tidA, "u": victim, "r": h.adminRole(tidA)}), "not_found")

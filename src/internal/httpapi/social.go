@@ -7,11 +7,12 @@ import (
 	"github.com/rabbicse/chabi/src/internal/service"
 )
 
-// Social sign-in with Google and GitHub. Every user route answers 404
-// not_found while CHABI_SOCIAL_KEY is unset, before the request is read, so
-// that nothing about the request changes the answer. The provider
-// administration routes are for tenant administrators and answer
-// social_login_unavailable instead.
+// Social sign-in with Google, GitHub and the generic OpenID Connect providers
+// a tenant names (new, not independently reviewed; off unless
+// CHABI_SOCIAL_OIDC is set). Every user route answers 404 not_found while
+// CHABI_SOCIAL_KEY is unset, before the request is read, so that nothing
+// about the request changes the answer. The provider administration routes
+// are for tenant administrators and answer social_login_unavailable instead.
 //
 // Nothing in these requests or answers (state, code, client secret) may be
 // logged: the access log has no bodies, and no handler here logs.
@@ -201,13 +202,20 @@ func (a *API) setIdentityProvider(w http.ResponseWriter, r *http.Request) error 
 		Enabled        *bool     `json:"enabled"`
 		AllowSignUp    *bool     `json:"allow_sign_up"`
 		AllowedDomains *[]string `json:"allowed_domains"`
+		// For generic providers only. Null is the same as left out.
+		Issuer             *string              `json:"issuer"`
+		Scopes             *[]string            `json:"scopes"`
+		ClaimMapping       *domain.ClaimMapping `json:"claim_mapping"`
+		TrustEmailVerified *bool                `json:"trust_email_verified"`
+		DisplayName        *string              `json:"display_name"`
 	}
 	if err := decode(w, r, &req); err != nil {
 		return err
 	}
 	v, err := a.svc.SetIdentityProvider(r.Context(), tenantID, r.PathValue("provider"), service.IdentityProviderInput{
 		ClientID: req.ClientID, ClientSecret: req.ClientSecret, Enabled: req.Enabled, AllowSignUp: req.AllowSignUp,
-		AllowedDomains: req.AllowedDomains}, m)
+		AllowedDomains: req.AllowedDomains, Issuer: req.Issuer, Scopes: req.Scopes, ClaimMapping: req.ClaimMapping,
+		TrustEmailVerified: req.TrustEmailVerified, DisplayName: req.DisplayName}, m)
 	if err != nil {
 		return err
 	}

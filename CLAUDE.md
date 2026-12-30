@@ -77,18 +77,24 @@ server settings, so never point them at a server that anything else uses.
   parent is open, insert, then re-check with a linearizable read and undo on failure.
   Deletes first mark the parent `closed`. Indexes are the whole schema (`schema.go`) and
   cannot be partial.
-- **Social login** (Google and GitHub; new, not independently reviewed) lives in
-  `internal/social`, standard library and `src/jwt` only, with fake providers in
-  `internal/social/socialtest`. The use cases are `internal/service/social*.go`. It is served
-  by all three transports and is off unless `CHABI_SOCIAL_KEY` is set. The provider
-  endpoints are fixed in code (`social.Production`); tests never call the real providers.
-  Docs and comments must not claim OpenID Connect certification or conformance for it.
+- **Social login** (Google, GitHub, and generic OpenID Connect providers that a tenant names by
+  issuer URL; new, not independently reviewed) lives in `internal/social`: standard library,
+  `src/jwt` and `internal/netguard` only, with fake providers in `internal/social/socialtest`
+  (`New` for Google and GitHub, `NewOIDC` for a generic one). The use cases are
+  `internal/service/social*.go`. It is served by all three transports and is off unless
+  `CHABI_SOCIAL_KEY` is set; generic providers also need `CHABI_SOCIAL_OIDC`. The Google and
+  GitHub endpoints are fixed in code (`social.Production`). **Every request to a URL a tenant
+  chose goes through the guarded client in `egress.go`** (public addresses only, checked when it
+  connects; no proxy, no redirect); only tests relax it, with `NewWithEgress`. A provider's issuer
+  cannot be changed and is stored on each link. A password reset removes every link and passkey
+  (`removeForReset`). Tests never call the real providers. Docs and comments must not claim OpenID
+  Connect certification or conformance for it.
 - **Webhooks** (new, not independently reviewed; off unless `CHABI_WEBHOOK_KEY` is set) post
   audit events to registered endpoints. With them on, an audit event is stored together with a row
   in an outbox (`appendAudit`; two writes on MongoDB). `internal/server`'s `webhookLoop` runs two
   passes each second: `DispatchWebhooks` turns outbox rows into deliveries, `DeliverWebhooks` sends
   them. Both claim rows with a one-minute lease, so several instances can run it.
-  `internal/webhook` (standard library only) has the URL and address rules, the signature and the
+  `internal/webhook` (standard library and `internal/netguard` only) has the URL rules, the signature and the
   sender; tests use the receiver in `internal/webhook/webhooktest`, never a real endpoint. A signing
   secret is returned only by create and rotate. Never
   log or audit a secret, a signature or a full URL (the host is allowed). Tenant ID `""` means

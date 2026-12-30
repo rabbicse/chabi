@@ -92,6 +92,8 @@ type AccountServiceClient interface {
 	// StartExternalLink starts linking the caller's account to one at a
 	// provider. It needs the caller's password. Finish with FinishExternalLink.
 	// A provider the caller has already linked is ALREADY_EXISTS ("conflict").
+	// It fails with "external_sign_in_failed" (UNAUTHENTICATED) when a generic
+	// provider's discovery document cannot be read.
 	StartExternalLink(ctx context.Context, in *StartExternalLinkRequest, opts ...grpc.CallOption) (*StartExternalLinkResponse, error)
 	// FinishExternalLink finishes a link with the code the provider sent back.
 	// A provider account that is linked to another user is ALREADY_EXISTS
@@ -460,6 +462,8 @@ type AccountServiceServer interface {
 	// StartExternalLink starts linking the caller's account to one at a
 	// provider. It needs the caller's password. Finish with FinishExternalLink.
 	// A provider the caller has already linked is ALREADY_EXISTS ("conflict").
+	// It fails with "external_sign_in_failed" (UNAUTHENTICATED) when a generic
+	// provider's discovery document cannot be read.
 	StartExternalLink(context.Context, *StartExternalLinkRequest) (*StartExternalLinkResponse, error)
 	// FinishExternalLink finishes a link with the code the provider sent back.
 	// A provider account that is linked to another user is ALREADY_EXISTS

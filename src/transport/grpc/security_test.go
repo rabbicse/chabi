@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/codes"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/dynamicpb"
 
@@ -298,6 +299,38 @@ func TestCrossTenantAccessIsDenied(t *testing.T) {
 	} {
 		t.Run(name+" with foreign IDs", func(t *testing.T) { expect(t, call(), codes.NotFound, "not_found") })
 	}
+
+	// A generic sign-in provider is its tenant's: another tenant's
+	// administrator cannot read, change or delete it, and another tenant's
+	// application cannot start a sign-in at it.
+	t.Run("generic provider", func(t *testing.T) {
+		h := newGenericHarness(t, true)
+		made := must(h.putOIDC("acme-sso", h.oidcRequest()))(t)
+		otherTenant, otherClient := h.tenant("beta")
+		otherAdmin, otherTok := h.user(otherClient, "admin@example.com")
+		h.makeAdmin(otherTenant, otherAdmin)
+		other := h.bearer(otherTok.GetAccessToken())
+		if l := must(h.idp.ListIdentityProviders(other, &chabipb.ListIdentityProvidersRequest{TenantId: otherTenant}))(t); len(l.GetIdentityProviders()) != 0 {
+			t.Fatalf("the other tenant's own providers: %v", l)
+		}
+		off, create := false, h.oidcRequest()
+		create.TenantId, create.Provider = h.tenantID, "other-sso"
+		_, err := h.idp.SetIdentityProvider(other, &chabipb.SetIdentityProviderRequest{TenantId: h.tenantID, Provider: "acme-sso", Enabled: &off})
+		expect(t, err, codes.PermissionDenied, "forbidden")
+		_, err = h.idp.SetIdentityProvider(other, create)
+		expect(t, err, codes.PermissionDenied, "forbidden")
+		_, err = h.idp.ListIdentityProviders(other, &chabipb.ListIdentityProvidersRequest{TenantId: h.tenantID})
+		expect(t, err, codes.PermissionDenied, "forbidden")
+		_, err = h.idp.DeleteIdentityProvider(other, &chabipb.DeleteIdentityProviderRequest{TenantId: h.tenantID, Provider: "acme-sso"})
+		expect(t, err, codes.PermissionDenied, "forbidden")
+		if l := h.providers(); len(l) != 1 || !proto.Equal(l[0], made) {
+			t.Fatalf("refused calls changed %v to %v", made, l)
+		}
+		must(h.apps.UpdateApplication(h.root(), &chabipb.UpdateApplicationRequest{TenantId: otherTenant, Id: appID(t, h.harness, otherTenant, otherClient.id),
+			RedirectUris: &chabipb.StringList{Values: []string{socialCallback}}}))(t)
+		_, err = h.auth.StartExternalLogin(h.basic(otherClient), &chabipb.StartExternalLoginRequest{Provider: "acme-sso", RedirectUri: socialCallback})
+		expect(t, err, codes.AlreadyExists, "provider_not_configured")
+	})
 
 	// Tokens do not cross tenants through the auth RPCs either.
 	_, err := h.auth.Refresh(h.basic(clientB), &chabipb.RefreshRequest{RefreshToken: adminTok.GetRefreshToken()})

@@ -9,7 +9,9 @@ import (
 	"github.com/rabbicse/chabi/src/internal/service"
 )
 
-// Social sign-in with Google and GitHub, as REST serves it under
+// Social sign-in with Google, GitHub and the generic OpenID Connect providers
+// a tenant names (new, not independently reviewed; off unless
+// CHABI_SOCIAL_OIDC is set), as REST serves it under
 // /api/v1/auth/external, /api/v1/users/me/external-identities and
 // /api/v1/tenants/{tenant_id}/identity-providers. While CHABI_SOCIAL_KEY is
 // unset, every user field here, and externalState and externalCode of
@@ -180,6 +182,23 @@ type identityProviderInput struct {
 	ClientID, ClientSecret *string
 	Enabled, AllowSignUp   *bool
 	AllowedDomains         *[]string
+	// For generic providers only.
+	Issuer             *string
+	Scopes             *[]string
+	ClaimMapping       *identityProviderClaimsInput
+	TrustEmailVerified *bool
+	DisplayName        *string
+}
+
+type identityProviderClaimsInput struct{ Email, EmailVerified, Name *string }
+
+// mapping is nil when no mapping was sent. A name left out is empty, which
+// the service gives its default.
+func (in *identityProviderClaimsInput) mapping() *domain.ClaimMapping {
+	if in == nil {
+		return nil
+	}
+	return &domain.ClaimMapping{Email: deref(in.Email), EmailVerified: deref(in.EmailVerified), Name: deref(in.Name)}
 }
 
 func (r *resolver) SetIdentityProvider(ctx context.Context, args struct {
@@ -198,7 +217,8 @@ func (r *resolver) SetIdentityProvider(ctx context.Context, args struct {
 	in := args.Input
 	v, err := r.svc.SetIdentityProvider(ctx, tenantID, args.Provider, service.IdentityProviderInput{
 		ClientID: in.ClientID, ClientSecret: in.ClientSecret, Enabled: in.Enabled, AllowSignUp: in.AllowSignUp,
-		AllowedDomains: in.AllowedDomains}, m)
+		AllowedDomains: in.AllowedDomains, Issuer: in.Issuer, Scopes: in.Scopes, ClaimMapping: in.ClaimMapping.mapping(),
+		TrustEmailVerified: in.TrustEmailVerified, DisplayName: in.DisplayName}, m)
 	if err != nil {
 		return nil, err
 	}

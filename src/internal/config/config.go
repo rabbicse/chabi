@@ -52,6 +52,10 @@ type Config struct {
 	// SocialKey is the decoded CHABI_SOCIAL_KEY (at least 32 bytes). Nil means
 	// social sign-in is off.
 	SocialKey []byte
+	// SocialOIDC is CHABI_SOCIAL_OIDC: it lets tenants name their own OpenID
+	// Connect providers, whose URLs the server then fetches. It needs
+	// SocialKey. Off by default.
+	SocialOIDC bool
 	// WebhookKey is the decoded CHABI_WEBHOOK_KEY (at least 32 bytes). Nil
 	// means webhooks are off. WebhookWorker is CHABI_WEBHOOK_WORKER: false
 	// lets an instance serve the API without delivering.
@@ -232,6 +236,7 @@ func load(get func(string) string) (*Config, error) {
 	c.WebhookKey = l.opaqueKey("CHABI_WEBHOOK_KEY")
 	c.WebhookWorker = l.bool("CHABI_WEBHOOK_WORKER", true)
 	c.Passkeys = l.bool("CHABI_PASSKEYS", false)
+	c.SocialOIDC = l.bool("CHABI_SOCIAL_OIDC", false)
 	c.LegacyEnv = l.legacy
 	l.errs = append(l.errs, c.validate()...)
 	if len(l.errs) > 0 {
@@ -304,6 +309,9 @@ func (c *Config) validate() []error {
 	}
 	if c.MFAKey != "" && len(c.MFAKey) < 32 {
 		bad("CHABI_MFA_KEY must be at least 32 characters")
+	}
+	if c.SocialOIDC && len(c.SocialKey) == 0 {
+		bad("CHABI_SOCIAL_OIDC needs CHABI_SOCIAL_KEY")
 	}
 	if c.RSABits < 2048 {
 		bad("CHABI_RSA_BITS must be at least 2048")

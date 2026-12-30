@@ -91,6 +91,7 @@ var (
 	ErrWebhookLimitReached         = E(KindConflict, "webhook_limit_reached", "the maximum number of webhook endpoints has been reached")
 	ErrWebhookDisabled             = E(KindConflict, "webhook_disabled", "the endpoint is disabled")
 	ErrProviderNotConfigured       = E(KindConflict, "provider_not_configured", "this tenant has no such sign-in provider, or it is turned off")
+	ErrProviderDiscoveryFailed     = E(KindUnprocessable, "provider_discovery_failed", "the provider's discovery document could not be read or was not accepted")
 	ErrInvalidExternalState        = E(KindInvalid, "invalid_external_state", "the sign-in is invalid, expired or already used; start again")
 	ErrExternalSignInFailed        = E(KindUnauthenticated, "external_sign_in_failed", "the sign-in with the provider failed")
 	ErrExternalAccountNotLinked    = E(KindForbidden, "external_account_not_linked", "this provider account is not linked to a user; sign in another way and link it")

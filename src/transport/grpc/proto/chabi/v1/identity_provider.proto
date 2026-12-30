@@ -8,8 +8,14 @@ import "google/protobuf/timestamp.proto";
 option go_package = "github.com/rabbicse/chabi/src/transport/grpc/chabipb;chabipb";
 
 // IdentityProviderService configures a tenant's social sign-in providers
-// (Google and GitHub; new, not independently reviewed). It is the gRPC form
-// of the REST routes under /api/v1/tenants/{tenant_id}/identity-providers.
+// (Google, GitHub and generic OpenID Connect providers; new, not
+// independently reviewed). It is the gRPC form of the REST routes under
+// /api/v1/tenants/{tenant_id}/identity-providers.
+//
+// Any provider name other than "google" and "github" is a generic provider,
+// which Chabi uses as a client. They are off unless the server has
+// CHABI_SOCIAL_OIDC; while they are off, setting one fails with
+// INVALID_ARGUMENT, reason "validation_failed".
 //
 // Every RPC needs the root admin key or an administrator of the tenant, sent
 // as "authorization: Bearer <token>". While the server has no
@@ -20,6 +26,16 @@ service IdentityProviderService {
   // provider. Fields that are not set keep their value; creating needs
   // client_id and client_secret. The secret is write-only: it is stored
   // sealed and never returned.
+  //
+  // Creating a generic provider also needs issuer, and reads the provider's
+  // discovery document. If that cannot be read or is not accepted, it fails
+  // with INVALID_ARGUMENT, reason "provider_discovery_failed", with a fixed
+  // word under "reason" in the ErrorInfo metadata, and stores nothing. A
+  // generic provider is created only while the tenant has fewer than 20
+  // providers. An instance reads at most 2 discovery documents for new
+  // providers of one tenant at the same time, and 16 for all tenants: one
+  // more create fails at once with RESOURCE_EXHAUSTED, reason "rate_limited",
+  // and stores nothing.
   rpc SetIdentityProvider(SetIdentityProviderRequest) returns (SetIdentityProviderResponse);
 
   // ListIdentityProviders lists the tenant's configured providers.
@@ -27,14 +43,28 @@ service IdentityProviderService {
 
   // DeleteIdentityProvider removes a provider's configuration. Accounts
   // linked to it stay on record but cannot sign in until it is configured
-  // again.
+  // again, for a generic provider with the same issuer.
   rpc DeleteIdentityProvider(DeleteIdentityProviderRequest) returns (DeleteIdentityProviderResponse);
+}
+
+// IdentityProviderClaims names the ID token members that a generic
+// provider's values are read from. In a request, a name that is empty takes
+// its default. A name is at most 64 printable ASCII characters without
+// space, and not a protocol claim such as "sub", which is always the
+// account's identifier.
+message IdentityProviderClaims {
+  // Default: "email".
+  string email = 1;
+  // Default: "email_verified". Counts only if it is the JSON boolean true.
+  string email_verified = 2;
+  // Default: "name".
+  string name = 3;
 }
 
 // IdentityProvider is a tenant's configuration of one provider. It has no
 // field for the client secret: only whether one is set is shown.
 message IdentityProvider {
-  // "google" or "github".
+  // "google", "github", or the name of a generic provider.
   string provider = 1;
   string client_id = 2;
   bool client_secret_set = 3;
@@ -47,17 +77,32 @@ message IdentityProvider {
   google.protobuf.Timestamp updated_at = 8;
   // Entity tag of this representation, a quoted string, for if_match.
   string etag = 9;
+  // The issuer URL of a generic provider; empty for google and github.
+  string issuer = 10;
+  // What a generic provider is asked for; empty for google and github.
+  repeated string scopes = 11;
+  // The names in use at a generic provider; three empty strings for google
+  // and github.
+  IdentityProviderClaims claim_mapping = 12;
+  // Whether the provider's verified emails are believed. Always false for
+  // google and github.
+  bool trust_email_verified = 13;
+  // What emails to users call the provider.
+  string display_name = 14;
 }
 
 // SetIdentityProviderRequest changes only the fields that are set.
 message SetIdentityProviderRequest {
   string tenant_id = 1;
+  // "google", "github", or a name for a generic provider: 3 to 32 lowercase
+  // letters, digits and hyphens, starting with a letter and not ending with
+  // a hyphen.
   string provider = 2;
   optional string client_id = 3;
   // Write-only.
   optional string client_secret = 4;
   optional bool enabled = 5;
-  // Off by default.
+  // Off by default. For a generic provider it needs trust_email_verified.
   optional bool allow_sign_up = 6;
   // Set with no values to clear the list.
   StringList allowed_domains = 7;
@@ -66,6 +111,25 @@ message SetIdentityProviderRequest {
   optional string if_match = 8;
   // Only "*": create the provider only if it does not exist yet.
   optional string if_none_match = 9;
+  // Fields 10 to 14 are for generic providers only: setting one for google or
+  // github is validation_failed.
+
+  // The provider's issuer URL exactly as its discovery document has it: https,
+  // on a public address, at most 255 bytes, without query, fragment or user
+  // info. Needed to create the provider, and it cannot be changed afterwards.
+  optional string issuer = 10;
+  // The scopes to ask for, at most 20 with openid, which is added first if it
+  // is missing. Unset at creation: openid, email and profile. Set with no
+  // values: openid alone.
+  StringList scopes = 11;
+  // Set to replace the whole mapping.
+  IdentityProviderClaims claim_mapping = 12;
+  // Whether to believe the provider when it says that an email is verified.
+  // Off by default. allow_sign_up needs it.
+  optional bool trust_email_verified = 13;
+  // What emails to users call the provider, at most 64 characters; the
+  // provider's name if empty. It must not contain "://" or "=?".
+  optional string display_name = 14;
 }
 
 message SetIdentityProviderResponse {

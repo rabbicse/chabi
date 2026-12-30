@@ -41,8 +41,10 @@ CHABI (চাবি) is Bangla for "key". Up to and including 0.2.0 it was calle
   always alongside a password or another sign-in method; there is no passkey sign-up.
 - **Other companies' apps offering "Sign in with *your company*".** That needs a hosted
   consent screen, which Chabi does not have.
-- **SAML or LDAP**, or signing in through any OpenID Connect provider you name. Chabi signs
-  in with Google and GitHub only.
+- **SAML or LDAP.** Chabi signs in with Google, GitHub and
+  [OpenID Connect providers that a tenant names](authentication.md#a-generic-openid-connect-provider)
+  (new, not independently reviewed, off by default). Those need a public address and
+  RSA-signed ID tokens.
 - **A certified OpenID Connect provider, an independent security audit, or a managed
   service with a support contract.** Chabi has none of these yet.
 - **Published SDKs.** A [Go SDK](../sdk/go/README.md) and a
@@ -187,34 +189,23 @@ authorization code flow with mandatory PKCE, an audit trail, and tenant isolatio
 
 ## Get started in 5 minutes
 
-You need Docker and one of Node.js, Go, Java, .NET, Python or Ruby.
-
-If `docker run` says *denied* or *unauthorized*, build the image from the source first
-(a minute or two), then run the command again:
+You need Docker. On macOS or Linux, or on Windows in Git Bash or WSL:
 
 ```sh
-docker build -t ghcr.io/rabbicse/chabi:latest "https://github.com/rabbicse/chabi.git#master:src"
-```
+# 1. Start Chabi, create an application, and sign a test user up and in
+curl -fsSL https://raw.githubusercontent.com/rabbicse/chabi/master/start.sh | sh
 
-On macOS or Linux:
-
-```sh
-# 1. Start Chabi with a random admin key (the admin key stays on your machine or server)
-export CHABI_ADMIN_KEY="$(openssl rand -hex 32)"
-docker run -d --name chabi -p 8080:8080 -p 9090:9090 -e CHABI_ADMIN_KEY ghcr.io/rabbicse/chabi:latest &&
-  for i in $(seq 60); do curl -fs localhost:8080/readyz >/dev/null && break; sleep 1; done &&
-  curl -fs localhost:8080/readyz >/dev/null && echo "Chabi is ready"
-
-# 2. Sign a user up and in from one file (Node.js 22 or newer shown here)
+# 2. Do the same from one file in your language (Node.js 22 or newer shown here)
+set -a; . ./chabi.env; set +a
 curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quickstart/quickstart.mjs
 node quickstart.mjs
 
 # 3. Remove Chabi and its data when you are done
-docker rm -f -v chabi
+docker rm -f chabi && docker volume rm chabi-data && rm chabi.env
 ```
 
-The [README quick start](../README.md#quick-start) has the commands for Windows and the
-other languages, and says what to do if the image cannot be pulled.
+The [README quick start](../README.md#quick-start) has the other languages, and the commands
+for PowerShell.
 
 To build from source instead (Go 1.27 or newer):
 
@@ -258,18 +249,22 @@ marks them.
   authenticator rather than real devices;
   [passkey sign-in](authentication.md#passkey-sign-in) with a discoverable passkey and no
   password step, off unless `CHABI_PASSKEYS` is set, always alongside a password or another
-  sign-in method, with the same testing limits; and
+  sign-in method, with the same testing limits;
   [sign in with Google or GitHub](authentication.md#sign-in-with-google-or-github), off
-  unless `CHABI_SOCIAL_KEY` is set, tested against fake providers. None of these makes a
-  conformance or certification claim.
+  unless `CHABI_SOCIAL_KEY` is set, or with an
+  [OpenID Connect provider that a tenant names](authentication.md#a-generic-openid-connect-provider),
+  off unless `CHABI_SOCIAL_OIDC` is set too, all tested against fake providers;
+  [tokens bound to a client's key (DPoP)](authentication.md#sender-constrained-tokens-dpop);
+  and [webhooks](integration.md#receiving-webhooks) for audit events, off unless
+  `CHABI_WEBHOOK_KEY` is set. None of
+  these makes a conformance or certification claim.
 - **Experimental, off by default, not independently reviewed:**
   [OPAQUE sign-in](authentication.md#opaque-sign-in-experimental), where the password is
   never sent to Chabi. Off unless `CHABI_OPAQUE_KEY` is set. The main
   sign-in sends the password over HTTPS and stores only a salted hash.
 - **Not ready:** single sign-on across a tenant's applications. Its storage, rules and API
   calls exist, but it is documented as not ready to use.
-- **Planned, no date:** generic OpenID Connect identity providers,
-  an admin console, publishing the [Go SDK](../sdk/go/README.md) and the
+- **Planned, no date:** an admin console, publishing the [Go SDK](../sdk/go/README.md) and the
   [TypeScript SDK](../sdk/typescript/sdk/README.md) that are in the repository (new, not
   independently reviewed, not published yet), SDKs for other languages, and an independent
   security review before 1.0. See the [roadmap](roadmap.md).

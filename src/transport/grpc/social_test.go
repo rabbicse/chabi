@@ -8,6 +8,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
 
@@ -59,20 +60,55 @@ type socialHarness struct {
 	spa      string
 	adaID    string
 	access   string
-	seen     []string // values that must never reach the log
+	seen     []string             // values that must never reach the log
+	oidc     *socialtest.OIDCFake // of newGenericHarness only
+}
+
+// checkSecrets wants none of secrets in an answer, and neither them nor what
+// the harness has seen in the log.
+func (h *socialHarness) checkSecrets(secrets ...string) {
+	h.t.Helper()
+	answers, logs := h.answers.String(), h.logs.String()
+	if !strings.Contains(answers, "client_secret_set:true") || !strings.Contains(logs, "SetIdentityProvider") {
+		h.t.Fatal("the answers or the log were not captured")
+	}
+	for _, s := range secrets {
+		if s == "" || strings.Contains(answers, s) {
+			h.t.Errorf("an answer contains a secret value (or it is empty) %q", s[:min(len(s), 8)]+"...")
+		}
+	}
+	for _, s := range append(secrets, h.seen...) {
+		if s != "" && strings.Contains(logs, s) {
+			h.t.Errorf("the log contains a secret value %q", s[:min(len(s), 8)]+"...")
+		}
+	}
 }
 
 func newSocialHarness(t *testing.T, on bool, limiter *ratelimit.Limiter) *socialHarness {
 	t.Helper()
 	fake := socialtest.New(t)
-	h := newHarness(t, func(s *setup) {
-		s.limiter = limiter
+	return socialHarnessOn(t, fake, func(o *service.Options) {
 		if on {
-			s.service = func(o *service.Options) {
-				o.SocialKey, o.Social = socialKeyBytes, fake.Client(5*time.Second)
-			}
+			o.SocialKey, o.Social = socialKeyBytes, fake.Client(5*time.Second)
 		}
-	})
+	}, limiter)
+}
+
+// newGenericHarness is newSocialHarness with social sign-in on, a fake generic
+// provider, and generic providers on or off.
+func newGenericHarness(t *testing.T, on bool) *socialHarness {
+	t.Helper()
+	fake, oidc := socialtest.New(t), socialtest.NewOIDC(t)
+	h := socialHarnessOn(t, fake, func(o *service.Options) {
+		o.SocialKey, o.SocialOIDC, o.Social = socialKeyBytes, on, fake.ClientWith(oidc, 5*time.Second)
+	}, nil)
+	h.oidc, oidc.Now = oidc, h.env.Clock.Now
+	return h
+}
+
+func socialHarnessOn(t *testing.T, fake *socialtest.Fake, opt func(*service.Options), limiter *ratelimit.Limiter) *socialHarness {
+	t.Helper()
+	h := newHarness(t, func(s *setup) { s.limiter, s.service = limiter, opt })
 	fake.Now = h.env.Clock.Now
 	s := &socialHarness{harness: h, fake: fake}
 	s.tenantID, s.client = h.tenant("acme")
@@ -125,6 +161,8 @@ func (h *socialHarness) consent(st start, user any) string {
 		code, _ = h.fake.ConsentGoogle(st.url, u)
 	case socialtest.GitHubUser:
 		code, _ = h.fake.ConsentGitHub(st.url, u)
+	case socialtest.OIDCUser:
+		code, _ = h.oidc.Consent(st.url, u)
 	}
 	h.seen = append(h.seen, code)
 	return code
@@ -483,6 +521,221 @@ func TestSocialIsRateLimited(t *testing.T) {
 	}
 }
 
+// putOIDC creates or changes the generic provider name.
+func (h *socialHarness) putOIDC(name string, req *chabipb.SetIdentityProviderRequest) (*chabipb.IdentityProvider, error) {
+	h.t.Helper()
+	req.TenantId, req.Provider = h.tenantID, name
+	res, err := h.idp.SetIdentityProvider(h.root(), req)
+	return res.GetIdentityProvider(), err
+}
+
+// oidcRequest is what creating a provider at the harness's fake needs.
+func (h *socialHarness) oidcRequest() *chabipb.SetIdentityProviderRequest {
+	return &chabipb.SetIdentityProviderRequest{ClientId: proto.String("cid-oidc"),
+		ClientSecret: proto.String(socialtest.DefaultClientSecret), Issuer: proto.String(h.oidc.Issuer)}
+}
+
+func (h *socialHarness) providers() []*chabipb.IdentityProvider {
+	h.t.Helper()
+	return must(h.idp.ListIdentityProviders(h.root(), &chabipb.ListIdentityProvidersRequest{TenantId: h.tenantID}))(h.t).GetIdentityProviders()
+}
+
+// sameProvider compares everything but the times and the tag.
+func sameProvider(got, want *chabipb.IdentityProvider) bool {
+	g := proto.CloneOf(got)
+	g.CreatedAt, g.UpdatedAt, g.Etag = nil, nil, ""
+	return proto.Equal(g, want)
+}
+
+// The cases of TestGenericProviderOverHTTP.
+func TestGenericProvider(t *testing.T) {
+	h := newGenericHarness(t, true)
+	const newSecret = "a-replacement-client-secret"
+	type request = chabipb.SetIdentityProviderRequest
+	refusedOn := func(name string, req *request, field string) {
+		t.Helper()
+		_, err := h.putOIDC(name, req)
+		if md := expect(t, err, codes.InvalidArgument, "validation_failed"); len(md) != 2 || md[field] == "" { // and request_id
+			t.Fatalf("details %v, want %s", md, field)
+		}
+	}
+
+	// Creating: an issuer is needed, and its discovery document is read.
+	refusedOn("acme-sso", &request{ClientId: proto.String("cid-oidc"), ClientSecret: proto.String(newSecret)}, "issuer")
+	bad := h.oidcRequest()
+	bad.Issuer = proto.String("https://id.example/?q=1")
+	refusedOn("acme-sso", bad, "issuer")
+	refusedOn("A B", h.oidcRequest(), "provider")
+	broken := socialtest.NewOIDC(t)
+	broken.Fail["discovery"] = 500
+	bad.Issuer = proto.String(broken.Issuer)
+	_, err := h.putOIDC("acme-sso", bad)
+	if md := expect(t, err, codes.InvalidArgument, "provider_discovery_failed"); len(md) != 2 || md["reason"] != "provider_status" {
+		t.Fatalf("details of a failed discovery: %v", md)
+	}
+	if n := len(h.providers()); n != 0 {
+		t.Fatalf("%d refused providers were stored", n)
+	}
+	createOnly := func() (*chabipb.IdentityProvider, error) {
+		req := h.oidcRequest()
+		req.Scopes, req.ClaimMapping = &chabipb.StringList{Values: []string{"directory"}}, &chabipb.IdentityProviderClaims{Email: "upn", Name: "display"}
+		req.TrustEmailVerified, req.AllowSignUp = proto.Bool(true), proto.Bool(true)
+		req.DisplayName, req.IfNoneMatch = proto.String("Acme SSO"), proto.String("*")
+		return h.putOIDC("acme-sso", req)
+	}
+	made := must(createOnly())(t)
+	want := &chabipb.IdentityProvider{Provider: "acme-sso", ClientId: "cid-oidc", ClientSecretSet: true, Enabled: true, AllowSignUp: true,
+		Issuer: h.oidc.Issuer, Scopes: []string{"openid", "directory"},
+		ClaimMapping:       &chabipb.IdentityProviderClaims{Email: "upn", EmailVerified: "email_verified", Name: "display"},
+		TrustEmailVerified: true, DisplayName: "Acme SSO"}
+	if !sameProvider(made, want) {
+		t.Fatalf("created %v, want %v", made, want)
+	}
+	if l := h.providers(); len(l) != 1 || made.GetEtag() == "" || !proto.Equal(l[0], made) {
+		t.Fatalf("list %v, want %v", l, made)
+	}
+	_, err = createOnly()
+	expect(t, err, codes.FailedPrecondition, "precondition_failed")
+
+	// Updating: what is not set stays; empty is a value.
+	for _, req := range []*request{{}, {Issuer: proto.String(h.oidc.Issuer)}} {
+		if v := must(h.putOIDC("acme-sso", req))(t); !sameProvider(v, want) {
+			t.Fatalf("the provider changed to %v", v)
+		}
+	}
+	h.env.Clock.Advance(time.Second)
+	upd := must(h.putOIDC("acme-sso", &request{ClientSecret: proto.String(newSecret), Scopes: &chabipb.StringList{},
+		ClaimMapping: &chabipb.IdentityProviderClaims{}, DisplayName: proto.String("")}))(t)
+	want.Scopes, want.DisplayName = []string{"openid"}, "acme-sso"
+	want.ClaimMapping = &chabipb.IdentityProviderClaims{Email: "email", EmailVerified: "email_verified", Name: "name"}
+	if !sameProvider(upd, want) {
+		t.Fatalf("updated %v, want %v", upd, want)
+	}
+	_, err = h.putOIDC("acme-sso", &request{DisplayName: proto.String("Stale"), IfMatch: &made.Etag})
+	expect(t, err, codes.FailedPrecondition, "precondition_failed")
+	upd = must(h.putOIDC("acme-sso", &request{ClientSecret: proto.String(socialtest.DefaultClientSecret),
+		ClaimMapping: &chabipb.IdentityProviderClaims{Email: "upn"}, IfMatch: &upd.Etag}))(t)
+	want.ClaimMapping.Email = "upn"
+	if !sameProvider(upd, want) {
+		t.Fatalf("updated %v, want %v", upd, want)
+	}
+
+	// Refused, each with the field, and nothing changes.
+	for _, c := range []struct {
+		provider, field string
+		req             *request
+	}{
+		{"acme-sso", "issuer", &request{Issuer: proto.String(broken.Issuer), ClientSecret: proto.String(newSecret)}},
+		{"acme-sso", "issuer", &request{Issuer: proto.String("")}},
+		{"acme-sso", "allow_sign_up", &request{TrustEmailVerified: proto.Bool(false)}},
+		{"acme-sso", "scopes", &request{Scopes: &chabipb.StringList{Values: []string{"two words"}}}},
+		{"acme-sso", "claim_mapping", &request{ClaimMapping: &chabipb.IdentityProviderClaims{Email: "sub"}}},
+		{"acme-sso", "display_name", &request{DisplayName: proto.String("see https://evil.example")}},
+		{"acme-sso", "display_name", &request{DisplayName: proto.String("=?utf-8?q?x?=")}},
+		{"acme-sso", "allowed_domains", &request{AllowedDomains: &chabipb.StringList{Values: []string{"example.com"}}}},
+		{"acme-sso", "client_secret", &request{ClientSecret: proto.String(newSecret + "\n")}},
+		{"google", "issuer", &request{ClientId: proto.String("x"), ClientSecret: proto.String(newSecret), Issuer: proto.String(h.oidc.Issuer)}},
+		{"google", "scopes", &request{Scopes: &chabipb.StringList{}}},
+		{"google", "claim_mapping", &request{ClaimMapping: &chabipb.IdentityProviderClaims{}}},
+		{"google", "trust_email_verified", &request{TrustEmailVerified: proto.Bool(false)}},
+	} {
+		refusedOn(c.provider, c.req, c.field)
+	}
+	if l := h.providers(); len(l) != 1 || !proto.Equal(l[0], upd) {
+		t.Fatalf("a refused change was stored: %v", l)
+	}
+
+	// Signing up and in.
+	grace := socialtest.OIDCUser{Sub: "s-grace", Name: "Grace", EmailVerified: true, Extra: map[string]any{"upn": "grace@example.com"}}
+	ada := socialtest.OIDCUser{Sub: "s-ada", Name: "Ada", EmailVerified: true, Extra: map[string]any{"upn": "ada@example.com"}}
+	st := h.startSignIn("acme-sso")
+	if !strings.HasPrefix(st.url, h.oidc.Issuer+"/auth?") {
+		t.Fatalf("authorization_url %q", st.url)
+	}
+	signUp := must(h.finishSignIn("acme-sso", st, h.consent(st, grace)))(t)
+	h.seen = append(h.seen, signUp.GetTokens().GetAccessToken(), signUp.GetTokens().GetRefreshToken())
+	if signUp.GetUser().GetEmail() != "grace@example.com" {
+		t.Fatalf("sign-in answer: %v", signUp.GetUser())
+	}
+	if ids := h.identities(signUp.GetTokens().GetAccessToken()); len(ids) != 1 || ids[0].GetProvider() != "acme-sso" || ids[0].GetEmail() != "grace@example.com" {
+		t.Fatalf("grace's identities: %v", ids)
+	}
+	st = h.startSignIn("acme-sso")
+	_, err = h.finishSignIn("acme-sso", st, "not-a-code")
+	expect(t, err, codes.Unauthenticated, "external_sign_in_failed")
+	_, err = h.finishSignIn("acme-sso", st, "not-a-code")
+	expect(t, err, codes.InvalidArgument, "invalid_external_state")
+	st = h.startSignIn("acme-sso")
+	_, err = h.finishSignIn("acme-sso", st, h.consent(st, ada))
+	expect(t, err, codes.PermissionDenied, "external_account_not_linked")
+
+	// Linking, signing in with the link, and unlinking.
+	l := must(h.startLink("acme-sso", password))(t)
+	link := h.parseStart(l.GetAuthorizationUrl(), l.GetState(), l.GetExpiresIn())
+	linked := must(h.account.FinishExternalLink(h.bearer(h.access), &chabipb.FinishExternalLinkRequest{Provider: "acme-sso",
+		State: link.state, Code: h.consent(link, ada)}))(t).GetIdentity()
+	if ids := h.identities(h.access); linked.GetProvider() != "acme-sso" || strings.Contains(linked.String(), "s-ada") ||
+		len(ids) != 1 || ids[0].GetId() != linked.GetId() {
+		t.Fatalf("linked %v, identities %v", linked, ids)
+	}
+	_, err = h.startLink("acme-sso", password)
+	expect(t, err, codes.AlreadyExists, "conflict")
+	st = h.startSignIn("acme-sso")
+	in := must(h.finishSignIn("acme-sso", st, h.consent(st, ada)))(t)
+	h.seen = append(h.seen, in.GetTokens().GetAccessToken(), in.GetTokens().GetRefreshToken())
+	if in.GetUser().GetId() != h.adaID {
+		t.Fatalf("signed in as another user: %v", in.GetUser())
+	}
+	must(h.account.UnlinkExternalIdentity(h.bearer(h.access), &chabipb.UnlinkExternalIdentityRequest{Id: linked.GetId(), Password: password}))(t)
+	if n := len(h.identities(h.access)); n != 0 {
+		t.Fatalf("%d identities after unlinking", n)
+	}
+
+	// A name nobody configured, and one that no provider can have.
+	startAt := func(name string) error {
+		_, err := h.auth.StartExternalLogin(h.basic(h.client), &chabipb.StartExternalLoginRequest{Provider: name, RedirectUri: socialCallback})
+		return err
+	}
+	for _, name := range []string{"nope-idp", "A B"} {
+		expect(t, startAt(name), codes.AlreadyExists, "provider_not_configured")
+		_, err = h.startLink(name, password)
+		expect(t, err, codes.AlreadyExists, "provider_not_configured")
+	}
+
+	// The provider goes away: a start needs its discovery document, which is kept for an hour.
+	h.env.Clock.Advance(2 * time.Hour)
+	h.oidc.Close()
+	expect(t, startAt("acme-sso"), codes.Unauthenticated, "external_sign_in_failed")
+	must(h.idp.DeleteIdentityProvider(h.root(), &chabipb.DeleteIdentityProviderRequest{TenantId: h.tenantID, Provider: "acme-sso"}))(t)
+	expect(t, startAt("acme-sso"), codes.AlreadyExists, "provider_not_configured")
+
+	// No secret, and nothing the provider issued, is in an answer or in the log.
+	if len(h.oidc.Issued()) == 0 {
+		t.Fatal("the provider issued nothing")
+	}
+	h.checkSecrets(append(h.oidc.Issued(), socialtest.DefaultClientSecret, newSecret)...)
+}
+
+func TestGenericProvidersOff(t *testing.T) {
+	h := newGenericHarness(t, false)
+	_, err := h.putOIDC("acme-sso", h.oidcRequest())
+	if md := expect(t, err, codes.InvalidArgument, "validation_failed"); md["provider"] == "" {
+		t.Fatalf("details %v, want provider", md)
+	}
+	_, err = h.auth.StartExternalLogin(h.basic(h.client), &chabipb.StartExternalLoginRequest{Provider: "acme-sso", RedirectUri: socialCallback})
+	expect(t, err, codes.AlreadyExists, "provider_not_configured")
+	if h.oidc.Hits("discovery") != 0 {
+		t.Fatal("the issuer was contacted")
+	}
+	// Google still works. What only a generic provider has is empty.
+	if v := h.configure("google", true); !sameProvider(v, &chabipb.IdentityProvider{Provider: "google", ClientId: "cid-google", ClientSecretSet: true,
+		Enabled: true, AllowSignUp: true, ClaimMapping: &chabipb.IdentityProviderClaims{}, DisplayName: "Google"}) {
+		t.Fatalf("google: %v", v)
+	}
+	st := h.startSignIn("google")
+	must(h.finishSignIn("google", st, h.consent(st, googleGrace)))(t)
+}
+
 // No message a social RPC answers with has a field for a provider's client
 // secret, a provider's own identifier, or anything sealed.
 func TestIdentityProviderSecretNotExposed(t *testing.T) {
@@ -543,16 +796,17 @@ func TestIdentityProviderSecretNotExposed(t *testing.T) {
 	for _, m := range outputs {
 		walk(m)
 	}
-	if !seen["chabi.v1.IdentityProvider"] || !seen["chabi.v1.ExternalIdentity"] {
+	if !seen["chabi.v1.IdentityProvider"] || !seen["chabi.v1.IdentityProviderClaims"] || !seen["chabi.v1.ExternalIdentity"] {
 		t.Fatal("the walk did not reach the provider and identity messages")
 	}
 	// And no answer did, over the wire either.
-	h := newSocialHarness(t, true, nil)
-	set := h.configure("github", false)
-	list := must(h.idp.ListIdentityProviders(h.root(), &chabipb.ListIdentityProvidersRequest{TenantId: h.tenantID}))(t)
-	if strings.Contains(set.String()+list.String()+h.logs.String(), socialtest.DefaultClientSecret) {
-		t.Fatal("the client secret reached a response or the log")
+	h := newGenericHarness(t, true)
+	h.configure("github", false)
+	must(h.putOIDC("acme-sso", h.oidcRequest()))(t)
+	if n := len(h.providers()); n != 2 {
+		t.Fatalf("%d providers, want 2", n)
 	}
+	h.checkSecrets(socialtest.DefaultClientSecret)
 }
 
 // FinishExternalLogin takes a device_token and answers with the device, as

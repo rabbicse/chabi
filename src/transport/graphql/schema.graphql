@@ -84,9 +84,9 @@ type Query {
   myPasskeys: [Passkey!]
 
   """
-  The provider accounts (Google, GitHub) the signed-in user has linked. New,
-  not independently reviewed. Fails with not_found while the server has no
-  CHABI_SOCIAL_KEY.
+  The provider accounts (Google, GitHub, generic providers) the signed-in user
+  has linked. New, not independently reviewed. Fails with not_found while the
+  server has no CHABI_SOCIAL_KEY.
   """
   myExternalIdentities: [ExternalIdentity!]
 
@@ -349,8 +349,10 @@ type Mutation {
 
   """
   Finishes a password reset with OPAQUE and, as resetPassword does, revokes the
-  user's sessions. token is the one the reset was started with. record is what
-  the client made from registrationResponse, as base64url without padding.
+  user's sessions and removes every passkey of the user and every provider
+  account linked to the user. token is the one the reset was started with.
+  record is what the client made from registrationResponse, as base64url
+  without padding.
   Takes no application credentials. Returns true.
   Experimental, off by default, not independently
   reviewed. Fails with not_found unless the server has CHABI_OPAQUE_KEY. Rate limited.
@@ -387,16 +389,22 @@ type Mutation {
 
   """
   Sets a new password with the token from the reset email and revokes the
-  user's sessions. Returns true.
+  user's sessions. It also removes every passkey of the user and every provider
+  account linked to the user (Google, GitHub and generic providers), so none of
+  them signs the user in until it is added or linked again. Returns true.
   """
   resetPassword(token: String!, newPassword: String!): Boolean
 
-  # ---- social sign-in (Google, GitHub). New, not independently reviewed. ----
-  # All of these fail with not_found while the server has no CHABI_SOCIAL_KEY.
+  # ---- social sign-in (Google, GitHub, generic OpenID Connect providers). ----
+  # New, not independently reviewed. All of these fail with not_found while the
+  # server has no CHABI_SOCIAL_KEY. provider is "google", "github", or the name
+  # of a generic provider of the tenant (see setIdentityProvider).
 
   """
-  Starts a sign-in at a provider ("google" or "github"). The provider sends
-  the browser back to redirectUri, which must be one of the application's
+  Starts a sign-in at a provider ("google", "github", or the name of a generic
+  provider of the tenant). A generic provider whose discovery document cannot
+  be read fails with external_sign_in_failed. The provider sends the browser
+  back to redirectUri, which must be one of the application's
   redirect URIs; the application then calls finishExternalLogin with the
   state and the code it received. Without authorize this is the direct flow
   and the application authenticates (clientId and clientSecret, or HTTP
@@ -411,15 +419,19 @@ type Mutation {
   including mfa_required for a user with MFA (finish with loginMfa) and
   mfa_enrollment_required when the tenant requires MFA of a user who has none
   (see login). A provider account that is not linked to a user signs up a new user only when
-  the provider allows it; an existing user is never found by email
+  the provider allows it, and at a generic provider only when the tenant also
+  trusts its verified emails (trustEmailVerified) and it says that this one is;
+  an existing user is never found by email
   (external_account_not_linked). deviceToken works as in login: a device the
   user chose to remember skips the MFA step here too. Rate limited.
   """
   finishExternalLogin(provider: String!, state: String!, code: String!, clientId: String!, clientSecret: String, deviceToken: String): LoginResult
 
   """
-  Starts linking the signed-in user's account to one at a provider. Needs the
-  password. Rate limited.
+  Starts linking the signed-in user's account to one at a provider ("google",
+  "github", or the name of a generic provider of the tenant). A generic
+  provider whose discovery document cannot be read fails with
+  external_sign_in_failed. Needs the password. Rate limited.
   """
   startExternalLink(provider: String!, redirectUri: String!, password: String): ExternalLoginStart
 
@@ -663,10 +675,22 @@ type Mutation {
   deleteApplication(tenantId: ID!, id: ID!): Boolean
 
   """
-  Creates or changes the tenant's configuration of a social sign-in provider
-  ("google" or "github"). Omitted fields keep their value; creating needs
+  Creates or changes the tenant's configuration of a social sign-in provider.
+  Omitted or null fields keep their value; creating needs
   clientId and clientSecret. Needs an administrator of the tenant. Fails with
   social_login_unavailable while the server has no CHABI_SOCIAL_KEY.
+
+  Any name other than "google" and "github" is a generic OpenID Connect
+  provider, which Chabi uses as a client (new, not independently reviewed; off
+  unless CHABI_SOCIAL_OIDC is set, and while it is off such a name fails with
+  validation_failed): 3 to 32 lowercase letters, digits and hyphens, starting
+  with a letter and not ending with a hyphen. Creating one also needs issuer,
+  and reads the provider's discovery document: if that cannot be read or is not
+  accepted, it fails with provider_discovery_failed, with a fixed word in
+  details.reason, and stores nothing. A generic provider is created only while
+  the tenant has fewer than 20 providers. An instance reads at most 2 discovery
+  documents for new providers of one tenant at the same time, and 16 for all
+  tenants: one more create fails at once with rate_limited and stores nothing.
   """
   setIdentityProvider(tenantId: ID!, provider: String!, input: IdentityProviderInput!, ifMatch: String, ifNoneMatch: String): IdentityProvider
 
@@ -902,10 +926,55 @@ input IdentityProviderInput {
   "Write-only: sealed when stored and never returned."
   clientSecret: String
   enabled: Boolean
-  "Whether a provider account that is not linked may sign up a new user. Off by default."
+  """
+  Whether a provider account that is not linked may sign up a new user. Off by
+  default. For a generic provider it needs trustEmailVerified.
+  """
   allowSignUp: Boolean
   "Google only: the hosted domains (hd) that may sign in. Empty means any."
   allowedDomains: [String!]
+  """
+  The five fields from here are for generic providers only (new, not
+  independently reviewed): sending one for google or github fails with
+  validation_failed. issuer is the provider's issuer URL exactly as its
+  discovery document has it: https, on a public address, at most 255 bytes,
+  without query, fragment or user info. Needed to create the provider, and it
+  cannot be changed afterwards.
+  """
+  issuer: String
+  """
+  The scopes to ask for, at most 20 with openid, which is added first if it is
+  missing. Left out at creation: openid, email and profile. An empty list is
+  openid alone.
+  """
+  scopes: [String!]
+  "Which ID token members to read. Replaces the whole mapping."
+  claimMapping: IdentityProviderClaimsInput
+  """
+  Whether to believe the provider when it says that an email is verified. Off
+  by default. allowSignUp needs it.
+  """
+  trustEmailVerified: Boolean
+  """
+  What emails to users call the provider, at most 64 characters; the
+  provider's name if empty. It must not contain "://" or "=?".
+  """
+  displayName: String
+}
+
+"""
+The ID token members that a generic provider's values are read from. A name left
+out or empty takes its default. A name is at most 64 printable ASCII characters
+without space, and not a protocol claim such as sub, which is always the
+account's identifier.
+"""
+input IdentityProviderClaimsInput {
+  "Default: email."
+  email: String
+  "Default: email_verified. Counts only if it is the JSON boolean true."
+  emailVerified: String
+  "Default: name."
+  name: String
 }
 
 "A webhook endpoint. Fields left out of an update keep their value."
@@ -1374,14 +1443,32 @@ type ExternalIdentity {
   lastUsedAt: Time
 }
 
+"The ID token members that a generic provider's email, whether it is verified, and name are read from."
+type IdentityProviderClaims {
+  email: String!
+  emailVerified: String!
+  name: String!
+}
+
 "A tenant's configuration of one provider. The client secret is write-only: only whether it is set is shown."
 type IdentityProvider {
+  "google, github, or the name of a generic provider."
   provider: String!
   clientId: String!
   clientSecretSet: Boolean!
   enabled: Boolean!
   allowSignUp: Boolean!
   allowedDomains: [String!]!
+  "The issuer URL of a generic provider; empty for google and github."
+  issuer: String!
+  "What a generic provider is asked for; empty for google and github."
+  scopes: [String!]!
+  "The names in use at a generic provider; three empty strings for google and github."
+  claimMapping: IdentityProviderClaims!
+  "Whether the provider's verified emails are believed. Always false for google and github."
+  trustEmailVerified: Boolean!
+  "What emails to users call the provider."
+  displayName: String!
   createdAt: Time!
   updatedAt: Time!
   """

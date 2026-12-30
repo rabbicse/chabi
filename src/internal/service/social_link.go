@@ -8,10 +8,13 @@ import (
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/mailer"
 	"github.com/rabbicse/chabi/src/internal/security"
+	"github.com/rabbicse/chabi/src/internal/social"
 )
 
-// Linking: a signed-in user links their own Google or GitHub account, lists
-// their links and removes them.
+// Linking: a signed-in user links their own account at Google, GitHub or a
+// generic OpenID Connect provider the tenant named, lists their links and
+// removes them. A link keeps the issuer of a generic provider: see
+// linkedSignIn.
 //
 // A link starts only after the caller's password (or, for a user without
 // one, a recent sign-in) and is finished by the same user at the same
@@ -59,7 +62,7 @@ func (s *Service) StartExternalLink(ctx context.Context, p *Principal, provider,
 			return nil, domain.ErrConflict
 		}
 	}
-	return s.startExternal(ctx, app, provider, redirectURI, u.ID, nil)
+	return s.startExternal(ctx, app, provider, redirectURI, u.ID, nil, m)
 }
 
 // FinishExternalLink finishes a link from StartExternalLink with the code
@@ -88,7 +91,7 @@ func (s *Service) FinishExternalLink(ctx context.Context, p *Principal, provider
 		return nil, err
 	}
 	x := &domain.ExternalIdentity{ID: security.NewID(), TenantID: u.TenantID, UserID: u.ID, Provider: idp.Provider,
-		Subject: id.Subject, Email: id.Email, CreatedAt: s.now()}
+		Subject: id.Subject, Issuer: idp.Issuer, Email: id.Email, CreatedAt: s.now()}
 	err = s.store.CreateExternalIdentity(ctx, x)
 	if errors.Is(err, domain.ErrConflict) {
 		// The store refuses both a provider account linked to anyone and
@@ -182,14 +185,55 @@ func (s *Service) callerApp(ctx context.Context, p *Principal) (*domain.Applicat
 	return app, err
 }
 
-var providerNames = map[string]string{domain.ProviderGoogle: "Google", domain.ProviderGitHub: "GitHub"}
-
 // notifyExternal tells the user a provider account was linked or unlinked,
-// in case someone else did it.
+// in case someone else did it. A provider that is gone, or cannot be read, is
+// called by the name it had in the link.
 func (s *Service) notifyExternal(ctx context.Context, u *domain.User, provider, change string) {
-	what := "A " + providerNames[provider] + " account was " + change + " your account"
+	name := displayNameOf(provider, "")
+	if !social.Supported(provider) {
+		if p, err := s.store.GetIdentityProvider(ctx, u.TenantID, provider); err == nil {
+			name = displayNameOf(provider, p.DisplayName)
+		}
+	}
+	what := "A " + name + " account was " + change + " your account"
 	s.deliver(ctx, mailer.Message{To: u.Email, Subject: what,
 		Body: what + ".\n\nIf this was not you, reset your password and contact support.\n"})
+}
+
+// notifyExternalSignUp tells the address that the generic provider p asserted
+// that an account was made for it. A tenant administrator chose the provider,
+// so the owner of the mailbox may know nothing of it.
+func (s *Service) notifyExternalSignUp(ctx context.Context, u *domain.User, p *domain.IdentityProvider) {
+	what := "An account was created with " + displayNameOf(p.Provider, p.DisplayName)
+	s.deliver(ctx, mailer.Message{To: u.Email, Subject: what,
+		Body: what + " for this email address.\n\nIf this was not you, reset your password and contact support.\n"})
+}
+
+// removeAllLinks deletes every provider account linked to u, whether or not
+// social sign-in is switched on, and audits each. Someone else may have linked
+// one, or made the account through one, and it would still sign them in. No
+// email is sent: the reset that calls it has already said so.
+func (s *Service) removeAllLinks(ctx context.Context, u *domain.User, reason string, m Meta) error {
+	failed := func(err error) error {
+		s.log.Error("external identities not removed", "user_id", u.ID, "reason", reason, "error", err)
+		return err
+	}
+	ids, err := s.store.ListExternalIdentities(ctx, u.TenantID, u.ID)
+	if err != nil {
+		return failed(err)
+	}
+	for _, x := range ids {
+		err := s.store.DeleteExternalIdentity(ctx, u.TenantID, u.ID, x.ID)
+		if errors.Is(err, domain.ErrNotFound) {
+			continue // removed meanwhile
+		}
+		if err != nil {
+			return failed(err)
+		}
+		s.audit(ctx, u.TenantID, "user.external.unlinked", m, u.ID,
+			map[string]string{"provider": x.Provider, "identity_id": x.ID, "reason": reason})
+	}
+	return nil
 }
 
 // keepLastSignInMethod restores x, the identity just deleted, if the user has
@@ -217,6 +261,15 @@ func (s *Service) keepLastSignInMethod(ctx context.Context, u *domain.User, x *d
 		return stands("list_identities", err)
 	}
 	if len(left) > 0 {
+		return nil
+	}
+	// A password reset may have run since the user was read: it sets a password
+	// and removes every link, and must not get one back. Only a reset that does
+	// both between this read and the restore is missed.
+	if cur, err = s.store.GetUser(ctx, u.TenantID, u.ID); err != nil {
+		return stands("read_user", err)
+	}
+	if cur.PasswordHash != "" {
 		return nil
 	}
 	if err := s.store.CreateExternalIdentity(ctx, x); err != nil {

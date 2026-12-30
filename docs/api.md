@@ -31,7 +31,7 @@ and do not use the envelope.
 | A user's own account, sessions and [devices](authentication.md#known-devices) | `/api/v1/users/me*` | User access token |
 | Security keys (WebAuthn, new, not independently reviewed) | `/api/v1/users/me/mfa/webauthn*` and `/api/v1/auth/login/mfa/webauthn` | User access token, and application credentials for the sign-in start. `404` while the server has no verifier. |
 | Passkey sign-in (new, not independently reviewed) | `/api/v1/auth/passkey/*`, `/api/v1/users/me/passkeys*`, `/api/v1/tenants/{tenant_id}/users/{id}/passkeys*` | Application credentials for sign-in, user access token, and tenant administrator. `404` while `CHABI_PASSKEYS` is unset. |
-| Sign in with Google or GitHub (new, not independently reviewed) | `/api/v1/auth/external/{provider}/*`, `/api/v1/users/me/external-identities*`, `/api/v1/tenants/{tenant_id}/identity-providers*` | Application credentials, user access token and tenant administrator. `404` while `CHABI_SOCIAL_KEY` is unset (administration answers `403 social_login_unavailable`). |
+| Sign in with [Google, GitHub](authentication.md#sign-in-with-google-or-github) or an [OpenID Connect provider the tenant names](authentication.md#a-generic-openid-connect-provider) (new, not independently reviewed) | `/api/v1/auth/external/{provider}/*`, `/api/v1/users/me/external-identities*`, `/api/v1/tenants/{tenant_id}/identity-providers*` | Application credentials, user access token and tenant administrator. `404` while `CHABI_SOCIAL_KEY` is unset (administration answers `403 social_login_unavailable`). |
 | Tenants | `/api/v1/tenants` | Root admin key |
 | A tenant's [policy](authentication.md#tenant-policy) | `/api/v1/tenants/{tenant_id}/policy` | Root admin key or tenant administrator |
 | Applications, users and their devices, roles, permissions, sessions, audit | `/api/v1/tenants/{tenant_id}/*` | Root admin key or tenant administrator |
@@ -202,7 +202,7 @@ they do, and how they differ from the RFCs, is in
 | `invalid_enrollment_token` | 401 | The `enrollment_token` is unknown, expired, another application's, for a user whose password changed or who is no longer active, or the user's MFA is on already. Sign in again. |
 | `invalid_webauthn_credential` | 401 | The security key's answer did not verify: wrong key or origin, an unknown key, a used or expired challenge, or a sign count that did not go up. It counts as a wrong code. See [security keys](authentication.md#security-keys-webauthn). |
 | `invalid_passkey` | 401 | The passkey's answer did not verify: wrong origin or relying party ID, an unknown passkey, a used, expired or unknown challenge, no user verification, or a sign count that did not go up. Every cause gives this one error and counts against no user. See [passkey sign-in](authentication.md#passkey-sign-in). |
-| `external_sign_in_failed` | 401 | Anything that went wrong at Google or GitHub: the code was refused, the ID token did not verify, the email is not verified, the domain is not allowed, the provider was unreachable. The reason is in the audit trail only. See [Sign in with Google or GitHub](authentication.md#sign-in-with-google-or-github). |
+| `external_sign_in_failed` | 401 | Anything that went wrong at the provider: the code was refused, the ID token did not verify, the email is not verified, the domain is not allowed, the provider was unreachable. At a generic provider, a start can answer it too. The reason is in the audit trail only. See [Sign in with Google or GitHub](authentication.md#sign-in-with-google-or-github). |
 | `invalid_refresh_token` | 401 | Refresh token unknown, expired, or from another application |
 | `refresh_token_reused` | 401 | Refresh token used twice; the session is now revoked |
 | `forbidden` | 403 | Caller lacks the right to do this |
@@ -215,7 +215,7 @@ they do, and how they differ from the RFCs, is in
 | `mfa_required_by_policy` | 403 | The tenant requires MFA of this user, so it cannot be turned off |
 | `social_login_unavailable` | 403 | Chabi has no `CHABI_SOCIAL_KEY`, and a tenant administrator tried to configure a provider. The user routes answer `404 not_found` instead. |
 | `webhooks_unavailable` | 403 | Chabi has no `CHABI_WEBHOOK_KEY`. Only a caller who may manage the webhooks is told. |
-| `external_account_not_linked` | 403 | The provider account is not linked to a user, and the tenant does not let it sign up or the email already has an account. See [no linking by email](authentication.md#sign-in-with-google-or-github). |
+| `external_account_not_linked` | 403 | The provider account is not linked to a user, and the tenant does not let it sign up or the email already has an account. After a [password reset](authentication.md#password-reset), every provider account answers this until it is linked again. See [no linking by email](authentication.md#sign-in-with-google-or-github) and, for generic providers, [signing up](authentication.md#signing-up). |
 | `not_found` | 404 | Resource does not exist in this tenant |
 | `route_not_found` | 404 | No such endpoint |
 | `method_not_allowed` | 405 | Endpoint exists, method does not |
@@ -232,7 +232,7 @@ they do, and how they differ from the RFCs, is in
 | `webauthn_credential_exists` | 409 | This authenticator is already registered for this relying party |
 | `too_many_passkeys` | 409 | The user already has 10 passkeys |
 | `passkey_exists` | 409 | This authenticator is already registered for this relying party, as a passkey or a security key |
-| `provider_not_configured` | 409 | The tenant has not configured or has turned off this provider, or the `{provider}` at a start is not `google` or `github` |
+| `provider_not_configured` | 409 | The tenant has not configured or has turned off this provider, or it is a generic provider and `CHABI_SOCIAL_OIDC` is off |
 | `external_identity_in_use` | 409 | The provider account is linked to another user |
 | `last_sign_in_method` | 409 | The link is the only way the user can sign in, so it cannot be removed |
 | `webhook_limit_reached` | 409 | The tenant, or the server, already has 10 webhook endpoints |
@@ -240,10 +240,11 @@ they do, and how they differ from the RFCs, is in
 | `conflict` | 409 | The user has already linked this provider (at the start and at the finish of a link), a webhook delivery to send again is still pending, or an update kept colliding with other writes (see below) |
 | `idempotency_key_in_use` | 409 | A request with this `Idempotency-Key` is still running. Try again later. |
 | `precondition_failed` | 412 | The resource no longer matches the `If-Match` tag, `If-Match` was sent to set an identity provider that is not configured (412, not 404), or `If-None-Match: *` was sent to set an identity provider that exists |
+| `provider_discovery_failed` | 422 | The discovery document of a new [generic provider](authentication.md#a-generic-openid-connect-provider) could not be read or was not accepted. `details.reason` says why. Nothing was stored. |
 | `idempotency_key_reused` | 422 | This `Idempotency-Key` was used with a different request body |
 | `token_too_large` | 422 | The access token would be over 16 KiB, so none is issued. Reduce the user's or application's roles or permissions. The token endpoint answers 400 (RFC 6749 section 5.2) and reports it as `error`, not `error.code`. See [token size](authorization.md#token-size). |
 | `account_locked` | 423 | Too many wrong passwords or MFA codes |
-| `rate_limited` | 429 | Too many requests from this IP |
+| `rate_limited` | 429 | Too many requests from this IP, or too many [generic providers](authentication.md#a-generic-openid-connect-provider) being created at the same time |
 | `internal_error` | 500 | Unexpected failure |
 
 ### `redirect_to` in single sign-on errors (not ready)

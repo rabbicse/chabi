@@ -148,13 +148,16 @@ type AuthServiceClient interface {
 	// reviewed; NOT_FOUND unless CHABI_OPAQUE_KEY is set.
 	StartOPAQUEReset(ctx context.Context, in *StartOPAQUEResetRequest, opts ...grpc.CallOption) (*StartOPAQUEResetResponse, error)
 	// FinishOPAQUEReset stores the record the client made and, as ResetPassword
-	// does, revokes all of the user's sessions. Send the token the reset was
-	// started with. No application credentials are needed: the token is the
-	// credential. Experimental, off by default, not independently reviewed;
-	// NOT_FOUND unless CHABI_OPAQUE_KEY is set.
+	// does, revokes all of the user's sessions and removes every passkey of the
+	// user and every provider account linked to the user. Send the token the
+	// reset was started with. No application credentials are needed: the token
+	// is the credential.
+	// Experimental, off by default, not independently reviewed; NOT_FOUND
+	// unless CHABI_OPAQUE_KEY is set.
 	FinishOPAQUEReset(ctx context.Context, in *FinishOPAQUEResetRequest, opts ...grpc.CallOption) (*FinishOPAQUEResetResponse, error)
-	// StartExternalLogin starts a sign-in with Google or GitHub (new, not
-	// independently reviewed). provider is "google" or "github"; the provider
+	// StartExternalLogin starts a sign-in with Google, GitHub or a generic
+	// OpenID Connect provider of the tenant (new, not independently reviewed).
+	// provider is "google", "github" or the generic provider's name; the provider
 	// sends the browser back to redirect_uri, which must be one of the
 	// application's redirect URIs, and the application finishes with
 	// FinishExternalLogin. Without authorize this is the direct flow and the
@@ -164,14 +167,18 @@ type AuthServiceClient interface {
 	// finishes with OAuthService.Authorize, sending external_state and
 	// external_code. While the server has no CHABI_SOCIAL_KEY it fails with
 	// NOT_FOUND (reason "not_found"). Error reasons: "provider_not_configured"
-	// (ALREADY_EXISTS), "invalid_redirect_uri" (INVALID_ARGUMENT).
+	// (ALREADY_EXISTS), "invalid_redirect_uri" (INVALID_ARGUMENT), and
+	// "external_sign_in_failed" (UNAUTHENTICATED) when a generic provider's
+	// discovery document cannot be read.
 	StartExternalLogin(ctx context.Context, in *StartExternalLoginRequest, opts ...grpc.CallOption) (*StartExternalLoginResponse, error)
 	// FinishExternalLogin finishes a sign-in from StartExternalLogin with the
 	// code the provider sent back, and answers as Login does, including
 	// UNAUTHENTICATED "mfa_required" for a user with MFA (finish with
 	// LoginMFA). The state works once, whatever the outcome. A provider
 	// account that is not linked to a user signs up a new user only when the
-	// tenant allows it; an existing user is never found by email
+	// tenant allows it, and at a generic provider only when the tenant also
+	// trusts its verified emails and it says that this one is; an existing user
+	// is never found by email
 	// (PERMISSION_DENIED, "external_account_not_linked"). Every failure at the
 	// provider is UNAUTHENTICATED "external_sign_in_failed"; an unusable state
 	// is INVALID_ARGUMENT "invalid_external_state".
@@ -206,8 +213,11 @@ type AuthServiceClient interface {
 	// the address belongs to an account.
 	ForgotPassword(ctx context.Context, in *ForgotPasswordRequest, opts ...grpc.CallOption) (*ForgotPasswordResponse, error)
 	// ResetPassword sets a new password using the token from the reset email
-	// and revokes all of the user's sessions. The token is single use. No
-	// application credentials are needed: the token is the credential.
+	// and revokes all of the user's sessions. It also removes every passkey of
+	// the user and every provider account linked to the user (Google, GitHub and
+	// generic providers), so none of them signs the user in until it is added or
+	// linked again. The token is single use. No application credentials are
+	// needed: the token is the credential.
 	ResetPassword(ctx context.Context, in *ResetPasswordRequest, opts ...grpc.CallOption) (*ResetPasswordResponse, error)
 }
 
@@ -551,13 +561,16 @@ type AuthServiceServer interface {
 	// reviewed; NOT_FOUND unless CHABI_OPAQUE_KEY is set.
 	StartOPAQUEReset(context.Context, *StartOPAQUEResetRequest) (*StartOPAQUEResetResponse, error)
 	// FinishOPAQUEReset stores the record the client made and, as ResetPassword
-	// does, revokes all of the user's sessions. Send the token the reset was
-	// started with. No application credentials are needed: the token is the
-	// credential. Experimental, off by default, not independently reviewed;
-	// NOT_FOUND unless CHABI_OPAQUE_KEY is set.
+	// does, revokes all of the user's sessions and removes every passkey of the
+	// user and every provider account linked to the user. Send the token the
+	// reset was started with. No application credentials are needed: the token
+	// is the credential.
+	// Experimental, off by default, not independently reviewed; NOT_FOUND
+	// unless CHABI_OPAQUE_KEY is set.
 	FinishOPAQUEReset(context.Context, *FinishOPAQUEResetRequest) (*FinishOPAQUEResetResponse, error)
-	// StartExternalLogin starts a sign-in with Google or GitHub (new, not
-	// independently reviewed). provider is "google" or "github"; the provider
+	// StartExternalLogin starts a sign-in with Google, GitHub or a generic
+	// OpenID Connect provider of the tenant (new, not independently reviewed).
+	// provider is "google", "github" or the generic provider's name; the provider
 	// sends the browser back to redirect_uri, which must be one of the
 	// application's redirect URIs, and the application finishes with
 	// FinishExternalLogin. Without authorize this is the direct flow and the
@@ -567,14 +580,18 @@ type AuthServiceServer interface {
 	// finishes with OAuthService.Authorize, sending external_state and
 	// external_code. While the server has no CHABI_SOCIAL_KEY it fails with
 	// NOT_FOUND (reason "not_found"). Error reasons: "provider_not_configured"
-	// (ALREADY_EXISTS), "invalid_redirect_uri" (INVALID_ARGUMENT).
+	// (ALREADY_EXISTS), "invalid_redirect_uri" (INVALID_ARGUMENT), and
+	// "external_sign_in_failed" (UNAUTHENTICATED) when a generic provider's
+	// discovery document cannot be read.
 	StartExternalLogin(context.Context, *StartExternalLoginRequest) (*StartExternalLoginResponse, error)
 	// FinishExternalLogin finishes a sign-in from StartExternalLogin with the
 	// code the provider sent back, and answers as Login does, including
 	// UNAUTHENTICATED "mfa_required" for a user with MFA (finish with
 	// LoginMFA). The state works once, whatever the outcome. A provider
 	// account that is not linked to a user signs up a new user only when the
-	// tenant allows it; an existing user is never found by email
+	// tenant allows it, and at a generic provider only when the tenant also
+	// trusts its verified emails and it says that this one is; an existing user
+	// is never found by email
 	// (PERMISSION_DENIED, "external_account_not_linked"). Every failure at the
 	// provider is UNAUTHENTICATED "external_sign_in_failed"; an unusable state
 	// is INVALID_ARGUMENT "invalid_external_state".
@@ -609,8 +626,11 @@ type AuthServiceServer interface {
 	// the address belongs to an account.
 	ForgotPassword(context.Context, *ForgotPasswordRequest) (*ForgotPasswordResponse, error)
 	// ResetPassword sets a new password using the token from the reset email
-	// and revokes all of the user's sessions. The token is single use. No
-	// application credentials are needed: the token is the credential.
+	// and revokes all of the user's sessions. It also removes every passkey of
+	// the user and every provider account linked to the user (Google, GitHub and
+	// generic providers), so none of them signs the user in until it is added or
+	// linked again. The token is single use. No application credentials are
+	// needed: the token is the credential.
 	ResetPassword(context.Context, *ResetPasswordRequest) (*ResetPasswordResponse, error)
 }
 

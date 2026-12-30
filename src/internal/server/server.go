@@ -426,7 +426,7 @@ func Run(ctx context.Context, cfg *config.Config, version string, log *slog.Logg
 		RequireEmailVerification: cfg.RequireEmailVerification,
 		EmailVerificationURL:     cfg.EmailVerificationURL, PasswordResetURL: cfg.PasswordResetURL,
 		MFAKey: cfg.MFAKey, OPAQUE: opaque, OPAQUEKey: cfg.OPAQUEKey,
-		WebAuthn: webauthn, Passkeys: cfg.Passkeys, SocialKey: cfg.SocialKey, Social: socialC,
+		WebAuthn: webauthn, Passkeys: cfg.Passkeys, SocialKey: cfg.SocialKey, Social: socialC, SocialOIDC: cfg.SocialOIDC,
 		SSOTTL: cfg.SSOTTL, SSOIdleTTL: cfg.SSOIdleTTL,
 		WebhookKey: cfg.WebhookKey, Webhooks: sender,
 	}, log)

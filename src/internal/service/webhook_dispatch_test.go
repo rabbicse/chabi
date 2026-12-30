@@ -3,12 +3,14 @@ package service_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base32"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +19,7 @@ import (
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/security"
 	"github.com/rabbicse/chabi/src/internal/service"
+	"github.com/rabbicse/chabi/src/internal/social/socialtest"
 	"github.com/rabbicse/chabi/src/internal/store"
 	"github.com/rabbicse/chabi/src/internal/store/memory"
 	"github.com/rabbicse/chabi/src/internal/testutil"
@@ -307,6 +310,124 @@ func TestWebhookPayloadsHoldNoSecrets(t *testing.T) {
 	}
 	for _, d := range list {
 		clean(d.EventType, d.Payload)
+	}
+}
+
+// The events of DPoP and of a tenant's own OpenID Connect provider reach an
+// endpoint like any other, without the credentials behind them.
+func TestWebhookPayloadsHoldNoProofOrProviderSecret(t *testing.T) {
+	f := &fakeSender{}
+	w := newGenericWorld(t, hookOptions(f))
+	e, _ := w.hook(w.tenant.ID, "https://hooks.example/")
+	var secrets []string
+	note := func(what string, values ...string) {
+		t.Helper()
+		for _, v := range values {
+			if len(v) < 8 {
+				t.Fatalf("the scenario gave no %s: %q", what, v)
+			}
+			secrets = append(secrets, v, security.HashToken(v))
+		}
+	}
+
+	// DPoP: every grant that names the key, and a replayed proof.
+	key := dpopKey(t)
+	bound := func() service.Meta {
+		jti := "jti-" + rand.Text()
+		raw := w.rawProof(key, jti, "POST", proofURL, 0)
+		note("proof", raw, jti)
+		note("part of the proof", strings.Split(raw, ".")...)
+		m := meta
+		m.DPoP = oneProof(raw)
+		return m
+	}
+	w.register("ada@example.com")
+	proof := bound()
+	tok, _, err := w.Svc.Login(ctx, w.app, "ada@example.com", password, proof)
+	must(t, err)
+	note("tokens", tok.AccessToken, tok.RefreshToken)
+	proof.DPoP = oneProof(secrets[0])
+	if _, _, err = w.Svc.Login(ctx, w.app, "ada@example.com", password, proof); err == nil {
+		t.Fatal("a replayed proof was accepted")
+	}
+	code, verifier := w.authCode(w.app, "ada@example.com")
+	note("code", code, verifier)
+	_, _, err = w.Svc.ExchangeCode(ctx, w.app, code, oauthCallback, verifier, bound())
+	must(t, err)
+	tok, err = w.Svc.Refresh(ctx, w.app, tok.RefreshToken, bound())
+	must(t, err)
+	note("tokens", tok.AccessToken, tok.RefreshToken)
+	machine, err := w.Svc.ClientCredentials(ctx, w.app, bound())
+	must(t, err)
+	note("machine token", machine.AccessToken)
+
+	// The provider: set up, sign-up, a refusal, link, unlink, removal.
+	w.configureOIDC("okta", signUpOn)
+	stored, err := w.Store.GetIdentityProvider(ctx, w.tenant.ID, "okta")
+	must(t, err)
+	note("provider's client secret", socialtest.DefaultClientSecret, stored.ClientSecret)
+	consent := func(st *service.ExternalStart, u socialtest.OIDCUser) (code, state string) {
+		t.Helper()
+		code, state = w.oidc.Consent(st.AuthorizationURL, u)
+		q, err := url.Parse(st.AuthorizationURL)
+		must(t, err)
+		note("sign-in at the provider", code, state, q.Query().Get("nonce"), q.Query().Get("code_challenge"))
+		return code, state
+	}
+	eve := socialtest.OIDCUser{Sub: "sub-eve", Email: "eve@example.com", Name: "Eve", EmailVerified: true}
+	code, state := consent(w.start(w.app, "okta"), eve)
+	_, _, err = w.Svc.FinishExternalLogin(ctx, w.app, "okta", state, code, meta)
+	must(t, err)
+	ada := socialtest.OIDCUser{Sub: "sub-ada", Email: "ada@example.com", Name: "Ada", EmailVerified: true}
+	code, state = consent(w.start(w.app, "okta"), ada)
+	_, _, err = w.Svc.FinishExternalLogin(ctx, w.app, "okta", state, code, meta)
+	wantErr(t, err, domain.ErrExternalAccountNotLinked)
+	p := w.principal(w.login("ada@example.com"))
+	st, err := w.Svc.StartExternalLink(ctx, p, "okta", socialCallback, password, meta)
+	must(t, err)
+	code, state = consent(st, ada)
+	linked, err := w.Svc.FinishExternalLink(ctx, p, "okta", state, code, meta)
+	must(t, err)
+	must(t, w.Svc.UnlinkExternalIdentity(ctx, p, linked.ID, password, meta))
+	must(t, w.Svc.DeleteIdentityProvider(ctx, w.tenant.ID, "okta", meta))
+	note("provider's tokens", w.oidc.Issued()...)
+	for _, r := range w.oidc.TokenRequests() {
+		note("code verifier", r.Form.Get("code_verifier"))
+	}
+
+	outbox := w.outbox()
+	w.Clock.Advance(time.Second)
+	w.dispatchAll()
+	delivered := map[string]string{}
+	for _, d := range w.deliveriesOf(e) {
+		delivered[d.EventType] += d.Payload
+	}
+	queued := map[string]string{}
+	for _, o := range outbox {
+		queued[o.Type] += o.Payload
+	}
+	for where, payloads := range map[string]map[string]string{"outbox": queued, "deliveries": delivered} {
+		for typ, payload := range payloads {
+			for _, s := range secrets {
+				if strings.Contains(payload, s) {
+					t.Errorf("%s: the payload of %s holds a credential", where, typ)
+					break
+				}
+			}
+		}
+		// What each event should say, so that an empty payload is no pass.
+		for typ, want := range map[string]string{
+			"user.login.succeeded": thumbprint(t, key), "token.code_exchanged": thumbprint(t, key),
+			"token.refreshed": thumbprint(t, key), "token.client_credentials": thumbprint(t, key),
+			"user.login.failed":         "dpop_proof",
+			"identity_provider.updated": w.oidc.Issuer, "identity_provider.deleted": "okta",
+			"user.external.signed_up": "okta", "user.external.failed": "email_in_use",
+			"user.external.linked": "okta", "user.external.unlinked": "okta",
+		} {
+			if !strings.Contains(payloads[typ], want) {
+				t.Errorf("%s: %s does not hold %q: %s", where, typ, want, payloads[typ])
+			}
+		}
 	}
 }
 

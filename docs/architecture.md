@@ -42,8 +42,9 @@ chabi/
 │   │   ├── security/             password hashing, random tokens, signing key ring
 │   │   ├── pake/                 interface to the OPAQUE server in src/opaque (the core cannot import it)
 │   │   ├── fido/                 interface to the WebAuthn verifier in src/webauthn (the core cannot import it)
-│   │   ├── social/               Google and GitHub clients for social sign-in (new, not independently reviewed): standard library and src/jwt only; socialtest/ holds fake providers for tests
-│   │   ├── webhook/              sender of webhook deliveries (new, not independently reviewed): the signature and the outbound rules, standard library only; webhooktest/ holds a receiver for tests
+│   │   ├── social/               clients for sign-in with Google, GitHub and OpenID Connect providers that a tenant names (new, not independently reviewed): standard library, src/jwt and netguard only; socialtest/ holds fake providers for tests
+│   │   ├── netguard/             which addresses the server may connect to when a tenant chose the destination (also for webhooks)
+│   │   ├── webhook/              sender of webhook deliveries (new, not independently reviewed): the signature and the outbound rules, standard library and netguard only; webhooktest/ holds a receiver for tests
 │   │   ├── service/              use cases: auth, tokens, sessions, RBAC, tenants, applications
 │   │   ├── store/                persistence port (one interface)
 │   │   │   ├── cached/           optional Redis or in-memory cache for any adapter (applications and tenants only)
@@ -182,7 +183,7 @@ erDiagram
     SESSION ||--o{ REFRESH_TOKEN : rotates
     USER ||--o{ VERIFICATION_TOKEN : "email verify / password reset"
     SESSION ||--o{ AUTHORIZATION_CODE : "PKCE-bound, single use"
-    TENANT ||--o{ IDENTITY_PROVIDER : "configures Google / GitHub"
+    TENANT ||--o{ IDENTITY_PROVIDER : "configures Google, GitHub or its own"
     USER ||--o{ EXTERNAL_IDENTITY : "linked provider accounts"
 
     TENANT { text id PK  text slug UK  text status }
@@ -206,8 +207,8 @@ Decisions worth knowing:
 - **Permissions are a catalogue, roles reference them.** A role cannot be given a
   permission that does not exist in its tenant.
 - **A provider account is found by the provider's own identifier, never by email.**
-  `external_identities` is unique on tenant, provider and `subject`, so signing in with
-  Google or GitHub finds the one user it is linked to. Sign-ins in progress are a third
+  `external_identities` is unique on tenant, provider and `subject`, so signing in at a
+  provider finds the one user the account is linked to. Sign-ins in progress are a third
   table, `external_logins`. See the [low-level design](design/lld.md#59-sign-in-with-google-or-github).
 - **Timestamps are Unix milliseconds and lists are JSON text**, so one schema runs
   unchanged on SQLite and PostgreSQL.
@@ -265,6 +266,6 @@ The pieces that planned features plug into already exist:
 | Planned | Hooks into |
 |---|---|
 | Single sign-on across applications (built, **not ready to use**, not independently reviewed) | `service/sso*.go` and the `sso_sessions` table. Still to come: an independent review, mobile examples and checks on real devices ([roadmap](roadmap.md)) |
-| More external identity providers (Google and GitHub are built: [roadmap](roadmap.md)) | `internal/social`, which holds one exchange per provider behind `social.Client`, and the `external_identities` table, which names a user's account at each provider. A generic OpenID Connect provider would need per-tenant endpoints, which are fixed in the code today |
+| A tenant setting that requires an external identity provider ([Google, GitHub and generic OpenID Connect providers](authentication.md#sign-in-with-google-or-github) are built: new, not independently reviewed) | The tenant policy, whose MFA rule is already enforced on every first step |
 | Passkeys in Android, iOS and Flutter apps, and passkey-only accounts (passkey sign-in for browsers and security keys as a second factor are built) | The `passkeys` table, `service/passkey.go` and `fido.Verifier.VerifyPasskey`. Native apps need their own origins and are untested; an account with no password would need a rule for what a passkey replaces, which the code does not have (a passkey never counts as a sign-in method) |
 | More ways to send audit events out (webhooks are built, new, not independently reviewed) | `service.audit`, the single place every security event passes through. With webhooks on, it also writes the event to an outbox, which a worker loop on each instance empties: `service/webhooks.go`, and the sender in `internal/webhook`, which `server.Extension.Webhooks` can replace in a test. See the [low-level design](design/lld.md#510-webhooks) |

@@ -24,42 +24,21 @@ not assume you know OAuth.
 
 **You need:** Docker, and one of Node.js, Go, Java, .NET 10, Python or Ruby.
 
-**Start Chabi.** The admin key is the password for Chabi's management API. The commands
-below make a random one, start Chabi with it, and wait up to a minute until it is ready.
-
-If `docker run` says *denied* or *unauthorized*, build the image from the source
-first (a minute or two), then run the commands below again:
+**Start Chabi** with one command, on macOS or Linux, or on Windows in Git Bash or WSL:
 
 ```sh
-docker build -t ghcr.io/rabbicse/chabi:latest "https://github.com/rabbicse/chabi.git#master:src"
+curl -fsSL https://raw.githubusercontent.com/rabbicse/chabi/master/start.sh | sh
 ```
 
-If it says the name `chabi` is already in use, remove the old container with
-`docker rm -f -v chabi` and try again.
+[The script](../start.sh) starts Chabi, creates an application, signs a test user up and in,
+and writes your settings to `chabi.env`: the client ID and secret of the application, and the
+**admin key**, which is the password for Chabi's management API. The first run can take a few
+minutes. For PowerShell and other ports, see the [README](../README.md#quick-start).
 
-On macOS or Linux:
+**Load the settings** in the same folder, so that the programs below can use the admin key:
 
 ```sh
-export CHABI_ADMIN_KEY="$(openssl rand -hex 32)"
-docker run -d --name chabi -p 8080:8080 -p 9090:9090 -e CHABI_ADMIN_KEY ghcr.io/rabbicse/chabi:latest &&
-  for i in $(seq 60); do curl -fs localhost:8080/readyz >/dev/null && break; sleep 1; done &&
-  curl -fs localhost:8080/readyz >/dev/null && echo "Chabi is ready" ||
-  echo "Chabi did not start: read the message above, or run: docker logs chabi"
-```
-
-On Windows, in PowerShell:
-
-```powershell
-$key = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($key)
-$env:CHABI_ADMIN_KEY = -join ($key | ForEach-Object { $_.ToString("x2") })
-docker run -d --name chabi -p 8080:8080 -p 9090:9090 -e CHABI_ADMIN_KEY ghcr.io/rabbicse/chabi:latest
-$ready = $false
-if ($LASTEXITCODE -eq 0) {
-  foreach ($i in 1..60) {
-    try { Invoke-RestMethod http://localhost:8080/readyz | Out-Null; $ready = $true; break } catch { Start-Sleep 1 }
-  }
-}
-if ($ready) { "Chabi is ready" } else { "Chabi did not start: read the message above, or run: docker logs chabi" }
+set -a; . ./chabi.env; set +a
 ```
 
 **Run the program for your language**, in the same terminal (it needs `CHABI_ADMIN_KEY`).
@@ -122,12 +101,12 @@ in, and asks Chabi who the access token belongs to:
 ```
 
 Read the file next: every request is explained in plain words. When you are done, remove
-Chabi and its data with `docker rm -f -v chabi`.
+Chabi and its data with `docker rm -f chabi && docker volume rm chabi-data && rm chabi.env`.
 
 That is the quick start. **The rest of this guide is the full way:** a real web app with
 sign-in pages, sessions, roles and an API that checks tokens, then your own app, then
 going live. It runs Chabi from source instead of Docker, so stop the container first
-(`docker rm -f -v chabi`) to free port 8080.
+(`docker stop chabi`) to free port 8080.
 
 ## 2. What you are building
 

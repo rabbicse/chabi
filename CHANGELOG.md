@@ -10,6 +10,41 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **Sign in with an OpenID Connect provider that a tenant names. New, not independently
+  reviewed, off by default.** A tenant administrator configures a provider by its issuer URL,
+  and users sign in, sign up and link accounts at it through the calls that Google and GitHub
+  use, with the provider's name in place of `google`. It works over REST, GraphQL and gRPC.
+  Chabi is a client of the provider; this is no claim of OpenID Connect certification or
+  conformance. See
+  [a generic OpenID Connect provider](docs/authentication.md#a-generic-openid-connect-provider).
+  - **For operators:** set `CHABI_SOCIAL_OIDC=true` next to `CHABI_SOCIAL_KEY`, after every
+    instance runs this version. It lets tenant administrators choose public HTTPS addresses
+    that your server then calls: read
+    [the security model](docs/security.md#generic-openid-connect-providers) first. Chabi needs
+    direct outbound HTTPS to the providers, and uses no proxy for them.
+  - **For apps:** `PUT /api/v1/tenants/{tenant_id}/identity-providers/{provider}` takes a name
+    of your choice and five new fields: `issuer`, `scopes`, `claim_mapping`,
+    `trust_email_verified` and `display_name`. The answers have them for every provider.
+    GraphQL has the same as `issuer`, `scopes`, `claimMapping`, `trustEmailVerified` and
+    `displayName`, and gRPC as fields 10 to 14 of `SetIdentityProviderRequest` and
+    `IdentityProvider`. New error code: `provider_discovery_failed` (422), when the discovery
+    document of a new provider cannot be read or is not accepted. The audit event
+    `identity_provider.updated` has the `issuer`.
+  - A sign-up needs an email that the provider says is verified, and a tenant that trusts the
+    provider for it (`trust_email_verified`). The address then gets an email about the new
+    account.
+  - **Limits:** ID tokens signed with RSA only (RS256, RS384, RS512), the email must be in the
+    ID token, and the provider needs a public address. The issuer of a provider cannot be
+    changed. A tenant can create 2 generic providers at the same time, and an instance 16; one
+    more answers `429 rate_limited`. The tests use a fake provider.
+  - **Upgrading:** new migrations add columns, all with defaults, to `identity_providers` and
+    `external_identities` (`0016_oidc_providers` on PostgreSQL and SQLite,
+    `0013_oidc_providers` on MySQL). With `CHABI_AUTO_MIGRATE=false`, **run `chabi migrate`
+    before starting this version, also if you do not use social sign-in.** Chabi starts without
+    the columns, but password resets then fail. On MongoDB this feature needs no step of its
+    own, but other entries below add indexes.
+- `jwt.VerifySignature` checks a token's signature and returns the payload, without
+  checking any claim. It and `jwt.Verify` now refuse a header with a `crit` member.
 - **Sender-constrained tokens with DPoP. New, not independently reviewed.** A client that holds a
   P-256 key can send a DPoP proof (RFC 9449, ES256 only) with a request that returns tokens, over
   REST, GraphQL and gRPC. The access token is then bound to the key (`cnf.jkt`, `token_type`
@@ -53,6 +88,9 @@ breaking changes; they are marked **Breaking**.
   or tenant, or rotating a client secret, can take up to the TTL to reach the other
   instances. It cannot be used together with a Redis cache or with the `memory` database.
   See [the memory cache](docs/deployment.md#memory-cache).
+- **One command to try Chabi.** [`start.sh`](start.sh) starts Chabi in Docker, creates an
+  application, signs a test user up and in, and writes the settings to `chabi.env`. See the
+  [quick start](README.md#quick-start).
 - **Roles and permissions for machine clients.** A tenant administrator can give a
   confidential application the tenant's roles, and its client-credentials tokens then carry
   their permissions. See [machine clients](docs/authorization.md#machine-clients).
@@ -415,8 +453,9 @@ breaking changes; they are marked **Breaking**.
     the sealed state cookie is refused before Chabi is called.
   - **Users without a password:** a sign-up with a provider creates a user with no password.
     A password sign-in is refused for such a user, counted and as slow as a wrong password,
-    and password reset sets a first password. The check that keeps a user's last way to sign
-    in counts every linked account, including one whose provider was later turned off.
+    and password reset sets a first password (and removes the links, see "Changed"). The
+    check that keeps a user's last way to sign in counts every linked account, including one
+    whose provider was later turned off.
   - **For operators:** set `CHABI_SOCIAL_KEY` (base64 of at least 32 random bytes) to turn it
     on; without it the user routes answer `404 not_found` and configuring a provider answers
     `403 social_login_unavailable`. Keep the key apart from the database and do not change or
@@ -428,7 +467,7 @@ breaking changes; they are marked **Breaking**.
   - **Limits:** Chabi trusts the provider's email verification, a compromised provider
     account signs in unless the user has MFA, GitHub's access token is discarded but not
     revoked, and the tests use fake providers and never call the real ones. See
-    `docs/security.md`. Only Google and GitHub are supported.
+    `docs/security.md`. For other providers, see the entry on OpenID Connect providers above.
 - **Security keys (WebAuthn) as a second factor. New, not independently reviewed, not FIDO
   certified.** After the password, a user who has MFA can sign in with a security key or
   passkey in place of a code, over REST, GraphQL and gRPC. **This entry is a second factor
@@ -728,6 +767,23 @@ breaking changes; they are marked **Breaking**.
 
 ### Changed
 
+- **A password reset removes every linked provider account,** Google and GitHub included, as it
+  removes every passkey. This holds for a reset with a password and with OPAQUE (experimental),
+  also while social sign-in is off. Before, the links stayed, and so did one that someone else
+  had made. The user signs in with the new password and links the accounts again. Until then,
+  signing in with the provider answers `external_account_not_linked`. The reset email says so to
+  users who have a link; say it on your reset screen too. Each removal is audited as
+  `user.external.unlinked` with the reason `password_reset`. MFA stays on, as before.
+- **The OpenAPI description no longer lists the providers.** The `provider` of
+  `IdentityProvider`, of `ExternalIdentity` and in the paths was an enum of `google` and
+  `github`; it is now a string, because a tenant can choose a name. **Regenerate clients that
+  were generated from it** before a tenant adds a provider of its own: an old one can fail on
+  the new name.
+- **The entity tag of every configured identity provider changes once,** because the answers have
+  new fields. An `If-Match` with a tag read before the upgrade answers `412`; read the providers
+  again.
+- **The subject of an email can hold characters other than ASCII.** It is now encoded (RFC 2047)
+  and folded. Subjects in plain ASCII are unchanged.
 - **Upgrade note: a client-credentials request with a `scope` can now be refused.** The
   parameter was ignored before. It is now read, so an application with no roles that already
   sends one gets `invalid_scope`. Stop sending it, or give the application roles that hold
