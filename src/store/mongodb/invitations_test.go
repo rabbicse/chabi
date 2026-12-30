@@ -469,6 +469,53 @@ func TestMongoInvitationLateUser(t *testing.T) {
 	}
 }
 
+// TestMongoInvitationPurgeKeepsUnsettled: an invitation that cannot be settled
+// does not stop the purge and is not deleted, although it is due. A later purge
+// settles it. It has no claim any more, so only its claimed_user_ids say that
+// there may be a user.
+func TestMongoInvitationPurgeKeepsUnsettled(t *testing.T) {
+	st, s := stoppable(t)
+	ctx := t.Context()
+	inv, plain := invite(t, st), invite(t, st)
+	a := acceptance(inv, now)
+	resume := s.run(t, beforeUser, accept(t, st, a))
+	again := *inv
+	again.TokenHash, again.UpdatedAt = security.NewID(), now.Add(time.Minute)
+	must(t, st.ResendInvitation(ctx, &again, inv.TokenHash))
+	resume = s.run(t, beforeClose, resume) // the user is inserted late
+
+	purge := func(at time.Time, want int) error {
+		t.Helper()
+		n, err := st.PurgeInvitations(ctx, at)
+		if n != want {
+			t.Fatalf("purge: %d deleted, %v, want %d", n, err, want)
+		}
+		return err
+	}
+	// The user cannot be decoded for a while, so the look for them fails.
+	created := func(v any) {
+		t.Helper()
+		must(t, update(ctx, st.users, owned(inv.TenantID, a.User.ID), set(eq("created_at", v))))
+	}
+	due := inv.ExpiresAt.Add(domain.InvitationRetention)
+	created("not a time")
+	if err := purge(due, 1); err == nil {
+		t.Fatal("the purge did not say that it could not settle an invitation")
+	}
+	_, err := st.GetInvitation(ctx, plain.TenantID, plain.ID, now)
+	wantErr(t, "the plain invitation", err, domain.ErrNotFound)
+	wantStatus(t, st, inv, domain.InvitationPending)
+
+	// An accepted invitation is due 30 days after its user was created. This
+	// purge is just before that, so that the result can be seen.
+	created(a.User.CreatedAt)
+	must(t, purge(now.Add(domain.InvitationRetention-time.Millisecond), 0))
+	wantAccepted(t, st, inv, a)
+	must(t, resume())
+	must(t, purge(due, 1))
+	wantUsers(t, st, inv.TenantID, 1)
+}
+
 // TestMongoInvitationGoneKeepsUser: the invitation was settled with the user and
 // purged a month later, before the acceptance went on. It must not delete an
 // account that has been in use since.

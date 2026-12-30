@@ -243,8 +243,7 @@ func (s *Store) settle(ctx context.Context, d *claimedInvitationDoc) (noUser boo
 // closeForEarlierUser looks for a user that an earlier claim in d created. If
 // there is one, it closes the invitation as accepted with that user, provided
 // that the invitation has the given claim, or none if token is "", and returns
-// the user's ID. The
-// invitation was accepted when the user was created.
+// the user's ID. The invitation was accepted when the user was created.
 //
 // It returns domain.ErrNotFound if there is no such user. It returns
 // store.ErrInvitationBusy if the invitation has changed: it is closed, does not
