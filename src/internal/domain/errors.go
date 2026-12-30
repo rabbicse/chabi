@@ -54,6 +54,7 @@ var (
 	ErrInvalidCredentials          = E(KindUnauthenticated, "invalid_credentials", "invalid email or password")
 	ErrInvalidClient               = E(KindUnauthenticated, "invalid_client", "client authentication failed")
 	ErrInvalidToken                = E(KindUnauthenticated, "invalid_token", "token is invalid or expired")
+	ErrInvalidDPoPProof            = E(KindUnauthenticated, "invalid_dpop_proof", "the DPoP proof is missing, invalid or was already used")
 	ErrInvalidRefreshToken         = E(KindUnauthenticated, "invalid_refresh_token", "refresh token is invalid or expired")
 	ErrRefreshTokenReused          = E(KindUnauthenticated, "refresh_token_reused", "refresh token was already used; the session has been revoked")
 	ErrUnauthenticated             = E(KindUnauthenticated, "unauthenticated", "authentication required")

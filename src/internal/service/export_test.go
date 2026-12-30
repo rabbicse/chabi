@@ -6,6 +6,7 @@ import (
 
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/social"
+	"github.com/rabbicse/chabi/src/jwt"
 )
 
 // ProviderSettings exposes providerSettings to the external tests.
@@ -52,4 +53,9 @@ func EnrollmentTokenFor(s *Service, app *domain.Application, u *domain.User) str
 // test can give a user a secret it chose.
 func SealTOTPSecret(s *Service, rec *domain.MFA, secret []byte) string {
 	return s.vault.Seal(sealTOTP, mfaOwner(rec), secret)
+}
+
+// ProofForTest exposes proof to the tests in package service_test.
+func (s *Service) ProofForTest(ctx context.Context, d *DPoP) (*jwt.DPoPProof, error) {
+	return s.proof(ctx, d)
 }
