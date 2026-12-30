@@ -187,34 +187,23 @@ authorization code flow with mandatory PKCE, an audit trail, and tenant isolatio
 
 ## Get started in 5 minutes
 
-You need Docker and one of Node.js, Go, Java, .NET, Python or Ruby.
-
-If `docker run` says *denied* or *unauthorized*, build the image from the source first
-(a minute or two), then run the command again:
+You need Docker. On macOS or Linux, or on Windows in Git Bash or WSL:
 
 ```sh
-docker build -t ghcr.io/rabbicse/chabi:latest "https://github.com/rabbicse/chabi.git#master:src"
-```
+# 1. Start Chabi, create an application, and sign a test user up and in
+curl -fsSL https://raw.githubusercontent.com/rabbicse/chabi/master/start.sh | sh
 
-On macOS or Linux:
-
-```sh
-# 1. Start Chabi with a random admin key (the admin key stays on your machine or server)
-export CHABI_ADMIN_KEY="$(openssl rand -hex 32)"
-docker run -d --name chabi -p 8080:8080 -p 9090:9090 -e CHABI_ADMIN_KEY ghcr.io/rabbicse/chabi:latest &&
-  for i in $(seq 60); do curl -fs localhost:8080/readyz >/dev/null && break; sleep 1; done &&
-  curl -fs localhost:8080/readyz >/dev/null && echo "Chabi is ready"
-
-# 2. Sign a user up and in from one file (Node.js 22 or newer shown here)
+# 2. Do the same from one file in your language (Node.js 22 or newer shown here)
+set -a; . ./chabi.env; set +a
 curl -fsSO https://raw.githubusercontent.com/rabbicse/chabi/master/examples/quickstart/quickstart.mjs
 node quickstart.mjs
 
 # 3. Remove Chabi and its data when you are done
-docker rm -f -v chabi
+docker rm -f chabi && docker volume rm chabi-data && rm chabi.env
 ```
 
-The [README quick start](../README.md#quick-start) has the commands for Windows and the
-other languages, and says what to do if the image cannot be pulled.
+The [README quick start](../README.md#quick-start) has the other languages, and the commands
+for PowerShell.
 
 To build from source instead (Go 1.27 or newer):
 

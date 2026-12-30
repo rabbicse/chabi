@@ -13,8 +13,8 @@ Every run uses new names, so you can run them as often as you like.
 
 ## Run one
 
-Start Chabi first (see the [README quick start](../../README.md#quick-start)), in the
-same terminal, so that `CHABI_ADMIN_KEY` is set. Then:
+Start Chabi first (see the [README quick start](../../README.md#quick-start)), then load its
+settings with `set -a; . ./chabi.env; set +a`, so that `CHABI_ADMIN_KEY` is set. Then:
 
 | Language | You need | Run |
 |---|---|---|
