@@ -168,6 +168,7 @@ jobs:
             TestAdminRenameMigration/postgres TestAdminRenameMigration/pgbouncer \
             TestInstancesShareState TestInstancesShareStateMySQL TestInstancesShareStateMongoDB \
             TestInstancesShareState/SSO TestInstancesShareStateMySQL/SSO TestInstancesShareStateMongoDB/SSO \
+            TestInstancesShareState/UserFields TestInstancesShareStateMySQL/UserFields TestInstancesShareStateMongoDB/UserFields \
             TestMySQLConformance TestMySQLConcurrentMigration TestMySQLMigrationResumes \
             TestMySQLSchema TestMySQLRejectsTextItCannotStore TestMySQLRetriesDeadlocks \
             TestMongoConformance TestMongoNothingOutlivesItsParent TestMongoDeletesAreAllOrNothing \
