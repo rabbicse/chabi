@@ -120,6 +120,7 @@ func TestRedisWithEachDatabase(t *testing.T) {
 					own := redisProxy(t, alone) // the same Redis and secret, over its own connection
 					checkSSOIgnoresAnOldCopy(t, b, startProcess(t, alone), env["CHABI_ADMIN_KEY"], own)
 				})
+				t.Run("Invitations", func(t *testing.T) { checkInstancesShareInvitations(t, a, b, env["CHABI_ADMIN_KEY"]) })
 				checkRedisOutage(t, a, b, env["CHABI_ADMIN_KEY"], redis)
 				// Last: checkRedisOutage needs servers that have not lost Redis yet.
 				t.Run("SSORedisOutage", func(t *testing.T) { checkSSODuringRedisOutage(t, a, b, env["CHABI_ADMIN_KEY"], redis) })
