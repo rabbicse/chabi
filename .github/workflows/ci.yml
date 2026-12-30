@@ -402,7 +402,7 @@ jobs:
       - name: Create the example tenant and application
         run: ./examples/setup.sh
       - name: Live tests
-        # A test that did not run is a failure too: all twelve names must pass.
+        # A test that did not run is a failure too: all thirteen names must pass.
         run: |
           set -eo pipefail
           log="$RUNNER_TEMP/sdk-go-live.log"
@@ -412,7 +412,7 @@ jobs:
             TestLiveARealIDTokenIsRefused TestLiveTamperedTokensAreRefused \
             TestLiveRefreshRotatesAndReuseEndsTheSession TestLiveIntrospectionSeesASignOut \
             TestLiveClientCredentials TestLivePKCESignIn TestLiveFiftyGoroutinesCauseOneRefresh \
-            TestLiveTheMFAStepWithARecoveryCode TestLiveTheSetUpOfMFAThatATenantRequires
+            TestLiveTheMFAStepWithARecoveryCode TestLiveTheSetUpOfMFAThatATenantRequires TestLiveUserFields
       - name: Start the contract application
         run: |
           set -a; . examples/.env; set +a
