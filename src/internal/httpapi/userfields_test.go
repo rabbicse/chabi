@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -12,6 +14,8 @@ import (
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/httpapi"
 	"github.com/rabbicse/chabi/src/internal/ratelimit"
+	"github.com/rabbicse/chabi/src/internal/service"
+	"github.com/rabbicse/chabi/src/internal/testutil"
 )
 
 // TestUserFieldsAreSentAsStored: a client decodes exactly the stored value, and
@@ -533,32 +537,111 @@ func TestTokenFieldsOverREST(t *testing.T) {
 	}
 }
 
-// TestADamagedValueStaysInTheStore: a stored value that is not JSON is neither
-// answered nor logged, and the next request is served.
+// TestADamagedValueStaysInTheStore: a stored value that no write lets in is
+// neither answered nor logged. What would show it to its user is refused, before
+// a session is opened or a refresh token is spent, and a list goes without it.
 func TestADamagedValueStaysInTheStore(t *testing.T) {
-	h := newMFAHarness(t, nil)
-	h.giveCanaries(h.tenantID, h.userID)
-	ctx := context.Background()
-	u, err := h.env.Store.GetUser(ctx, h.tenantID, h.userID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const damaged = `DAMAGED-CANARY`
-	u.Fields[visibleID] = json.RawMessage(damaged)
-	if err := h.env.Store.UpdateUser(ctx, u, u.UpdatedAt); err != nil {
-		t.Fatal(err)
-	}
-	user := "/api/v1/tenants/" + h.tenantID + "/users/" + h.userID
-	for what, r := range map[string]response{
-		"own profile":   h.do("GET", "/api/v1/users/me", h.access, nil),
-		"administrator": h.do("GET", user, adminKey, nil),
+	for what, c := range map[string]struct {
+		field, stored string
+		secrets       []string // what of it must not be seen
+	}{
+		"not JSON":               {"note", `DAMAGED-CANARY`, []string{"DAMAGED", "CANARY"}},
+		"cut off":                {"note", `"DAMAGED-CANARY`, []string{"DAMAGED", "CANARY"}},
+		"a decimal":              {"points", `1234512345.678967`, []string{"12345123", "678967"}},
+		"null":                   {"note", `null`, nil},
+		"an object":              {"note", `{"OBJECTKEY":"DAMAGED-CANARY"}`, []string{"OBJECTKEY", "DAMAGED"}},
+		"a number in a text":     {"note", `1234512345`, []string{"12345123"}},
+		"a text in a number":     {"points", `"DAMAGED-CANARY"`, []string{"DAMAGED", "CANARY"}},
+		"a text in a true/false": {"news", `"DAMAGED-CANARY"`, []string{"DAMAGED", "CANARY"}},
 	} {
-		if strings.Contains(r.Raw, damaged) || r.Body.Meta.RequestID == "" {
-			t.Errorf("%s: want an answer without the value: %d %s", what, r.Status, r.Raw)
-		}
+		t.Run(what, func(t *testing.T) {
+			w := newFieldWorld(t)
+			w.expect(w.do("PATCH", w.appPath, adminKey, M{"token_fields": []string{"note", "points", "news"}}), 200, "")
+			w.expect(w.do("PATCH", w.base+"/users/"+w.id, adminKey, M{"fields": M{"badge": "gold"}}), 200, "")
+
+			// The same store and keys, with the log of both layers kept.
+			logs := &logBuffer{}
+			log := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			svc, err := service.New(w.env.Store, testutil.KeyRing(t), w.env.Mail, service.Options{Issuer: "https://id.test",
+				PBKDF2Iterations: 1000, MaxFailedLogins: 3, LockoutDuration: 10 * time.Minute, SynchronousMail: true, Clock: w.env.Clock.Now}, log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.srv = httptest.NewServer(httpapi.New(svc, httpapi.Config{AdminKey: adminKey, Version: "test"}, log))
+			t.Cleanup(w.srv.Close)
+
+			signIn := func() response {
+				return w.do("POST", "/api/v1/auth/login", w.client, M{"email": "ada@example.com", "password": password})
+			}
+			login := w.expect(signIn(), 200, "")
+			access, refresh := login.get(t, "access_token"), login.get(t, "refresh_token")
+			sessions := func() int {
+				t.Helper()
+				return w.expect(w.do("GET", "/api/v1/users/me/sessions", access, nil), 200, "").Body.Meta.Pagination.Total
+			}
+			store := func(value json.RawMessage) {
+				t.Helper()
+				u, err := w.env.Store.GetUser(context.Background(), w.tenantID, w.id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				delete(u.Fields, w.fieldIDs[c.field])
+				if value != nil {
+					u.Fields[w.fieldIDs[c.field]] = value
+				}
+				if err := w.env.Store.UpdateUser(context.Background(), u, u.UpdatedAt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := sessions()
+			store(json.RawMessage(c.stored))
+
+			answers := map[string]response{
+				"sign-in":       signIn(),
+				"refresh":       w.do("POST", "/api/v1/auth/refresh", w.client, M{"refresh_token": refresh}),
+				"userinfo":      w.do("GET", "/api/v1/oauth/userinfo", access, nil),
+				"own profile":   w.do("GET", "/api/v1/users/me", access, nil),
+				"administrator": w.do("GET", w.base+"/users/"+w.id, adminKey, nil),
+			}
+			for what, r := range answers {
+				if r.Status != 500 || r.code() != "internal_error" || r.Header.Get("ETag") != "" {
+					t.Errorf("%s: got %d %s, want internal_error and no ETag", what, r.Status, r.Raw)
+				}
+			}
+			if got := sessions(); got != before {
+				t.Errorf("%d sessions, want the %d from before the refused sign-in", got, before)
+			}
+			list := w.expect(w.do("GET", w.base+"/users", adminKey, nil), 200, "")
+			users := data[[]struct {
+				ID     string
+				Fields map[string]json.RawMessage
+			}](t, list)
+			if len(users) != 1 || users[0].ID != w.id || len(users[0].Fields) != 1 || string(users[0].Fields["badge"]) != `"gold"` {
+				t.Errorf("want ada in the list with her badge only: %s", list.Raw)
+			}
+			answers["users"] = list
+
+			for _, secret := range append(c.secrets, "invalid character") {
+				for what, r := range answers {
+					if strings.Contains(fmt.Sprintln(r.Header)+r.Raw, secret) {
+						t.Errorf("%s has %q of the value: %s", what, secret, r.Raw)
+					}
+				}
+				if strings.Contains(logs.String(), secret) {
+					t.Errorf("the log has %q", secret)
+				}
+			}
+			if !strings.Contains(logs.String(), w.fieldIDs[c.field]) {
+				t.Error("the log does not say which field is damaged")
+			}
+			if strings.Contains(logs.String(), "panic recovered") {
+				t.Error("a damaged value makes a handler panic")
+			}
+
+			// Without the value everything works again, with the same refresh token.
+			store(nil)
+			w.expect(w.do("POST", "/api/v1/auth/refresh", w.client, M{"refresh_token": refresh}), 200, "")
+			w.expect(signIn(), 200, "")
+		})
 	}
-	if strings.Contains(h.logs.String(), damaged) {
-		t.Error("the log has the damaged value")
-	}
-	h.expect(h.do("GET", "/api/v1/tenants/"+h.tenantID, adminKey, nil), 200, "")
 }

@@ -302,8 +302,9 @@ paths:
         `400 validation_failed` on the `password` field.
 
         `fields` has values of the tenant's user fields (new, not independently reviewed), and
-        needs one for each that is `required_at_sign_up`: `GET /api/v1/auth/sign-up-fields`
-        lists the fields. The placeholder user has the values that were sent.
+        needs one for each that is `required_at_sign_up`, where a text of spaces only does not
+        count: `GET /api/v1/auth/sign-up-fields` lists the fields. The placeholder user has the
+        values that were sent.
       security: [{ clientBasic: [] }, {}]
       requestBody:
         required: true
@@ -6085,7 +6086,8 @@ components:
         value that does not fit is `400 validation_failed` on `fields.<name>`, and so is a name
         that is not declared or that the caller cannot set. A number has to be written as a whole
         number, without a fraction or an exponent. The values that a user can see take at most 2048
-        bytes of JSON in all, and so do the others. An answer never has a null in it.
+        bytes of JSON in all, and so do the others. Values over that limit, and a name that no
+        field can have, are refused on `fields` alone. An answer never has a null in it.
       additionalProperties:
         anyOf:
           - { type: string, nullable: true, maxLength: 500 }

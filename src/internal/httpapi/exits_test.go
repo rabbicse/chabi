@@ -164,11 +164,11 @@ var userExits = map[string]userExit{
 	}},
 	"introspect": {noUser: true, run: func(t *testing.T) []response {
 		w := newAdaWorld(t)
-		return []response{unlisted(t, w.expect(w.do("POST", "/api/v1/auth/introspect", w.client, M{"token": w.access}), 200, ""))}
+		return []response{introspected(t, w.expect(w.do("POST", "/api/v1/auth/introspect", w.client, M{"token": w.access}), 200, ""))}
 	}},
 	"oauthIntrospect": {noUser: true, run: func(t *testing.T) []response {
 		w := newAdaWorld(t)
-		return []response{unlisted(t, w.plainForm("/api/v1/oauth/introspect", url.Values{"token": {w.access}}, w.client))}
+		return []response{introspected(t, w.plainForm("/api/v1/oauth/introspect", url.Values{"token": {w.access}}, w.client))}
 	}},
 
 	"createUser": {admin: true, run: func(t *testing.T) []response {
@@ -272,13 +272,19 @@ func tokenGrants(t *testing.T) []response {
 	return []response{first, refreshed}
 }
 
+// introspected is unlisted for an introspection, which must know the token.
+func introspected(t *testing.T, r response) response {
+	t.Helper()
+	if !strings.Contains(r.Raw, `"active":true`) {
+		t.Fatalf("the token is not active: %s", r.Raw)
+	}
+	return unlisted(t, r)
+}
+
 // unlisted wants an answer without any value, also in its tokens: the fields of
 // an application are for its own user tokens and UserInfo only.
 func unlisted(t *testing.T, r response) response {
 	t.Helper()
-	if strings.Contains(r.Raw, `"active":false`) {
-		t.Fatalf("the token is not active: %s", r.Raw)
-	}
 	for _, text := range append(payloads(t, r), r.Raw) {
 		if strings.Contains(text, visibleValue) || strings.Contains(text, `"fields"`) {
 			t.Errorf("the answer has fields: %s", text)
@@ -358,16 +364,27 @@ func legacyAnswers(t *testing.T) map[string]response {
 		t.Fatal(err)
 	}
 
-	out["POST /token"] = c.h.plainForm("/token", url.Values{"grant_type": {"authorization_code"}, "code": {to.Query().Get("code")},
-		"redirect_uri": {"http://localhost:3000/callback"}, "client_id": {c.clientID}, "client_secret": {c.secret}}, "")
-	var tokens struct {
-		AccessToken string `json:"access_token"`
+	token := func(form url.Values) (r response, access, refresh string) {
+		t.Helper()
+		form.Set("client_id", c.clientID)
+		form.Set("client_secret", c.secret)
+		r = c.h.plainForm("/token", form, "")
+		var tokens struct {
+			AccessToken  string `json:"access_token"`
+			RefreshToken string `json:"refresh_token"`
+		}
+		if err := json.Unmarshal([]byte(r.Raw), &tokens); err != nil {
+			t.Fatal(err)
+		}
+		return r, tokens.AccessToken, tokens.RefreshToken
 	}
-	if err := json.Unmarshal([]byte(out["POST /token"].Raw), &tokens); err != nil {
-		t.Fatal(err)
-	}
-	call("POST", "/oauth/introspect", 200, c.clientID+":"+c.secret, M{"token": tokens.AccessToken})
-	unlisted(t, out["POST /oauth/introspect"])
+	first, _, refresh := token(url.Values{"grant_type": {"authorization_code"}, "code": {to.Query().Get("code")},
+		"redirect_uri": {"http://localhost:3000/callback"}})
+	userExit{noUser: true, tokens: true}.check(t, first)
+	refreshed, access, _ := token(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}})
+	out["POST /token"] = refreshed
+	call("POST", "/oauth/introspect", 200, c.clientID+":"+c.secret, M{"token": access})
+	introspected(t, out["POST /oauth/introspect"])
 	return out
 }
 
@@ -380,6 +397,17 @@ func seesHidden(t *testing.T, r response) {
 			if strings.Contains(text, secret) {
 				t.Errorf("the user sees the %s of a hidden field: %s", what, text)
 			}
+		}
+	}
+}
+
+// tellsNothing wants an answer that has nothing of either field of ada.
+func tellsNothing(t *testing.T, r response) {
+	t.Helper()
+	seesHidden(t, r)
+	for _, secret := range []string{visibleName, visibleValue, visibleID} {
+		if strings.Contains(r.Raw, secret) {
+			t.Errorf("the refusal tells of ada's values: %s", r.Raw)
 		}
 	}
 }
@@ -514,10 +542,7 @@ func TestRefusalsDoNotTellOfAHiddenField(t *testing.T) {
 		none := func(r response, status int, code string) response {
 			t.Helper()
 			h.expect(r, status, code)
-			seesHidden(t, r)
-			if strings.Contains(r.Raw, visibleName) || strings.Contains(r.Raw, visibleValue) {
-				t.Errorf("the refusal tells of ada's values: %s", r.Raw)
-			}
+			tellsNothing(t, r)
 			return r
 		}
 		tokens := h.expect(h.login(), 200, "")
@@ -532,6 +557,25 @@ func TestRefusalsDoNotTellOfAHiddenField(t *testing.T) {
 		h.expect(h.do("POST", "/api/v1/auth/refresh", h.client, M{"refresh_token": refresh}), 200, "")
 		h.env.Clock.Advance(time.Minute)
 		none(h.do("POST", "/api/v1/auth/refresh", h.client, M{"refresh_token": refresh}), 401, "refresh_token_reused")
+
+		// The OAuth endpoint has errors of its own form.
+		body := authBody(h.spa, "ada@example.com", password)
+		form := exchange(h.spa, h.expect(h.authorize(body), 200, "").get(t, "code"))
+		h.plainForm("/api/v1/oauth/token", form, "")
+		for what, form := range map[string]url.Values{
+			"a used code":             form,
+			"a revoked refresh token": {"grant_type": {"refresh_token"}, "refresh_token": {refresh}},
+		} {
+			basic := ""
+			if form.Get("client_id") == "" {
+				basic = h.client
+			}
+			status, header, raw := h.form("/api/v1/oauth/token", form, basic)
+			if status != 400 || !strings.Contains(string(raw), `"invalid_grant"`) {
+				t.Errorf("%s: got %d %s, want invalid_grant", what, status, raw)
+			}
+			tellsNothing(t, response{Status: status, Header: header, Raw: string(raw)})
+		}
 
 		h.expect(h.do("PATCH", "/api/v1/tenants/"+h.tenantID+"/policy", adminKey, M{"mfa_required": "all"}), 200, "")
 		none(h.login(), 401, "mfa_enrollment_required")
