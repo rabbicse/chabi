@@ -639,3 +639,129 @@ func TestFailedReadSpendsNoGrant(t *testing.T) {
 	must(t, err)
 	wantTokenFields(t, "refresh", tok.AccessToken, want)
 }
+
+// TestSharedEnrolmentIgnoresTheSignInAppsFields: a user who must turn MFA on in
+// a shared sign-in gets a token for the target only, so what the sign-in app
+// lists stops no step.
+func TestSharedEnrolmentIgnoresTheSignInAppsFields(t *testing.T) {
+	w := newSSOWorldWith(t, withMFA)
+	f := w.field("note", domain.UserFieldString, func(in *service.UserFieldInput) { in.VisibleToUser, in.MaxLength = ptr(true), ptr(500) })
+	w.setFields(w.user.ID, map[string]json.RawMessage{f.ID: json.RawMessage(`"` + strings.Repeat("v", 500) + `"`)})
+	w.fillTokenBut(w.user, 400)
+	w.list(w.signIn, "note")
+	w.setPolicy(w.tenant.ID, mfaRule("all"))
+
+	_, err := w.sso(w.req(), creds(w.user))
+	token := enrollmentFrom(t, true, err)
+	code := w.codeOf(w.enrolSetup(w.signIn, token))
+	// The target's do: before MFA is on, and without using the token up.
+	w.list(w.target, "note")
+	finish := service.SSOInput{SignIn: enrolIn(token, code)}
+	_, err = w.sso(w.req(), finish)
+	wantErr(t, err, domain.ErrTokenTooLarge)
+	if rec := w.mfaRecordOf(w.user); rec == nil || rec.ConfirmedAt != nil {
+		t.Fatal("a refused enrolment turned MFA on")
+	}
+	w.list(w.target)
+	a, err := w.sso(w.req(), finish)
+	must(t, err)
+	wantTokenFields(t, "the target's token", w.redeem(a.Code).AccessToken, nil)
+}
+
+// TestSharedFirstStepMeasuresTheTarget: the password step of a shared sign-in
+// is refused for the target's token, before a shared sign-in starts.
+func TestSharedFirstStepMeasuresTheTarget(t *testing.T) {
+	refused := func(t *testing.T, w *ssoWorld) {
+		t.Helper()
+		_, err := w.sso(w.req(), creds(w.user))
+		wantErr(t, err, domain.ErrTokenTooLarge)
+		events := w.auditEvents(w.tenant.ID, "token.refused")
+		if len(events) != 1 || events[0].Metadata["client_id"] != w.target.ClientID {
+			t.Fatalf("token.refused events: %+v, want one for the target %s", events, w.target.ClientID)
+		}
+		// A refusal after the first step has started one, and ends it.
+		if n := w.events("sso.ended"); n != 0 {
+			t.Fatalf("%d shared sign-ins were started and ended", n)
+		}
+	}
+	t.Run("roles", func(t *testing.T) {
+		w := newSSOWorld(t)
+		must(t, w.Svc.AssignRole(ctx, w.tenant.ID, w.user.ID, w.hugeRole().ID, meta))
+		refused(t, w)
+	})
+	t.Run("require_dpop", func(t *testing.T) {
+		w := newSSOWorld(t)
+		w.fillToken(w.user) // fits, but not with the cnf claim of a bound token
+		w.start(w.user)
+		w.requireDPoP(w.target, true)
+		refused(t, w)
+	})
+}
+
+// TestEverySignInGivesTheListedFields: the ways to sign in other than with the
+// password alone.
+func TestEverySignInGivesTheListedFields(t *testing.T) {
+	// ready gives u a visible and a hidden value and lists the visible one.
+	ready := func(w *world, u *domain.User) {
+		w.fill(u.ID)
+		w.list(w.app, "team")
+	}
+	check := func(t *testing.T, tok *service.Tokens, err error) {
+		t.Helper()
+		must(t, err)
+		wantTokenFields(t, "the token", tok.AccessToken, seenByUser)
+	}
+	t.Run("code", func(t *testing.T) {
+		w := newMFAWorld(t)
+		ready(w.world, w.user)
+		tok, _, err := w.Svc.LoginMFA(ctx, w.app, w.challenge(), w.code(), meta)
+		check(t, tok, err)
+	})
+	t.Run("recovery code", func(t *testing.T) {
+		w := newMFAWorld(t)
+		ready(w.world, w.user)
+		tok, _, err := w.Svc.LoginMFA(ctx, w.app, w.challenge(), w.recovery[0], meta)
+		check(t, tok, err)
+	})
+	t.Run("security key", func(t *testing.T) {
+		w := newWebAuthnWorld(t)
+		w.addKey("key", "key-1")
+		ready(w.world, w.user)
+		token := w.challenge()
+		start := w.startLogin(w.app, token)
+		tok, _, err := w.finishLogin(token, start, assertion(start, "key-1", 1))
+		check(t, tok, err)
+	})
+	t.Run("enrolment", func(t *testing.T) {
+		w := newWorld(t, withMFA)
+		u := w.register("ada@example.com")
+		ready(w, u)
+		w.setPolicy(w.tenant.ID, mfaRule("all"))
+		token := w.firstStep(w.app, u.Email, domain.ErrMFAEnrollmentRequired)
+		tok, _, err := w.Svc.LoginSecondStep(ctx, w.app, enrolIn(token, w.codeOf(w.enrolSetup(w.app, token))), meta)
+		check(t, tok, err)
+	})
+	t.Run("passkey", func(t *testing.T) {
+		w := newPasskeyWorld(t, false)
+		pk := w.addPasskey("pk-1")
+		ready(w.world, w.user)
+		tok, _, err := w.signIn(pk)
+		check(t, tok, err)
+	})
+	t.Run("OPAQUE", func(t *testing.T) {
+		w := newOPAQUEWorld(t)
+		u, rec := w.registered("ada@example.com")
+		ready(w.world, u)
+		check(t, w.signIn(u.Email, rec), nil)
+	})
+	t.Run("provider", func(t *testing.T) {
+		w := newGenericWorld(t)
+		w.configureOIDC("acme-sso", signUpOn)
+		u, p := w.signedIn("ada@example.com")
+		_, err := w.linkAt(p, "acme-sso", oidcAda)
+		must(t, err)
+		ready(w.world, u)
+		tok, _, err := w.signInAt(w.app, "acme-sso", oidcAda)
+		check(t, tok, err)
+	})
+}

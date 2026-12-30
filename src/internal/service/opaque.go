@@ -463,7 +463,7 @@ func (s *Service) OPAQUESignUpFinish(ctx context.Context, app *domain.Applicatio
 		return nil, err
 	}
 	s.registered(ctx, app, u, n, m)
-	return userViewFrom(u, n.fields.declared), nil
+	return userViewFrom(u, n.fields.declared)
 }
 
 // storeOPAQUERecord stores rec as u's password, with the compare-and-swap

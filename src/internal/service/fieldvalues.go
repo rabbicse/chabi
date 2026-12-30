@@ -63,6 +63,11 @@ func (s *Service) declaredFields(ctx context.Context, tenantID string) (*fieldSe
 // their field, with the fields they were checked against, which the answer
 // needs too. A null is the same as no value. With signUp, a value is needed for
 // every field that is required at sign-up.
+//
+// Without input and without signUp nothing is read, and the set is empty for
+// that reason, not because the tenant declares nothing. A caller who goes on to
+// use merge or requireSignUp needs declaredFields: with the empty set, merge
+// drops every value and requireSignUp asks for none.
 func (s *Service) checkFields(ctx context.Context, tenantID string, in map[string]json.RawMessage, by fieldEditor, signUp bool) (*fieldSet, map[string]json.RawMessage, error) {
 	if len(in) == 0 && !signUp {
 		return &fieldSet{}, nil, nil
@@ -233,14 +238,13 @@ func fieldError(name, message string) error { return domain.Invalid("fields."+na
 func canonicalValue(f *domain.UserField, raw json.RawMessage) (value json.RawMessage, refusal string) {
 	switch f.Type {
 	case domain.UserFieldInteger:
-		// From the digits, never through a float, which would round.
-		n, err := strconv.ParseInt(string(raw), 10, 64)
-		if !integerRe.Match(raw) || err != nil || n < -maxFieldInteger || n > maxFieldInteger {
+		n, ok := wholeNumber(raw)
+		if !ok {
 			return nil, "must be a whole number between " + strconv.FormatInt(-maxFieldInteger, 10) + " and " + strconv.FormatInt(maxFieldInteger, 10)
 		}
 		return strconv.AppendInt(nil, n, 10), ""
 	case domain.UserFieldBoolean:
-		if s := string(raw); s != "true" && s != "false" {
+		if !isBoolean(raw) {
 			return nil, "must be true or false"
 		}
 		return bytes.Clone(raw), ""
@@ -262,6 +266,30 @@ func canonicalValue(f *domain.UserField, raw json.RawMessage) (value json.RawMes
 	}
 	return value, ""
 }
+
+// validValue reports whether a stored value has the type of its field. The type
+// cannot change and every write checks it, so another one is damage. The length
+// and the options are not looked at: they can have changed since the write.
+func validValue(f *domain.UserField, raw json.RawMessage) (ok bool) {
+	switch f.Type {
+	case domain.UserFieldInteger:
+		_, ok = wholeNumber(raw)
+	case domain.UserFieldBoolean:
+		ok = isBoolean(raw)
+	default:
+		_, ok = exactString(raw)
+	}
+	return ok
+}
+
+// wholeNumber reads an integer in the allowed range, from the digits and never
+// through a float, which would round.
+func wholeNumber(raw json.RawMessage) (int64, bool) {
+	n, err := strconv.ParseInt(string(raw), 10, 64)
+	return n, integerRe.Match(raw) && err == nil && n >= -maxFieldInteger && n <= maxFieldInteger
+}
+
+func isBoolean(raw json.RawMessage) bool { return string(raw) == "true" || string(raw) == "false" }
 
 // exactString decodes a JSON string. Bytes that are not UTF-8 and escaped
 // halves of a surrogate pair are refused: the JSON package would replace them,

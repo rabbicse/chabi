@@ -21,6 +21,7 @@ const maxTokenFields = 10
 // decides this, from the declarations as they are now: a value is given only
 // if app lists its field, the field still exists and u may see it. The checks
 // when a list or a field is changed can miss each other, this one cannot.
+// A damaged value is an error, so callers ask before they use anything up.
 func (s *Service) tokenFields(ctx context.Context, app *domain.Application, u *domain.User) (map[string]json.RawMessage, error) {
 	if app.TenantID != u.TenantID || len(app.TokenFields) == 0 {
 		return nil, nil
@@ -29,11 +30,11 @@ func (s *Service) tokenFields(ctx context.Context, app *domain.Application, u *d
 	if err != nil {
 		return nil, err
 	}
-	values := namedValues(u, declared, func(f *domain.UserField) bool {
+	values, err := namedValues(u, declared, func(f *domain.UserField) bool {
 		return f.VisibleToUser && slices.Contains(app.TokenFields, f.ID)
-	})
-	if len(values) == 0 {
-		return nil, nil
+	}, refuseDamaged)
+	if err != nil || len(values) == 0 {
+		return nil, err
 	}
 	return values, nil
 }

@@ -261,8 +261,10 @@ func (s *Service) exchangeCode(ctx context.Context, app *domain.Application, cod
 	// Before the code is spent. A used code of this application goes on to
 	// revoke its session whatever the proof: it means the code leaked. A proof
 	// is recorded only for a code this request can redeem, so that a junk one
-	// writes nothing, and a replayed one spends nothing. The fields that the
-	// token carries are read here too, so that a failed read spends nothing.
+	// writes nothing, and a replayed one spends nothing. The roles and fields that
+	// the token carries are read here too, so that a failed read spends nothing,
+	// but only if app lists fields or a proof was sent: for any other request a
+	// failed read of the roles, after the code is spent, still costs the code.
 	var g *grants
 	if proofErr != nil || m.DPoP.Sent() || len(app.TokenFields) > 0 {
 		ac, err := s.store.GetAuthorizationCode(ctx, security.HashToken(code))
