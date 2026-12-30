@@ -571,9 +571,10 @@ an error when it has a value of 16 bytes or more in it, or a shorter one as a wh
 - **Which values count:** the credentials in `Authorization` (the token, or the application's
   credentials and the client secret alone), and **every text and number in the body and the query**, whatever it
   is for, except those of `client_id`, `email`, `name`, `description`, `redirect_uri`, `scope`,
-  `grant_type`, `response_type`, `code_challenge`, `code_challenge_method`, `limit` and `offset`.
+  `grant_type`, `response_type`, `code_challenge`, `code_challenge_method`, `limit`, `offset`,
+  `expires_in_seconds` and `status`.
 - **So a harmless message can be hidden too, and a short value hides many.** After `request` with the
-  body `{"status":"active"}` each message with "active" in it is hidden, and after `{"days":3}` each
+  body `{"state":"active"}` each message with "active" in it is hidden, and after `{"days":3}` each
   with a "3". In `fields` every value counts, `true` and `false` too, whatever the name of the field: after
   a registration with a field that is `true`, each message with "true" in it is hidden.
 - **The code can change.** `code` is Chabi's own unless it equals one of these values, contains one of

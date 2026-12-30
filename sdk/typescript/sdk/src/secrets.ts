@@ -15,7 +15,7 @@
  */
 const PUBLIC: ReadonlySet<string> = new Set([
   "client_id", "email", "name", "redirect_uri", "scope", "grant_type", "response_type", "code_challenge", "code_challenge_method",
-  "description", "limit", "offset",
+  "description", "limit", "offset", "expires_in_seconds", "status",
 ]);
 
 /** From this many bytes on a secret is looked for inside a code or a path too. */

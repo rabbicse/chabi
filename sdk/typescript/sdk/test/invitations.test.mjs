@@ -350,7 +350,10 @@ test("the administrator's token is in no error, and without one nothing is sent"
 
 test("the codes of invitations arrive as they are", () =>
   withClient(async (chabi, client) => {
-    assert.deepEqual([Codes.signUpClosed, Codes.invitationClosed, Codes.invitationInProgress], ["sign_up_closed", "invitation_closed", "invitation_in_progress"]);
+    assert.deepEqual(
+      [Codes.signUpClosed, Codes.invitationClosed, Codes.invitationInProgress, Codes.invalidVerificationToken],
+      ["sign_up_closed", "invitation_closed", "invitation_in_progress", "invalid_verification_token"],
+    );
     for (const [name, code] of [["createInvitation", "email_taken"], ["createInvitation", "invitation_in_progress"], ["resendInvitation", "invitation_closed"], ["revokeInvitation", "invitation_closed"]]) {
       const call = CALLS.find((one) => one.name === name);
       chabi.failNext(pathOf(call), 409, { code });
@@ -363,3 +366,26 @@ test("the codes of invitations arrive as they are", () =>
       assert.deepEqual([error.code, error.status], ["invalid_verification_token", 400]);
     }
   }));
+
+test("a lifetime and the status of a list hide nothing", async () => {
+  const said = "from 3600 to 2592000, or pending";
+  const [client] = answered(400, JSON.stringify({ error: { code: "validation_failed", message: said }, meta: { request_id: "req-3600-pending" } }));
+  const sendings = [0, 3600].map((expiresInSeconds) => ({ expiresInSeconds }));
+  for (const call of [
+    ...sendings.map((one) => () => client.createInvitation(ADMIN_TOKEN, "t", { email: "g@example.com", ...one })),
+    ...sendings.map((one) => () => client.resendInvitation(ADMIN_TOKEN, "t", "i", one)),
+    () => client.listInvitations(ADMIN_TOKEN, "t", { status: "pending" }),
+  ]) {
+    const error = await rejection(call());
+    assert.deepEqual([error.message, error.requestId], [said, "req-3600-pending"]);
+  }
+  // As the whole of a request ID too.
+  for (const id of ["3600", "pending"]) {
+    const [one] = answered(400, '{"error":{"code":"validation_failed","message":"m"}}', { "X-Request-ID": id });
+    assert.equal((await rejection(one.resendInvitation(ADMIN_TOKEN, "t", "i", { expiresInSeconds: 3600 }))).requestId, id);
+    assert.equal((await rejection(one.listInvitations(ADMIN_TOKEN, "t", { status: "pending" }))).requestId, id);
+  }
+  // A user field with such a name is still a value of a user.
+  const [other] = answered(400, '{"error":{"code":"validation_failed","message":"no MARKER"}}');
+  assertClean(await rejection(other.createInvitation(ADMIN_TOKEN, "t", { email: "g@example.com", fields: { status: "MARKER" } })), "MARKER");
+});
