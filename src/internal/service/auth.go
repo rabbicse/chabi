@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"errors"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -999,8 +998,8 @@ func (s *Service) ForgotPassword(ctx context.Context, app *domain.Application, r
 	if err != nil {
 		return err
 	}
-	if slices.ContainsFunc(ids, func(x *domain.ExternalIdentity) bool { return x.Issuer != "" }) {
-		body += "\nResetting your password also unlinks the accounts you sign in with at other providers, except Google and GitHub. " +
+	if len(ids) > 0 {
+		body += "\nResetting your password unlinks the accounts you sign in with at other providers. " +
 			"You can link them again after you sign in.\n"
 	}
 	body += "\nIf you did not ask for this, you can ignore this email.\n"
@@ -1010,13 +1009,13 @@ func (s *Service) ForgotPassword(ctx context.Context, app *domain.Application, r
 	return nil
 }
 
-// removeForReset removes what must not outlive a password reset: every passkey,
-// and the links to generic providers.
+// removeForReset removes what must not outlive a password reset: every passkey
+// and every linked provider account.
 func (s *Service) removeForReset(ctx context.Context, u *domain.User, m Meta) error {
 	if err := s.removeAllPasskeys(ctx, u, "password_reset", m); err != nil {
 		return err
 	}
-	return s.removeGenericLinks(ctx, u, "password_reset", m)
+	return s.removeAllLinks(ctx, u, "password_reset", m)
 }
 
 // ResetPassword sets a new password from a reset token and signs the user out everywhere.
@@ -1052,10 +1051,10 @@ func (s *Service) ResetPassword(ctx context.Context, token, newPassword string, 
 	}
 	m.ActorType, m.ActorID = "user", u.ID
 	// A reset is how a user takes an account back, so no passkey and
-	// no link to a generic provider outlives it. This comes first and fails
-	// closed: if they cannot be removed the password stays as it was and the
-	// user asks for a new reset. They have no backstop like the security stamp,
-	// so they must not be left live next to a new password.
+	// no linked provider account outlives it. This comes first and fails closed:
+	// if they cannot be removed the password stays as it was and the user asks
+	// for a new reset. They have no backstop like the security stamp, so they
+	// must not be left live next to a new password.
 	if err := s.removeForReset(ctx, u, m); err != nil {
 		return err
 	}

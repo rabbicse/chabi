@@ -209,12 +209,11 @@ func (s *Service) notifyExternalSignUp(ctx context.Context, u *domain.User, p *d
 		Body: what + " for this email address.\n\nIf this was not you, reset your password and contact support.\n"})
 }
 
-// removeGenericLinks deletes u's links to generic providers, whether or not
-// social sign-in is switched on, and audits each. A tenant chooses those
-// providers and what they say about an address, so an account can have been
-// made or linked through one by someone else. Links to Google and GitHub stay.
-// No email is sent: the reset that calls it has already said so.
-func (s *Service) removeGenericLinks(ctx context.Context, u *domain.User, reason string, m Meta) error {
+// removeAllLinks deletes every provider account linked to u, whether or not
+// social sign-in is switched on, and audits each. Someone else may have linked
+// one, or made the account through one, and it would still sign them in. No
+// email is sent: the reset that calls it has already said so.
+func (s *Service) removeAllLinks(ctx context.Context, u *domain.User, reason string, m Meta) error {
 	failed := func(err error) error {
 		s.log.Error("external identities not removed", "user_id", u.ID, "reason", reason, "error", err)
 		return err
@@ -224,9 +223,6 @@ func (s *Service) removeGenericLinks(ctx context.Context, u *domain.User, reason
 		return failed(err)
 	}
 	for _, x := range ids {
-		if x.Issuer == "" {
-			continue
-		}
 		err := s.store.DeleteExternalIdentity(ctx, u.TenantID, u.ID, x.ID)
 		if errors.Is(err, domain.ErrNotFound) {
 			continue // removed meanwhile
