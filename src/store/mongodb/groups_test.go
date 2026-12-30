@@ -425,29 +425,184 @@ func TestMongoUserUpdateKeepsGroups(t *testing.T) {
 	wantNames(t, "effective roles", effectiveRoles(t, st, tn, p.user.ID), "reader from people")
 }
 
-// TestGroupSlotTaken needs no database: these are the write errors the server
-// sends for a duplicate key.
-func TestGroupSlotTaken(t *testing.T) {
-	duplicate := func(code int, keys bson.D) error {
-		raw, err := bson.Marshal(bson.D{eq("index", 0), eq("code", code), eq("keyPattern", keys)})
-		must(t, err)
-		return fmt.Errorf("insert: %w", mongo.WriteException{WriteErrors: mongo.WriteErrors{{Code: code, Raw: raw}}})
+// TestMongoGroupMembersUseTheirIndex: the index has both the tenant and the
+// group, in the order of the list, so a page reads neither the users outside
+// the group nor all the members.
+func TestMongoGroupMembersUseTheirIndex(t *testing.T) {
+	st := newStore(t)
+	p := addPeople(t, st)
+	tn := p.tenant.ID
+	g := addGroup(t, st, tn, "staff")
+	must(t, st.AddGroupMember(t.Context(), tn, g.ID, p.user.ID, now))
+	for range 30 {
+		addUser(t, st, tn)
 	}
+	var got struct {
+		Planner struct {
+			Winning bson.Raw `bson:"winningPlan"`
+		} `bson:"queryPlanner"`
+	}
+	must(t, st.users.Database().RunCommand(t.Context(), bson.D{
+		eq("explain", bson.D{eq("find", "users"), eq("filter", membersOf(tn, g.ID)),
+			eq("sort", bson.D{eq("created_at", -1), eq("_id", 1)}), eq("limit", 20)}),
+		eq("verbosity", "queryPlanner"),
+	}).Decode(&got))
+	stages, used := planStages(got.Planner.Winning), planStrings(got.Planner.Winning, "indexName")
+	if want := []string{"tenant_id_1_groups.group_id_1_created_at_-1__id_1"}; !slices.Equal(used, want) || slices.Contains(stages, "SORT") {
+		t.Fatalf("indexes %v and stages %v, want index %v and no sort", used, stages, want)
+	}
+}
+
+// TestMongoGroupReadsAskForNoMoreThanTheyNeed: a role that the user has several
+// times is asked for once, and the list of a user's groups leaves out roles.
+func TestMongoGroupReadsAskForNoMoreThanTheyNeed(t *testing.T) {
+	var roleIDs, groupFinds, withoutRoles atomic.Int32
+	st := newStore(t, func(command, collection string, full bson.Raw) {
+		switch {
+		case command == "find" && collection == "roles":
+			if ids, ok := full.Lookup("filter", "_id", "$in").ArrayOK(); ok {
+				values, _ := ids.Values()
+				roleIDs.Store(int32(len(values)))
+			}
+		case command == "find" && collection == "user_groups":
+			groupFinds.Add(1)
+			if _, err := full.LookupErr("projection", "roles"); err == nil {
+				withoutRoles.Add(1)
+			}
+		}
+	})
+	ctx := t.Context()
+	p := addPeople(t, st)
+	tn, u := p.tenant.ID, p.user.ID
+	shared, other := addRole(t, st, tn, "shared"), addRole(t, st, tn, "other")
+	must(t, st.AssignRole(ctx, tn, u, shared.ID, now))
+	for _, name := range []string{"a", "b", "c"} {
+		g := addGroup(t, st, tn, name)
+		must(t, st.AssignGroupRole(ctx, tn, g.ID, shared.ID, now))
+		must(t, st.AssignGroupRole(ctx, tn, g.ID, other.ID, now))
+		must(t, st.AddGroupMember(ctx, tn, g.ID, u, now))
+	}
+	wantNames(t, "effective roles", effectiveRoles(t, st, tn, u), "other from a,b,c", "shared from direct,a,b,c")
+	if n := roleIDs.Load(); n != 2 {
+		t.Fatalf("the effective roles asked for %d role IDs, want 2", n)
+	}
+	groupFinds.Store(0)
+	withoutRoles.Store(0)
+	wantNames(t, "groups", groupsOfUser(t, st, tn, u), "a", "b", "c")
+	if groupFinds.Load() != 1 || withoutRoles.Load() != 1 {
+		t.Fatalf("the list of groups sent %d reads of groups, %d of them without the roles; want 1 and 1", groupFinds.Load(), withoutRoles.Load())
+	}
+}
+
+// TestMongoGroupRoomIsUsed: after each removal of leftovers the store tries the
+// write again, also when others fill the list in between, and it gives up after
+// a fixed number of rounds.
+func TestMongoGroupRoomIsUsed(t *testing.T) {
+	var st *Store
+	var p people
+	var armed atomic.Bool
+	var writes []string // in order: "push" or "pull"
+	refills := 0        // how often a new leftover takes the room just made
+	st = newStore(t, func(command, collection string, full bson.Raw) {
+		if command != "update" || collection != "users" || !armed.CompareAndSwap(true, false) {
+			return // not under test, or the refill below
+		}
+		defer armed.Store(true)
+		if _, err := full.LookupErr("updates", "0", "u", "$pull"); err == nil {
+			writes = append(writes, "pull")
+			return
+		}
+		if len(writes) > 0 && refills > 0 {
+			refills--
+			pushRaw(t, st.users, p.user.ID, "groups", "group_id", security.NewID())
+		}
+		writes = append(writes, "push")
+	})
+	ctx := t.Context()
+	p = addPeople(t, st)
+	tn := p.tenant.ID
+	for i := range domain.MaxGroupsPerUser - 1 {
+		must(t, st.AddGroupMember(ctx, tn, addGroup(t, st, tn, fmt.Sprintf("g%d", i)).ID, p.user.ID, now))
+	}
+	last := addGroup(t, st, tn, "last")
+	pushRaw(t, st.users, p.user.ID, "groups", "group_id", "gone")
+	join := func(n int) error {
+		refills, writes = n, nil
+		armed.Store(true)
+		defer armed.Store(false)
+		return st.AddGroupMember(ctx, tn, last.ID, p.user.ID, now)
+	}
+
+	if err := join(3); !errors.Is(err, domain.ErrUserGroupLimitReached) {
+		t.Fatalf("a list that is filled again each time: %v, want ErrUserGroupLimitReached", err)
+	}
+	wantNames(t, "writes", writes, "push", "pull", "push", "pull", "push", "pull", "push")
+	must(t, join(2))
+	wantNames(t, "writes", writes, "push", "pull", "push", "pull", "push", "pull", "push")
+	if n := len(groupsOfUser(t, st, tn, p.user.ID)); n != 50 {
+		t.Fatalf("the user is in %d groups, want 50", n)
+	}
+}
+
+// TestMongoGroupDuplicateWithoutKeys: if the server does not say which index
+// refused a new group, the store looks whether the name or the ID is taken.
+func TestMongoGroupDuplicateWithoutKeys(t *testing.T) {
+	st := newStore(t)
+	tn, other := addPeople(t, st).tenant.ID, addPeople(t, st).tenant.ID
+	g := addGroup(t, st, tn, "staff")
+	for name, c := range map[string]struct {
+		group domain.Group
+		want  bool
+	}{
+		"name taken":                   {domain.Group{ID: "new", TenantID: tn, Name: "staff"}, false},
+		"ID taken":                     {domain.Group{ID: g.ID, TenantID: other, Name: "new"}, false},
+		"neither":                      {domain.Group{ID: "new", TenantID: tn, Name: "new"}, true},
+		"name taken in another tenant": {domain.Group{ID: "new", TenantID: other, Name: "staff"}, true},
+	} {
+		got, err := st.slotTaken(t.Context(), &c.group, duplicateKeyError(t, 11000, nil))
+		must(t, err)
+		if got != c.want {
+			t.Errorf("%s: %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+// duplicateKeyError is a write error as the server sends it, without keyPattern
+// if keys is nil.
+func duplicateKeyError(t *testing.T, code int, keys bson.D) error {
+	t.Helper()
+	reply := bson.D{eq("index", 0), eq("code", code)}
+	if keys != nil {
+		reply = append(reply, eq("keyPattern", keys))
+	}
+	raw, err := bson.Marshal(reply)
+	must(t, err)
+	return fmt.Errorf("insert: %w", mongo.WriteException{WriteErrors: mongo.WriteErrors{{Code: code, Raw: raw}}})
+}
+
+// TestGroupSlotTaken needs no database: the error says which index refused the
+// write, or that it was something else, so nothing is read (st has no
+// collections).
+func TestGroupSlotTaken(t *testing.T) {
+	st := &Store{}
 	for name, c := range map[string]struct {
 		err  error
 		want bool
 	}{
-		"slot":        {duplicate(11000, asc("tenant_id", "slot")), true},
-		"name":        {duplicate(11000, asc("tenant_id", "name")), false},
-		"ID":          {duplicate(11000, asc("_id")), false},
-		"other error": {duplicate(121, asc("tenant_id", "slot")), false},
-		"no details":  {mongo.WriteException{WriteErrors: mongo.WriteErrors{{Code: 11000}}}, false},
+		"slot":        {duplicateKeyError(t, 11000, asc("tenant_id", "slot")), true},
+		"name":        {duplicateKeyError(t, 11000, asc("tenant_id", "name")), false},
+		"ID":          {duplicateKeyError(t, 11000, asc("_id")), false},
+		"other error": {duplicateKeyError(t, 121, asc("tenant_id", "slot")), false},
 		"not a write": {errors.New("x"), false},
-		"no error":    {nil, false},
 	} {
-		if got := slotTaken(c.err); got != c.want {
+		got, err := st.slotTaken(t.Context(), &domain.Group{}, c.err)
+		must(t, err)
+		if got != c.want {
 			t.Errorf("%s: %v, want %v", name, got, c.want)
 		}
+	}
+	if keys := duplicateKeys(duplicateKeyError(t, 11000, nil)); keys != nil {
+		t.Errorf("an error without keyPattern gave the keys %v", keys)
 	}
 }
 

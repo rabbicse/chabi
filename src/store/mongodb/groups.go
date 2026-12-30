@@ -53,26 +53,59 @@ func (s *Store) CreateGroup(ctx context.Context, g *domain.Group) error {
 		if err != nil {
 			return err
 		}
-		if _, err = s.groups.InsertOne(ctx, raw); !slotTaken(err) {
+		_, err = s.groups.InsertOne(ctx, raw)
+		if err == nil {
+			return nil
+		}
+		taken, readErr := s.slotTaken(ctx, g, err)
+		if readErr != nil {
+			return readErr
+		}
+		if !taken {
 			return mapErr(err)
 		}
 	}
 	return domain.ErrGroupLimitReached
 }
 
-// slotTaken reports whether an insert failed because another group has the
-// slot, and not because of the name or the ID. The server says which index
-// refused it. Reading the groups again would not tell: such a read may lag, and
-// not show the other group yet.
-func slotTaken(err error) bool {
+// slotTaken reports whether an insert of g failed because another group has the
+// slot, and not because of its name or ID. It relies on keyPattern in the
+// server's write error, which names the index that refused the insert. MongoDB
+// 8.0, which Chabi is tested with, sends it.
+//
+// If a server leaves it out, slotTaken looks for a group with the name or the
+// ID, and takes the failure for a slot collision if there is none. That read may
+// lag and miss a group that is being created. CreateGroup then only tries
+// another slot, and looks again if that fails too.
+func (s *Store) slotTaken(ctx context.Context, g *domain.Group, err error) (bool, error) {
+	if !mongo.IsDuplicateKeyError(err) {
+		return false, nil
+	}
+	if keys := duplicateKeys(err); keys != nil {
+		_, missing := keys.LookupErr("slot")
+		return missing == nil, nil
+	}
+	err = exists(ctx, s.groups, bson.D{eq("$or", bson.A{
+		bson.D{eq("_id", g.ID)}, bson.D{eq("tenant_id", g.TenantID), eq("name", g.Name)}})})
+	if errors.Is(err, domain.ErrNotFound) {
+		return true, nil
+	}
+	return false, err
+}
+
+// duplicateKeys returns the keys of the unique index that refused a write, or
+// nil if the error does not say.
+func duplicateKeys(err error) bson.Raw {
 	var failed mongo.WriteException
 	if !errors.As(err, &failed) {
-		return false
+		return nil
 	}
-	return slices.ContainsFunc(failed.WriteErrors, func(e mongo.WriteError) bool {
-		_, missing := e.Raw.LookupErr("keyPattern", "slot")
-		return mongo.IsDuplicateKeyError(e) && missing == nil
-	})
+	for _, e := range failed.WriteErrors {
+		if keys, ok := e.Raw.Lookup("keyPattern").DocumentOK(); ok && mongo.IsDuplicateKeyError(e) {
+			return keys
+		}
+	}
+	return nil
 }
 
 func (s *Store) GetGroup(ctx context.Context, tenantID, id string) (*domain.Group, error) {
@@ -95,9 +128,14 @@ func (s *Store) DeleteGroup(ctx context.Context, tenantID, id string) error {
 	}
 	// Its roles went with it. As in DeletePermission, the rest only tidies up:
 	// memberships of a group that is gone are ignored.
-	_, _ = s.users.UpdateMany(ctx, bson.D{eq("tenant_id", tenantID), eq("groups.group_id", id)},
+	_, _ = s.users.UpdateMany(ctx, membersOf(tenantID, id),
 		bson.D{eq("$pull", bson.D{eq("groups", bson.D{eq("group_id", id)})})})
 	return nil
+}
+
+// membersOf matches the users of the tenant who name the group.
+func membersOf(tenantID, groupID string) bson.D {
+	return bson.D{eq("tenant_id", tenantID), eq("groups.group_id", groupID)}
 }
 
 // ---- roles and members of groups ----
@@ -125,7 +163,7 @@ func (s *Store) groupsOfUsers() limitedList {
 		domain.MaxGroupsPerUser, domain.ErrUserGroupLimitReached}
 }
 
-// addRetries is how often add tries again after it made room.
+// addRetries is how often add tries the write again.
 const addRetries = 3
 
 // add adds id to the list of one holder. The write itself checks that the list
@@ -135,6 +173,9 @@ const addRetries = 3
 // If the write matches nothing, add finds out why. That takes a linearizable
 // read: a majority read may not show yet what another caller has just added,
 // which is what stopped the write.
+//
+// Every removal of leftovers is followed by another write, so the last round
+// removes none.
 func (l limitedList) add(ctx context.Context, tenantID, holderID, id string, at time.Time) error {
 	// As in AssignRole: if the record is deleted at the same moment, a leftover
 	// stays behind.
@@ -146,7 +187,7 @@ func (l limitedList) add(ctx context.Context, tenantID, holderID, id string, at 
 		eq(fmt.Sprintf("%s.%d", l.field, l.limit-1), bson.D{eq("$exists", false)})) // the last place, counted from 0
 	push := bson.D{eq("$push", bson.D{eq(l.field, bson.D{eq(l.key, id), eq("created_at", at)})})}
 	linearizable := options.Collection().SetReadConcern(readconcern.Linearizable())
-	for range 1 + addRetries {
+	for try := 0; ; try++ {
 		err := update(ctx, l.holders, hasRoom, push)
 		if !errors.Is(err, domain.ErrNotFound) {
 			return err
@@ -158,6 +199,9 @@ func (l limitedList) add(ctx context.Context, tenantID, holderID, id string, at 
 		ids := l.ids(d)
 		if slices.Contains(ids, id) {
 			return nil
+		}
+		if try == addRetries {
+			return l.full
 		}
 		if len(ids) < l.limit {
 			continue // it changed since the write
@@ -174,7 +218,6 @@ func (l limitedList) add(ctx context.Context, tenantID, holderID, id string, at 
 			return err
 		}
 	}
-	return l.full
 }
 
 // leftovers returns those of the IDs that name no record of the tenant.
@@ -239,11 +282,13 @@ func byName(aName, aID, bName, bID string) int {
 	return cmp.Or(cmp.Compare(aName, bName), cmp.Compare(aID, bID))
 }
 
-// rolesNamed returns the roles of the tenant with these IDs, sorted by name.
+// rolesNamed returns the roles of the tenant with these IDs, sorted by name. An
+// ID may be given more than once.
 func (s *Store) rolesNamed(ctx context.Context, tenantID string, ids []string) ([]*domain.Role, error) {
 	if len(ids) == 0 {
 		return []*domain.Role{}, nil
 	}
+	ids = slices.Compact(slices.Sorted(slices.Values(ids))) // several groups can have the same role
 	docs, err := findAll[roleDoc](ctx, s.roles, bson.D{eq("tenant_id", tenantID), eq("_id", bson.D{eq("$in", ids)})})
 	if err != nil {
 		return nil, err
@@ -253,11 +298,11 @@ func (s *Store) rolesNamed(ctx context.Context, tenantID string, ids []string) (
 }
 
 // groupsNamed returns the groups of the tenant with these IDs, sorted by name.
-func (s *Store) groupsNamed(ctx context.Context, tenantID string, ids []string) ([]groupWithRolesDoc, error) {
+func (s *Store) groupsNamed(ctx context.Context, tenantID string, ids []string, opts ...options.Lister[options.FindOptions]) ([]groupWithRolesDoc, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	docs, err := findAll[groupWithRolesDoc](ctx, s.groups, bson.D{eq("tenant_id", tenantID), eq("_id", bson.D{eq("$in", ids)})})
+	docs, err := findAll[groupWithRolesDoc](ctx, s.groups, bson.D{eq("tenant_id", tenantID), eq("_id", bson.D{eq("$in", ids)})}, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -283,7 +328,7 @@ func (s *Store) ListGroupMembers(ctx context.Context, tenantID, groupID string, 
 	if err != nil {
 		return nil, 0, err
 	}
-	return list(ctx, s.users, bson.D{eq("tenant_id", tenantID), eq("groups.group_id", groupID)}, p, toUser)
+	return list(ctx, s.users, membersOf(tenantID, groupID), p, toUser)
 }
 
 func (s *Store) ListUserGroups(ctx context.Context, tenantID, userID string) ([]*domain.Group, error) {
@@ -291,7 +336,7 @@ func (s *Store) ListUserGroups(ctx context.Context, tenantID, userID string) ([]
 	if err != nil {
 		return nil, err
 	}
-	docs, err := s.groupsNamed(ctx, tenantID, user.groupIDs())
+	docs, err := s.groupsNamed(ctx, tenantID, user.groupIDs(), options.Find().SetProjection(bson.D{eq("roles", 0)}))
 	if err != nil {
 		return nil, err
 	}
