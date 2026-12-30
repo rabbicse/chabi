@@ -410,10 +410,12 @@ test("live: user fields", async () => {
     [new PublicClient({ ...connection, clientId: native.client_id }), native.client_id, false],
   ]) {
     const form = await client.signUpFields();
-    assert.deepEqual(form.map(({ raw, ...field }) => field), [
-      { name: "team", label: "Team", type: "string", options: ["Research", "Sales"], maxLength: 200, requiredAtSignUp: true },
+    // By name: fields made in the same millisecond come in any order.
+    const byName = form.map(({ raw, ...field }) => field).sort((a, b) => (a.name < b.name ? -1 : 1));
+    assert.deepEqual(byName, [
       { name: "badge", label: "Badge", type: "integer", options: [], maxLength: 0, requiredAtSignUp: false },
       { name: "constructor", label: "Constructor", type: "boolean", options: [], maxLength: 0, requiredAtSignUp: false },
+      { name: "team", label: "Team", type: "string", options: ["Research", "Sales"], maxLength: 200, requiredAtSignUp: true },
     ]);
 
     const given = newUser();

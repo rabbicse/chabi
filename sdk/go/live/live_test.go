@@ -544,7 +544,14 @@ func TestLiveUserFields(t *testing.T) {
 		SignUpFields(context.Context) ([]chabi.SignUpField, error)
 	}{"a server": server, "a program": program} {
 		list := must(client.SignUpFields(t.Context()))(t)
-		if len(list) != 3 || list[0].Name != "team" || !list[0].RequiredAtSignUp || len(list[0].Options) != 2 || list[1].Type != chabi.FieldInteger || list[2].Type != chabi.FieldBoolean {
+		// By name: Chabi can give fields that were made in the same millisecond in any order.
+		fields := map[string]chabi.SignUpField{}
+		for _, field := range list {
+			fields[field.Name] = field
+		}
+		team := fields["team"]
+		if len(list) != 3 || team.Type != chabi.FieldString || !team.RequiredAtSignUp || len(team.Options) != 2 ||
+			fields["badge"].Type != chabi.FieldInteger || fields["remote"].Type != chabi.FieldBoolean {
 			t.Errorf("%s: the sign-up fields are %+v", name, list)
 		}
 	}

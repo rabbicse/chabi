@@ -390,9 +390,10 @@ class LiveTests(unittest.TestCase):
                 self.url, made["client_id"], issuer=self.issuer, allow_insecure_http=self.insecure
             )
             with self.subTest(client=kind.__name__):
-                form = used(client.sign_up_fields())
-                self.assertEqual([field.name for field in form], ["team", "seats", "vip"])
-                self.assertEqual((form[0].options, form[0].required_at_sign_up), (("R&D", "Sales"), True))
+                # By name: fields made in the same millisecond come in any order.
+                form = sorted(used(client.sign_up_fields()), key=lambda field: field.name)
+                self.assertEqual([field.name for field in form], ["seats", "team", "vip"])
+                self.assertEqual((form[1].options, form[1].required_at_sign_up), (("R&D", "Sales"), True))
                 email = f"sdk-py-{secrets.token_hex(8)}@example.com"
                 values = {"team": "R&D", "seats": most, "vip": True}
                 self.assertEqual(used(client.register(email, PASSWORD, fields=values)).fields, values)

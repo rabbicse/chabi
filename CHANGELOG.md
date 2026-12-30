@@ -47,7 +47,8 @@ breaking changes; they are marked **Breaking**.
     other version.
   - **SDKs** (new, not independently reviewed, not published yet): the Go, Python and TypeScript
     clients take `fields` at registration, read the sign-up fields and change a user's own values.
-    Users and token claims have the values.
+    Users and token claims have the values. In `@chabi/opaque`, a transport of your own can now get
+    `fields`, an object, among the strings of the body: its type is `TransportBody`.
 
 - **Groups. New, not independently reviewed.** A tenant administrator puts users in a group, and
   every member has the group's roles, as well as the roles assigned to them directly: in access
