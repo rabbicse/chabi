@@ -3,7 +3,7 @@ module github.com/rabbicse/chabi/src/store/mongodb
 go 1.27.0
 
 require (
-	github.com/rabbicse/chabi/src v0.0.0
+	github.com/rabbicse/chabi/src v0.3.0
 	go.mongodb.org/mongo-driver/v2 v2.10.1
 )
 

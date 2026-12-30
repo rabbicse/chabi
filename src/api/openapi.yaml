@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Chabi API
-  version: 0.2.0
+  version: 0.3.0
   description: |
     Chabi is a self-hosted identity and authentication platform.
 

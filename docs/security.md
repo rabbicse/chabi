@@ -94,7 +94,7 @@ What Chabi does **not** give you yet, so you can plan around it:
 | Social sign-ins in progress | The state as a SHA-256 hash; the PKCE verifier, nonce and authorization request AES-256-GCM, with a key derived from `CHABI_SOCIAL_KEY` | Used once, and lasts 10 minutes. |
 | `CHABI_SOCIAL_KEY` | Not stored; read from the environment | With this key and the database, someone can read the providers' client secrets. Keep it apart from the database and its backups. |
 | Webhook signing secrets, if [webhooks](#webhooks) are on | AES-256-GCM, with a key derived from `CHABI_WEBHOOK_KEY` | 256 random bits, shown once at creation or rotation. Each is tied to its endpoint, so it cannot be copied to another. Never audited or logged. |
-| Webhook payloads waiting, and those of listed deliveries | Not encrypted, like the audit trail they come from | They hold IP addresses and user agents. Delivered ones are kept 7 days and failed ones 30. |
+| Webhook payloads waiting, and those of listed deliveries | Not encrypted, like the audit trail they come from | They hold IP addresses and user agents. Delivered ones are kept about 7 days and failed ones about 30. |
 | `CHABI_WEBHOOK_KEY` | Not stored; read from the environment | With this key and the database, someone can forge a delivery to any endpoint. Keep it apart from the database and its backups. |
 | Root admin key | Not stored; read from the environment | Compared by hash in constant time. |
 | Signing keys | PEM files, mode `0600`, in `CHABI_KEYS_DIR` | Encrypted with AES-256-GCM when `CHABI_KEYS_ENCRYPTION_KEY` is set (key derived with PBKDF2-HMAC-SHA256 and a per-file salt; the `kid` is bound to the ciphertext so files cannot be swapped). Otherwise plaintext, and Chabi warns at startup. |
@@ -997,6 +997,9 @@ delivery again make the server call out, so they count against the rate limit of
   it has checked, so a name cannot change between the check and the call. No setting loosens
   this.
 - No redirect is followed and no proxy is used.
+- **Every public address can be called, on any port, also those of your own network.** A service
+  of yours that has a public address and is protected only by a firewall towards the outside can be
+  reached from Chabi. Block it for the sending instances in an egress filter.
 - An attempt has 10 seconds, and 5 of them to connect. Chabi reads at most 16 KiB of headers and
   64 KiB of body from an answer.
 
@@ -1032,10 +1035,19 @@ leaked one then no longer signs anything, and the receiver needs the newest.
   ago and had no events since, the next failure is enough. A success ends the run.
 - **The limit of 10 endpoints** for each tenant, and for the server, is approximate: endpoints
   created at the same moment can exceed it by a few.
-- **One tenant's slow receivers delay others only a little,** because each batch of 20 gives
-  other tenants a turn after 5 deliveries. To find the others' deliveries, the database passes
-  over those of the tenants that had a turn, so a very long backlog of one tenant makes these
-  reads slower.
+- **One tenant's slow receivers hold up that tenant, not the others.** An instance has 20 sends
+  in flight at most, and at most 5 of them for one tenant; the server-wide endpoints together count
+  as one tenant. A slot that becomes free goes first to the tenants that hold the fewest, and
+  no send delays the step that turns events into deliveries. **What remains:**
+  - Four or more tenants whose endpoints do not answer can together fill all 20 slots. Each such
+    send ends after 10 seconds, so the instance then makes only about 2 attempts a second, and every
+    other tenant waits for a slot. This lasts until the endpoints are disabled, after a day of
+    failures, and a tenant administrator can enable one again. Every further sending instance adds 20
+    slots, 5 for each tenant.
+  - A tenant that has more events than its 5 slots can send falls behind. What waits longer than
+    about 7 days is dropped without a failed delivery. Chabi logs the number, at `warn`.
+  - To find the others' deliveries, the database passes over those of the tenants that have
+    enough slots, so a very long backlog of one tenant makes these reads slower.
 - **The events hold personal data.** What a receiver keeps is outside Chabi's control.
 
 ## Known trade-offs
@@ -1184,7 +1196,7 @@ server-side secret.
 
 ## Verifying a release
 
-From the first release after 0.2.0, every archive, the `SHA256SUMS` file and the SPDX
+From 0.3.0 on, every archive, the `SHA256SUMS` file and the SPDX
 SBOM carry a signed build-provenance attestation, the archives also carry a signed
 SBOM attestation, and the container image is signed with cosign. All signatures are
 keyless: they are made with the release workflow's own GitHub identity and recorded
@@ -1195,7 +1207,7 @@ steal.
 # Binaries: was this archive built by Chabi's release workflow from this repository?
 gh attestation verify chabi_v0.3.0_linux_amd64.tar.gz --repo rabbicse/chabi
 
-# Container image
+# Container image (needs read access to it in the registry)
 gh attestation verify oci://ghcr.io/rabbicse/chabi:0.3.0 --repo rabbicse/chabi
 cosign verify ghcr.io/rabbicse/chabi:0.3.0 \
   --certificate-identity-regexp '^https://github.com/rabbicse/chabi/\.github/workflows/release\.yml@refs/tags/v' \

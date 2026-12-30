@@ -1,7 +1,7 @@
 name: Release
 
 # Publishes binaries and a container image when a version tag is pushed.
-#   git tag -a v0.2.0 -m "Chabi 0.2.0" && git push origin v0.2.0
+#   git tag -a v0.3.0 -m "Chabi 0.3.0" && git push origin v0.3.0
 # The release notes are the matching "## [X.Y.Z]" section of CHANGELOG.md.
 #
 # Supply chain: every archive, the checksum file and the SBOM get a signed SLSA
@@ -93,7 +93,7 @@ jobs:
             echo "CHANGELOG.md has no '## [$v]' section" >&2; exit 1
           fi
       - name: Publish GitHub release
-        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           files: dist/*
           body_path: notes.md

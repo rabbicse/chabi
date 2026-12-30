@@ -351,3 +351,15 @@ func (s *Store) deleteExpiredWebhooks(ctx context.Context, before time.Time) (in
 	}
 	return total, nil
 }
+
+func (s *Store) CountUnsentWebhooks(ctx context.Context, before time.Time) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, maintenanceTimeout)
+	defer cancel()
+	expired := eq("expires_at", bson.D{eq("$lt", before)})
+	events, err := s.webhookOutbox.CountDocuments(ctx, bson.D{expired})
+	if err != nil {
+		return 0, mapErr(err)
+	}
+	deliveries, err := s.webhookDeliveries.CountDocuments(ctx, bson.D{expired, eq("state", domain.DeliveryPending)})
+	return int(events + deliveries), mapErr(err)
+}

@@ -2,8 +2,10 @@ package grpcapi_test
 
 import (
 	"context"
+	"errors"
 	"go/parser"
 	"go/token"
+	"io"
 	"net"
 	"path/filepath"
 	"regexp"
@@ -43,9 +45,11 @@ func listServices(h *harness) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	// io.EOF from Send means that the server has already ended the stream; the
+	// status it ended with comes from Recv.
 	if err := stream.Send(&reflectionpb.ServerReflectionRequest{
 		MessageRequest: &reflectionpb.ServerReflectionRequest_ListServices{},
-	}); err != nil {
+	}); err != nil && !errors.Is(err, io.EOF) {
 		return nil, err
 	}
 	res, err := stream.Recv()

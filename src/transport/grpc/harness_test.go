@@ -303,13 +303,20 @@ func withWebhooks(sender *hookSender) func(*setup) {
 	}
 }
 
-// work makes one dispatch and one delivery pass.
+// work makes one dispatch pass, and delivery passes until nothing is due: one
+// pass sends at most five deliveries of a tenant.
 func (h *harness) work() {
 	h.t.Helper()
 	if _, err := h.env.Svc.DispatchWebhooks(context.Background()); err != nil {
 		h.t.Fatal(err)
 	}
-	if _, err := h.env.Svc.DeliverWebhooks(context.Background()); err != nil {
-		h.t.Fatal(err)
+	for {
+		n, err := h.env.Svc.DeliverWebhooks(context.Background())
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		if n == 0 {
+			return
+		}
 	}
 }

@@ -10,6 +10,32 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **A tenant can close sign-up. New, not independently reviewed.** The tenant policy has a new
+  setting, `sign_up`: `open` (the default, as before) or `invited`. With `invited`, nobody can
+  create an account by themselves: registration, OPAQUE sign-up (experimental), a sign-in with a
+  provider account that is not linked, and registration in the tutorial-compatibility API are
+  refused with `403`. Administrators can still create users, and linked provider accounts still
+  sign in. See [closing sign-up](docs/authentication.md#closing-sign-up).
+  - **For apps:** a new error code, `sign_up_closed`, over REST, GraphQL and gRPC, which is also
+    in the code lists of the Go, Python and TypeScript SDKs (new, not published). `sign_up` is
+    in the tenant and in its policy: `signUp` in GraphQL, and in gRPC field 14 of `Tenant`,
+    8 of `TenantPolicy`, 5 of `TenantPolicyValues` and 7 of `UpdateTenantPolicyRequest`. A
+    refused provider sign-in is audited as `user.external.failed` with the reason
+    `sign_up_closed`.
+  - **Upgrading:** a new migration adds the column `tenants.sign_up`, with the default `open`
+    (`0022_sign_up` on PostgreSQL and SQLite, `0019_sign_up` on MySQL). With
+    `CHABI_AUTO_MIGRATE=false`, run `chabi migrate` before the new version starts. MongoDB needs
+    no step. **Close sign-up only once every instance runs this version:** an instance on the
+    previous version does not know the setting, and people can still sign up there.
+    The entity tag of every tenant changes once, because the answers have a new field: an
+    `If-Match` with a tag read before the upgrade answers `412`, so read the tenant again.
+    During a rolling upgrade, instances on the old and the new version give different tags for
+    the same tenant, so `If-Match` can answer `412` until the upgrade ends.
+
+## [0.3.0] - 2026-12-30
+
+### Added
+
 - **Sign in with an OpenID Connect provider that a tenant names. New, not independently
   reviewed, off by default.** A tenant administrator configures a provider by its issuer URL,
   and users sign in, sign up and link accounts at it through the calls that Google and GitHub
@@ -225,6 +251,9 @@ breaking changes; they are marked **Breaking**.
   - An event can arrive more than once and in any order: drop duplicates by the event's `id`.
   - A failed delivery is tried up to 10 times over about 23 hours. An endpoint that has only
     failed for 24 hours, at least 5 times, is disabled.
+  - An instance sends up to 20 deliveries at a time, at most 5 of them for one tenant, so an
+    endpoint that does not answer delays its own tenant's events. What could not be sent for
+    about 7 days is dropped, and the log has the number at `warn`.
   - Only public addresses over HTTPS are called, and no redirect is followed. No setting
     changes that, so a receiver on a private network cannot be used.
   - The payload is the audit event as the audit export has it, with its IP address and user
@@ -240,27 +269,6 @@ breaking changes; they are marked **Breaking**.
 - The `role.permissions_set` audit event names each permission once, up to 4 KiB of names, and
   has the number of distinct names in `permission_count`. Before, it held the list as sent,
   so a request that repeated one name could leave an event of about 1 MiB.
-- **A tenant can close sign-up. New, not independently reviewed.** The tenant policy has a new
-  setting, `sign_up`: `open` (the default, as before) or `invited`. With `invited`, nobody can
-  create an account by themselves: registration, OPAQUE sign-up (experimental), a sign-in with a
-  provider account that is not linked, and registration in the tutorial-compatibility API are
-  refused with `403`. Administrators can still create users, and linked provider accounts still
-  sign in. See [closing sign-up](docs/authentication.md#closing-sign-up).
-  - **For apps:** a new error code, `sign_up_closed`, over REST, GraphQL and gRPC, which is also
-    in the code lists of the Go, Python and TypeScript SDKs (new, not published). `sign_up` is
-    in the tenant and in its policy: `signUp` in GraphQL, and in gRPC field 14 of `Tenant`,
-    8 of `TenantPolicy`, 5 of `TenantPolicyValues` and 7 of `UpdateTenantPolicyRequest`. A
-    refused provider sign-in is audited as `user.external.failed` with the reason
-    `sign_up_closed`.
-  - **Upgrading:** a new migration adds the column `tenants.sign_up`, with the default `open`
-    (`0022_sign_up` on PostgreSQL and SQLite, `0019_sign_up` on MySQL). With
-    `CHABI_AUTO_MIGRATE=false`, run `chabi migrate` before the new version starts. MongoDB needs
-    no step. **Close sign-up only once every instance runs this version:** an instance on the
-    previous version does not know the setting, and people can still sign up there.
-    The entity tag of every tenant changes once, because the answers have a new field: an
-    `If-Match` with a tag read before the upgrade answers `412`, so read the tenant again.
-    During a rolling upgrade, instances on the old and the new version give different tags for
-    the same tenant, so `If-Match` can answer `412` until the upgrade ends.
 - **Tenant policy.** A tenant administrator (or root) can require a second factor for all
   users or for administrators (`mfa_required`: `off`, `admins`, `all`), and set a longer
   minimum password length (`password_min_length`) and a stricter lockout
@@ -524,7 +532,7 @@ breaking changes; they are marked **Breaking**.
     `0005_webauthn.sql` (MySQL) add two columns to `applications` and the tables
     `webauthn_credentials` and `webauthn_challenges`; MongoDB gets two collections and
     their indexes. Older servers can keep running during the update. **The cached
-    application record is now `application:4`** (it also gains known devices' field,
+    application record is now `application:5`** (it also gains known devices' field,
     below), so a shared Redis cache refills after the upgrade, and servers of different
     versions do not read each other's cached applications. The new `src/webauthn` module is tagged with every release
     (`src/webauthn/vX.Y.Z`).
@@ -677,16 +685,17 @@ breaking changes; they are marked **Breaking**.
     needs the same key, which **cannot be changed or lost while anyone uses MFA**. Update
     every instance before you set it, because **older versions do not check MFA.** For the
     same reason, do not go back to an older version while anyone uses MFA.
-  - **Not included:** tenants cannot require MFA, tokens have no `amr` claim, and passkey
-    sign-in (see above) is off unless `CHABI_PASSKEYS` is set. See `docs/security.md` for the other limits.
+  - **See also:** a tenant can require MFA, and tokens carry `amr` (both above). Passkey
+    sign-in (see above) is off unless `CHABI_PASSKEYS` is set. See `docs/security.md` for the limits.
 - **A beginner's guide, [Chabi in pictures](docs/design/visual-guide.md),** with 13
   pictures that can be edited in draw.io. There are also editable draw.io copies of every
   Mermaid diagram, and the flowcharts use the same colours as the pictures. Five
   [interactive diagrams](docs/design/archify/README.md), made with Archify, also come as
   light and dark SVGs.
-- **The README now explains a design goal that is not built yet:** signing in without
-  sending the password, together with MFA. Two new pictures compare it with how sign-in
-  works today. This changes only the documentation.
+- **The README now explains a design goal:** signing in without sending the password,
+  together with MFA. The first stage is OPAQUE sign-in, above (experimental, off by default,
+  not independently reviewed). Two new pictures compare it with how sign-in works today.
+  This changes only the documentation.
 - **MongoDB** (`CHABI_DB_DRIVER=mongodb`) as a main database that several instances can
   share, with or without Redis. It needs a replica set; standalone servers and sharded
   clusters are refused. It passes the same storage tests as the other databases, and is
@@ -1105,6 +1114,7 @@ code. See [docs/assessment.md](docs/assessment.md) for what was kept and replace
 - The server no longer depends on Gin or any JWT library; the core module has no
   third-party dependencies.
 
-[Unreleased]: https://github.com/rabbicse/chabi/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/rabbicse/chabi/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/rabbicse/chabi/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/rabbicse/chabi/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/rabbicse/chabi/releases/tag/v0.1.0

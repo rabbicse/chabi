@@ -6,7 +6,7 @@ require (
 	github.com/bytemare/ecc v0.9.0
 	github.com/bytemare/ksf v0.5.0
 	github.com/bytemare/opaque v0.18.0
-	github.com/rabbicse/chabi/src v0.0.0
+	github.com/rabbicse/chabi/src v0.3.0
 )
 
 require (
