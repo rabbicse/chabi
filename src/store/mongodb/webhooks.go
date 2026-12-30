@@ -9,6 +9,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/mongo/readconcern"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/store"
@@ -47,7 +48,8 @@ func (s *Store) ListWebhookEndpoints(ctx context.Context, tenantID string, p sto
 
 func (s *Store) ListActiveWebhookEndpoints(ctx context.Context, tenantID string) ([]*domain.WebhookEndpoint, error) {
 	docs, err := findAll[webhookEndpointDoc](ctx, s.webhookEndpoints, bson.D{
-		eq("tenant_id", bson.D{eq("$in", bson.A{tenantID, ""})}), eq("status", domain.WebhookActive)})
+		eq("tenant_id", bson.D{eq("$in", bson.A{tenantID, ""})}), eq("status", domain.WebhookActive),
+		eq("closed", nil)}) // one that is being deleted gets no more events
 	if err != nil {
 		return nil, err
 	}
@@ -142,28 +144,44 @@ func (s *Store) DeleteWebhookEndpoint(ctx context.Context, tenantID, id string) 
 
 // ---- claims ----
 
-// claim finds candidates, then takes each with one write that checks all of due
-// again, so that of several workers only one gets a record. That write returns
+// claimQuery is how a claim finds its candidates. An index in indexes gives
+// them in the order of sort.
+type claimQuery struct {
+	filter, sort bson.D
+	limit        int
+}
+
+func eventsDue(now time.Time, limit int) claimQuery {
+	return claimQuery{bson.D{eq("lease_until", bson.D{eq("$lt", now)})}, asc("created_at", "_id"), limit}
+}
+
+func deliveriesDue(now time.Time, limit int) claimQuery {
+	return claimQuery{bson.D{eq("state", domain.DeliveryPending), eq("next_attempt_at", bson.D{eq("$lte", now)}),
+		eq("lease_until", bson.D{eq("$lt", now)})}, asc("next_attempt_at", "_id"), limit}
+}
+
+// claim finds candidates, then takes each with one write that checks all of the
+// filter again, so that of several workers only one gets a record. That write returns
 // the record as claimed. An error after records were taken ends the claim
 // without being returned: the caller gets those records, which would otherwise
 // wait for their lease to run out.
-func claim[D, T any](ctx context.Context, c *mongo.Collection, due, order bson.D, leaseUntil time.Time, token string,
-	limit int, convert func(*D) *T) ([]*T, error) {
+func claim[D, T any](ctx context.Context, c *mongo.Collection, q claimQuery, leaseUntil time.Time, token string,
+	convert func(*D) *T) ([]*T, error) {
 	out := []*T{}
-	if limit <= 0 {
+	if q.limit <= 0 {
 		return out, nil // to MongoDB, a limit of 0 is no limit
 	}
 	type onlyID struct {
 		ID string `bson:"_id"`
 	}
-	ids, err := findAll[onlyID](ctx, c, due,
-		options.Find().SetSort(order).SetLimit(int64(limit)).SetProjection(bson.D{eq("_id", 1)}))
+	ids, err := findAll[onlyID](ctx, c, q.filter,
+		options.Find().SetSort(q.sort).SetLimit(int64(q.limit)).SetProjection(bson.D{eq("_id", 1)}))
 	if err != nil {
 		return nil, err
 	}
 	for _, candidate := range ids {
 		d := new(D)
-		err := c.FindOneAndUpdate(ctx, append(bson.D{eq("_id", candidate.ID)}, due...),
+		err := c.FindOneAndUpdate(ctx, append(bson.D{eq("_id", candidate.ID)}, q.filter...),
 			set(eq("lease_token", token), eq("lease_until", leaseUntil)),
 			options.FindOneAndUpdate().SetReturnDocument(options.After)).Decode(d)
 		if errors.Is(err, mongo.ErrNoDocuments) {
@@ -187,6 +205,8 @@ func toWebhookEvent(d *webhookEventDoc) *domain.WebhookEvent { return (*domain.W
 // AppendAuditEventWithOutbox is not atomic on MongoDB: it inserts the audit
 // event and then the outbox row. If the second insert fails, or Chabi stops
 // between the two, the audit event stays and no webhook is sent for it.
+// Retrying with the same event then gets domain.ErrConflict and never adds the
+// row.
 func (s *Store) AppendAuditEventWithOutbox(ctx context.Context, e *domain.AuditEvent, o *domain.WebhookEvent) error {
 	if err := s.AppendAuditEvent(ctx, e); err != nil {
 		return err
@@ -195,8 +215,40 @@ func (s *Store) AppendAuditEventWithOutbox(ctx context.Context, e *domain.AuditE
 }
 
 func (s *Store) ClaimWebhookEvents(ctx context.Context, now, leaseUntil time.Time, token string, limit int) ([]*domain.WebhookEvent, error) {
-	return claim(ctx, s.webhookOutbox, bson.D{eq("lease_until", bson.D{eq("$lt", now)})},
-		asc("created_at", "_id"), leaseUntil, token, limit, toWebhookEvent)
+	return claim(ctx, s.webhookOutbox, eventsDue(now, limit), leaseUntil, token, toWebhookEvent)
+}
+
+// fanOutDelivery adds a delivery as insertChild does, with two differences,
+// because another worker may be fanning out the same row. A delivery that is
+// there already is checked like a new one, as its worker may have stopped
+// before its check. And a delivery is removed only if the endpoint is gone or
+// closed: after any other error it stays, the outbox row stays too, and the
+// next fan-out checks again. Removing it then could lose it, if another worker
+// had skipped it as present and removed the row.
+//
+// A worker may claim and send a delivery before it is removed here. That is
+// acceptable: the endpoint was being deleted as it was sent.
+func (s *Store) fanOutDelivery(ctx context.Context, d *domain.WebhookDelivery) error {
+	endpoint := s.endpointOf(d)
+	err := endpoint.checkOpen(ctx, readconcern.Majority())
+	if err == nil {
+		err = insert(ctx, s.webhookDeliveries, (*webhookDeliveryDoc)(d))
+		if errors.Is(err, domain.ErrConflict) {
+			err = nil // checked like a new one
+		}
+		if err == nil {
+			err = endpoint.checkOpen(ctx, readconcern.Linearizable())
+		}
+	}
+	gone := errors.Is(err, domain.ErrNotFound)
+	if !gone {
+		return err
+	}
+	// Remove it even if the request was cancelled.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultTimeout)
+	defer cancel()
+	_, err = s.webhookDeliveries.DeleteOne(ctx, deliveryKey(d.TenantID, d.EndpointID, d.ID))
+	return mapErr(err)
 }
 
 // FanOutWebhookEvent has no transaction: it adds the deliveries and then
@@ -208,8 +260,7 @@ func (s *Store) FanOutWebhookEvent(ctx context.Context, eventID, token string, d
 		return store.ErrStale // an unclaimed row holds ""
 	}
 	for _, d := range deliveries {
-		err := s.CreateWebhookDelivery(ctx, d)
-		if err != nil && !errors.Is(err, domain.ErrConflict) && !errors.Is(err, domain.ErrNotFound) {
+		if err := s.fanOutDelivery(ctx, d); err != nil {
 			return err
 		}
 	}
@@ -249,10 +300,7 @@ func (s *Store) ListWebhookDeliveries(ctx context.Context, tenantID, endpointID 
 }
 
 func (s *Store) ClaimWebhookDeliveries(ctx context.Context, now, leaseUntil time.Time, token string, limit int) ([]*domain.WebhookDelivery, error) {
-	due := bson.D{eq("state", domain.DeliveryPending), eq("next_attempt_at", bson.D{eq("$lte", now)}),
-		eq("lease_until", bson.D{eq("$lt", now)})}
-	return claim(ctx, s.webhookDeliveries, slices.Clip(due), asc("next_attempt_at", "_id"), leaseUntil, token, limit,
-		toWebhookDelivery)
+	return claim(ctx, s.webhookDeliveries, deliveriesDue(now, limit), leaseUntil, token, toWebhookDelivery)
 }
 
 func (s *Store) FinishWebhookAttempt(ctx context.Context, d *domain.WebhookDelivery, token string) error {

@@ -10,11 +10,152 @@ import (
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/security"
 	"github.com/rabbicse/chabi/src/internal/store"
 )
+
+// TestMongoWebhookClaimsUseAnIndex: an index gives each claim its candidates in
+// order, so that a claim never sorts the whole backlog.
+func TestMongoWebhookClaimsUseAnIndex(t *testing.T) {
+	st := newStore(t)
+	for name, c := range map[string]struct {
+		c *mongo.Collection
+		q claimQuery
+	}{
+		"events":     {st.webhookOutbox, eventsDue(now, 10)},
+		"deliveries": {st.webhookDeliveries, deliveriesDue(now, 10)},
+	} {
+		var got struct {
+			Planner struct {
+				Winning bson.Raw `bson:"winningPlan"`
+			} `bson:"queryPlanner"`
+		}
+		must(t, c.c.Database().RunCommand(t.Context(), bson.D{
+			eq("explain", bson.D{eq("find", c.c.Name()), eq("filter", c.q.filter), eq("sort", c.q.sort), eq("limit", c.q.limit)}),
+			eq("verbosity", "queryPlanner"),
+		}).Decode(&got))
+		stages := planStages(got.Planner.Winning)
+		if !slices.Contains(stages, "IXSCAN") || slices.Contains(stages, "SORT") {
+			t.Errorf("%s: stages %v, want an index scan and no sort", name, stages)
+		}
+	}
+}
+
+// planStages returns the name of every stage in a query plan.
+func planStages(doc bson.Raw) []string {
+	elems, _ := doc.Elements()
+	var out []string
+	for _, e := range elems {
+		v := e.Value()
+		switch v.Type {
+		case bson.TypeString:
+			if e.Key() == "stage" {
+				out = append(out, v.StringValue())
+			}
+		case bson.TypeEmbeddedDocument, bson.TypeArray:
+			out = append(out, planStages(bson.Raw(v.Value))...)
+		}
+	}
+	return out
+}
+
+// TestMongoWebhookRepeatedFanOutRemovesFromAClosedEndpoint: a fan-out that
+// finds its delivery already there checks the endpoint like a new one, whether
+// it was closed before the fan-out looked or just after.
+func TestMongoWebhookRepeatedFanOutRemovesFromAClosedEndpoint(t *testing.T) {
+	var next atomic.Pointer[func()]
+	st := newStore(t, func(command, collection string, _ bson.Raw) {
+		if command == "insert" && collection == "webhook_deliveries" {
+			if do := next.Swap(nil); do != nil {
+				(*do)()
+			}
+		}
+	})
+	p := addPeople(t, st)
+	ctx := t.Context()
+	for name, during := range map[string]bool{"closed before": false, "closed between the check and the insert": true} {
+		e := webhookEndpoint(p.tenant.ID)
+		must(t, st.CreateWebhookEndpoint(ctx, e))
+		d := webhookDelivery(e)
+		must(t, st.CreateWebhookDelivery(ctx, d))
+		closeIt := func() {
+			if _, err := closeRecords(context.Background(), st.webhookEndpoints, owned(e.TenantID, e.ID)); err != nil {
+				t.Errorf("%s: close: %v", name, err)
+			}
+		}
+		if during {
+			next.Store(&closeIt)
+		} else {
+			closeIt()
+		}
+		a, o := webhookRow(p.tenant.ID)
+		o.LeaseToken = "fan"
+		must(t, st.AppendAuditEventWithOutbox(ctx, a, o))
+		must(t, st.FanOutWebhookEvent(ctx, o.ID, "fan", []*domain.WebhookDelivery{d}))
+		if next.Swap(nil) != nil {
+			t.Fatalf("%s: there was no insert", name)
+		}
+		if n := count(t, st.webhookDeliveries, bson.D{eq("_id", d.ID)}); n != 0 {
+			t.Errorf("%s: the delivery of a closed endpoint is still there", name)
+		}
+	}
+}
+
+// TestMongoWebhookFanOutKeepsWhatItCannotCheck cancels a fan-out at the recheck
+// of the endpoint. Whether the endpoint is there is unknown, so the delivery
+// stays, and so does the outbox row, for the next fan-out to check again.
+func TestMongoWebhookFanOutKeepsWhatItCannotCheck(t *testing.T) {
+	var cancel atomic.Pointer[context.CancelFunc]
+	st := newStore(t, func(command, collection string, full bson.Raw) {
+		if c := cancel.Load(); c != nil && command == "find" && collection == "webhook_endpoints" && linearizable(full) {
+			(*c)()
+		}
+	})
+	p := addPeople(t, st)
+	e := webhookEndpoint(p.tenant.ID)
+	must(t, st.CreateWebhookEndpoint(t.Context(), e))
+	a, o := webhookRow(p.tenant.ID)
+	o.LeaseToken = "fan"
+	must(t, st.AppendAuditEventWithOutbox(t.Context(), a, o))
+	d := webhookDelivery(e)
+
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	cancel.Store(&stop)
+	err := st.FanOutWebhookEvent(ctx, o.ID, "fan", []*domain.WebhookDelivery{d})
+	cancel.Store(nil)
+	if err == nil {
+		t.Fatal("the fan-out was not cancelled")
+	}
+	if n, rows := count(t, st.webhookDeliveries, bson.D{eq("_id", d.ID)}), count(t, st.webhookOutbox, bson.D{eq("_id", o.ID)}); n != 1 || rows != 1 {
+		t.Errorf("%d deliveries and %d outbox rows, want 1 and 1", n, rows)
+	}
+	must(t, st.FanOutWebhookEvent(t.Context(), o.ID, "fan", []*domain.WebhookDelivery{d}))
+	if n, rows := count(t, st.webhookDeliveries, bson.D{eq("_id", d.ID)}), count(t, st.webhookOutbox, bson.D{eq("_id", o.ID)}); n != 1 || rows != 0 {
+		t.Errorf("after the next fan-out: %d deliveries and %d outbox rows, want 1 and 0", n, rows)
+	}
+}
+
+// TestMongoWebhookClosedEndpointIsNotActive: an endpoint that is being deleted
+// gets no more events.
+func TestMongoWebhookClosedEndpointIsNotActive(t *testing.T) {
+	st := newStore(t)
+	p := addPeople(t, st)
+	ctx := t.Context()
+	gone, kept := webhookEndpoint(p.tenant.ID), webhookEndpoint(p.tenant.ID)
+	must(t, st.CreateWebhookEndpoint(ctx, gone))
+	must(t, st.CreateWebhookEndpoint(ctx, kept))
+	_, err := closeRecords(ctx, st.webhookEndpoints, owned(gone.TenantID, gone.ID))
+	must(t, err)
+	active, err := st.ListActiveWebhookEndpoints(ctx, p.tenant.ID)
+	must(t, err)
+	if len(active) != 1 || active[0].ID != kept.ID {
+		t.Errorf("%d active endpoints, want only the one that stays", len(active))
+	}
+}
 
 // TestMongoWebhookDocKeys pins the field names that filters, updates and
 // indexes use. It needs no server.
