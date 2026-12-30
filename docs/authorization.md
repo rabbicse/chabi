@@ -164,10 +164,12 @@ Per-application settings:
 | `redirect_uris` | Where the authorization code flow may send users back. Matched exactly. Required to use that flow. |
 | `access_token_ttl_seconds` | 60 – 86400. Shorter means faster revocation, more refreshes. |
 | `refresh_token_ttl_seconds` | How long an unused session survives. |
-| `status` | `disabled` rejects the application's credentials at once. |
+| `status` | `disabled` rejects the application's credentials at once, except with the [memory cache](deployment.md#memory-cache), where other instances take up to `CHABI_MEMORY_CACHE_TTL`. |
 
 Rotate a leaked secret with `POST $T/applications/{id}/rotate-secret`. The old secret
-stops working immediately, so deploy the new one right away. Only confidential
+stops working immediately, so deploy the new one right away (with the
+[memory cache](deployment.md#memory-cache), other instances accept the old one, and refuse
+the new one, for up to `CHABI_MEMORY_CACHE_TTL`). Only confidential
 applications can call introspection or use the client-credentials grant.
 
 Deleting an application deletes its sessions.

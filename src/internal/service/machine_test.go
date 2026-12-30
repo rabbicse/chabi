@@ -476,6 +476,23 @@ func TestMachineIntrospectionIsTheIntersection(t *testing.T) {
 	})
 }
 
+// The application asking may have been identified from a cached copy of its
+// tenant, so introspection reads the tenant's status from the store itself.
+func TestMachineTokenOfASuspendedTenantIsInactive(t *testing.T) {
+	w := newWorld(t, nil)
+	tok, _, err := w.Svc.ClientCredentialsGrant(ctx, w.app, "", meta)
+	must(t, err)
+	if !w.introspect(w.app, tok.AccessToken).Active {
+		t.Fatal("the token is not active to begin with")
+	}
+	status := domain.StatusSuspended
+	_, err = w.Svc.UpdateTenant(ctx, w.tenant.ID, service.TenantInput{Status: &status}, meta)
+	must(t, err)
+	if in := w.introspect(w.app, tok.AccessToken); !reflect.DeepEqual(*in, service.Introspection{}) {
+		t.Fatalf("answer = %+v", in)
+	}
+}
+
 func TestUserIntrospectionHasNoScope(t *testing.T) {
 	w := newWorld(t, nil)
 	u := w.register("ada@example.com")

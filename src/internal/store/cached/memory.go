@@ -1,7 +1,10 @@
 package cached
 
 import (
+	"container/list"
 	"context"
+	"encoding/json"
+	"errors"
 	"sync"
 	"time"
 
@@ -9,9 +12,15 @@ import (
 	"github.com/rabbicse/chabi/src/internal/store"
 )
 
-// defaultMaxEntries bounds the memory cache: applications and tenants
-// together.
-const defaultMaxEntries = 10_000
+// The limits of the memory cache, for applications and tenants together. A
+// tenant's administrator decides how large an application is, so the number of
+// records alone would not bound the memory.
+const (
+	defaultMaxEntries = 10_000
+	// A larger record is returned to the caller but not kept.
+	maxRecordBytes = 64 << 10
+	maxTotalBytes  = 64 << 20
+)
 
 // MemoryOptions configures a Memory.
 type MemoryOptions struct {
@@ -30,12 +39,16 @@ type MemoryOptions struct {
 // writes, so another instance can use its copy until the TTL has passed.
 type Memory struct {
 	store.Store
-	opt   MemoryOptions
-	now   func() time.Time
-	loads group
+	opt      MemoryOptions
+	now      func() time.Time
+	loads    group
+	maxBytes int
 
 	mu      sync.Mutex
-	entries map[memoryKey]memoryEntry
+	entries map[memoryKey]*list.Element
+	// byExpiry holds the same entries, the one that expires first in front.
+	byExpiry *list.List
+	bytes    int // the size of the records held
 	// writes counts the writes that have ended. A load during which it changed
 	// may have read an old record, so its result is not kept.
 	writes uint64
@@ -46,8 +59,11 @@ type memoryKey struct{ kind, id string }
 // memoryEntry holds a record encoded, so that every caller decodes its own
 // copy.
 type memoryEntry struct {
+	key     memoryKey
 	raw     []byte
 	expires time.Time
+	// The tenant and ID of an application, to find the copy by.
+	tenantID, appID string
 }
 
 // NewMemory returns st with a memory cache for Lookup.
@@ -55,7 +71,8 @@ func NewMemory(st store.Store, opt MemoryOptions) *Memory {
 	if opt.MaxEntries <= 0 {
 		opt.MaxEntries = defaultMaxEntries
 	}
-	return &Memory{Store: st, opt: opt, now: time.Now, entries: map[memoryKey]memoryEntry{}}
+	return &Memory{Store: st, opt: opt, now: time.Now, maxBytes: maxTotalBytes,
+		entries: map[memoryKey]*list.Element{}, byExpiry: list.New()}
 }
 
 // SetClock replaces the time source; for tests.
@@ -110,7 +127,7 @@ func (m *Memory) find(ctx context.Context, key memoryKey, load func(context.Cont
 		loaded := m.now()
 		raw, err := load(ctx)
 		if err == nil {
-			m.put(key, memoryEntry{raw, loaded.Add(m.opt.TTL)}, writes)
+			m.put(&memoryEntry{key: key, raw: raw, expires: loaded.Add(m.opt.TTL)}, writes)
 		}
 		return raw, err
 	})
@@ -119,32 +136,82 @@ func (m *Memory) find(ctx context.Context, key memoryKey, load func(context.Cont
 func (m *Memory) get(key memoryKey) []byte {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	e, ok := m.entries[key]
-	if !ok {
-		return nil
+	m.removeExpired()
+	if el, ok := m.entries[key]; ok {
+		return el.Value.(*memoryEntry).raw
 	}
-	if !m.now().Before(e.expires) {
-		delete(m.entries, key)
-		return nil
-	}
-	return e.raw
+	return nil
 }
 
 // put keeps a copy that was loaded after the given number of writes, unless a
-// write has ended since.
-func (m *Memory) put(key memoryKey, e memoryEntry, writes uint64) {
+// write has ended since or the record is too large.
+func (m *Memory) put(e *memoryEntry, writes uint64) {
+	if len(e.raw) > maxRecordBytes || len(e.raw) > m.maxBytes {
+		return
+	}
+	if e.key.kind == ApplicationKind {
+		var rec struct {
+			ID       string `json:"id"`
+			TenantID string `json:"tenant_id"`
+		}
+		if err := json.Unmarshal(e.raw, &rec); err != nil {
+			return
+		}
+		e.tenantID, e.appID = rec.TenantID, rec.ID
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if writes != m.writes {
 		return
 	}
-	if _, ok := m.entries[key]; !ok && len(m.entries) >= m.opt.MaxEntries {
-		for other := range m.entries { // any one: map order is random
-			delete(m.entries, other)
-			break
+	m.removeExpired()
+	m.remove(m.entries[e.key])
+	for len(m.entries) >= m.opt.MaxEntries || m.bytes+len(e.raw) > m.maxBytes {
+		m.remove(m.byExpiry.Front())
+	}
+	// Loads can end out of order, but rarely by much, so look from the back.
+	after := m.byExpiry.Back()
+	for after != nil && after.Value.(*memoryEntry).expires.After(e.expires) {
+		after = after.Prev()
+	}
+	if after == nil {
+		m.entries[e.key] = m.byExpiry.PushFront(e)
+	} else {
+		m.entries[e.key] = m.byExpiry.InsertAfter(e, after)
+	}
+	m.bytes += len(e.raw)
+}
+
+// removeExpired frees every copy that has expired, whatever its key. The
+// caller holds m.mu.
+func (m *Memory) removeExpired() {
+	now := m.now()
+	for el := m.byExpiry.Front(); el != nil && !now.Before(el.Value.(*memoryEntry).expires); el = m.byExpiry.Front() {
+		m.remove(el)
+	}
+}
+
+// remove drops an entry; nil is no entry. The caller holds m.mu.
+func (m *Memory) remove(el *list.Element) {
+	if el == nil {
+		return
+	}
+	e := m.byExpiry.Remove(el).(*memoryEntry)
+	delete(m.entries, e.key)
+	m.bytes -= len(e.raw)
+}
+
+// forgetApp removes the copy of an application known only by its ID, and keeps
+// loads that are still running from bringing it back.
+func (m *Memory) forgetApp(tenantID, id string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.writes++
+	for _, el := range m.entries {
+		if e := el.Value.(*memoryEntry); e.appID == id && e.tenantID == tenantID {
+			m.remove(el)
 		}
 	}
-	m.entries[key] = e
 }
 
 // write applies a change and then removes the copy, also after an error, which
@@ -155,7 +222,7 @@ func (m *Memory) write(key memoryKey, apply func() error) error {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		m.writes++
-		delete(m.entries, key)
+		m.remove(m.entries[key])
 	}()
 	return apply()
 }
@@ -191,8 +258,13 @@ func (m *Memory) SetApplicationSSO(ctx context.Context, tenantID, id string, ena
 	return m.write(appEntry(a.ClientID), func() error { return m.Store.SetApplicationSSO(ctx, tenantID, id, enabled, at) })
 }
 
+// DeleteApplication removes the copy also of an application that is already
+// gone: another instance may have deleted it.
 func (m *Memory) DeleteApplication(ctx context.Context, tenantID, id string) error {
 	a, err := m.Store.GetApplication(ctx, tenantID, id)
+	if errors.Is(err, domain.ErrNotFound) {
+		m.forgetApp(tenantID, id)
+	}
 	if err != nil {
 		return err
 	}

@@ -23,7 +23,7 @@ type shared struct {
 	limiter access.Limiter
 	metrics func(io.Writer) // nil without Redis
 	guard   *cache.Guard
-	records *cached.Store // nil if nothing is cached
+	records *cached.Store // nil unless Redis caches records
 }
 
 func (s *shared) close() {

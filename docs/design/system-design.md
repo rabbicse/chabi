@@ -254,14 +254,16 @@ lost.** Chabi may already have used the first token, so a retry would look like 
 | Sign out or revoke a session | Immediately | When the access token expires |
 | Reset a password (ends every session) or change it (ends the others) | Immediately | When the access token expires |
 | Disable a user | Immediately | When the access token expires |
-| Suspend a tenant | Immediately. Its applications cannot authenticate, so introspection answers `401 invalid_client` | When the access token expires |
+| Suspend a tenant | Immediately. Its applications cannot authenticate, so introspection answers `401 invalid_client` (with the [memory cache](../deployment.md#memory-cache), another instance may answer `{"active": false}` instead until its copy expires) | When the access token expires |
 | Change a user's roles | Immediately | When the client gets a new access token. Services accept the old one until it expires |
 | Replace a leaked signing key | After **every** Chabi instance restarts without it | After that, when the service fetches the keys again |
 
 **An application's own sign-in** also uses its settings and its tenant's status. Changes
 to these apply straight away, unless the cache is on and Redis fails during the change.
 In rare cases, [an old copy can then be used](../deployment.md#if-redis-fails) for up to
-`CHABI_CACHE_TTL` (30 seconds by default).
+`CHABI_CACHE_TTL` (30 seconds by default). With the
+[memory cache](../deployment.md#memory-cache), a change reaches the other instances only
+when their copy expires, after up to `CHABI_MEMORY_CACHE_TTL`.
 
 This timing is for user tokens. A client credentials token has no session. Introspection
 reports it as active while its application is active, and Chabi's user and management
@@ -375,7 +377,7 @@ In other languages, check how your JWT library behaves when a key fetch hangs.
 | Signing in and registering | **Chabi's CPU**: at least one password hash for each attempt that reaches the check | Add CPU cores or Chabi instances |
 | Refreshing tokens | The database, plus one RSA signature | Make the database faster, then add Chabi CPU |
 | Chabi's own authenticated APIs | Several database reads for each user request | Make the database faster |
-| Identifying the calling application | Two database reads, unless they are cached | Add [Redis](../deployment.md#redis) |
+| Identifying the calling application | Two database reads, unless they are cached | Add [Redis](../deployment.md#redis), or turn on the [memory cache](../deployment.md#memory-cache) |
 | Writing audit events | Database writes and storage | Archive old events |
 
 **Estimate sign-in capacity** by measuring how long one password hash takes on your

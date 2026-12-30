@@ -853,6 +853,13 @@ func (s *Service) Introspect(ctx context.Context, app *domain.Application, token
 		if owner.Status != domain.StatusActive || owner.TenantID != app.TenantID || c.Subject != owner.ClientID {
 			return inactive, nil
 		}
+		// The application asking may have been identified from a cached copy of
+		// its tenant, so the status is read from the store here.
+		if ok, err := tenantActive(ctx, s.store, owner.TenantID); err != nil {
+			return nil, err
+		} else if !ok {
+			return inactive, nil
+		}
 		// The token says what it was given; what it may do now is only the
 		// part of that which the application still holds.
 		roles, perms, err := s.machineAuthority(ctx, owner.TenantID, owner.ID)

@@ -135,7 +135,11 @@ up to `CHABI_MEMORY_CACHE_TTL`. Until then it can still, for example:
 - accept a disabled application, or an application of a suspended tenant;
 - accept a client secret that has been rotated, and refuse the new one;
 - use a redirect URI that has been removed, or refuse one that has been added;
-- apply any other old setting of the application.
+- apply any other old setting of the application;
+- accept an application that has been deleted.
+
+A token issued in that window lives its full lifetime: a change does not shorten or
+revoke it. Services that check tokens locally accept it until it expires.
 
 A change made directly in the database can go unnoticed for as long, by every instance.
 So can a change whose request ended in an error and that the database applied later. If
@@ -146,8 +150,10 @@ instances share.
   and failed sign-in counts are never cached. Managing records, checking users' tokens
   and checking the token sent for introspection always use the database. "Not found"
   and errors are not cached.
-- **Each instance keeps at most 10,000 records.** When it is full, a new record replaces
-  another one.
+- **Each instance keeps at most 10,000 records and 64 MiB of them** (fixed). A record
+  over 64 KiB, such as an application with very many redirect URIs, is not kept and is
+  read from the database each time. Expired copies are freed first. When the cache is
+  still full, the copy that expires soonest makes room.
 - **Use one cache at a time.** With Redis, set `CHABI_CACHE_MODE=off` to use the memory
   cache. Redis can still share the rate limit.
 - **After restoring a database backup,** restart every instance.

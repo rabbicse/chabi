@@ -2600,7 +2600,9 @@ paths:
       summary: Rename, suspend or configure a tenant
       description: |
         Root only. Suspending a tenant immediately rejects its applications' credentials and
-        its users' tokens on Chabi's API and through introspection. The policy fields are
+        its users' tokens on Chabi's API and through introspection. With the memory cache
+        (`CHABI_MEMORY_CACHE_TTL`, off by default), other instances may accept the
+        applications' credentials until their copy expires. The policy fields are
         changed at `PATCH /api/v1/tenants/{tenant_id}/policy`; sent here, or at
         `POST /api/v1/tenants`, they answer `400 invalid_json` like any unknown field.
       security: [{ adminKey: [] }]
@@ -2880,7 +2882,10 @@ paths:
       tags: [Applications]
       operationId: rotateApplicationSecret
       summary: Issue a new client secret
-      description: The previous secret stops working immediately. Confidential applications only.
+      description: |
+        The previous secret stops working immediately. With the memory cache
+        (`CHABI_MEMORY_CACHE_TTL`, off by default), other instances may accept it until
+        their copy expires. Confidential applications only.
       security: [{ adminKey: [] }, { userToken: [] }]
       responses:
         "200":
