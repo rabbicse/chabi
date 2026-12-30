@@ -471,14 +471,20 @@ func scanUser(r scanner) (*domain.User, error) {
 	return &u, nil
 }
 
+const insertUser = "INSERT INTO users (" + userCols + ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)"
+
+// userArgs are the arguments of insertUser. values is u.Fields as JSON.
+func userArgs(u *domain.User, values string) []any {
+	return []any{u.ID, u.TenantID, u.Email, u.Name, u.PasswordHash, u.Status, u.EmailVerified, u.FailedLogins,
+		nullMs(u.LockedUntil), nullMs(u.LastLoginAt), ms(u.CreatedAt), ms(u.UpdatedAt), values}
+}
+
 func (s *Store) CreateUser(ctx context.Context, u *domain.User) error {
 	values, err := valuesToJSON(u.Fields)
 	if err != nil {
 		return err
 	}
-	_, err = s.exec(ctx, "INSERT INTO users ("+userCols+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-		u.ID, u.TenantID, u.Email, u.Name, u.PasswordHash, u.Status, u.EmailVerified, u.FailedLogins,
-		nullMs(u.LockedUntil), nullMs(u.LastLoginAt), ms(u.CreatedAt), ms(u.UpdatedAt), values)
+	_, err = s.exec(ctx, insertUser, userArgs(u, values)...)
 	return err
 }
 
