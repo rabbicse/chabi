@@ -12,6 +12,12 @@ of the token string, which algorithms are accepted, which key may verify which
 algorithm (``chabi.jwks``), the types of the claims, and that the token is an access
 token.
 
+Only bearer tokens are accepted. A token that is bound to a client's key (DPoP), which is
+any token with a ``cnf`` claim, is refused with the reason ``cnf``, because the proof that
+must come with it is not checked here. A service that wants such tokens can ask Chabi
+(introspection), which reports the key in ``cnf``; it still has to check the proof itself.
+In Go, Chabi's ``src/guard`` checks it.
+
 A refusal is a ``TokenError``. Its ``str()`` is its code and nothing else; ``reason``
 is one of ``REASONS``, for the server's own records, never a value from the token.
 """
@@ -63,6 +69,7 @@ REASONS: tuple[str, ...] = (
     "nbf",
     "claims",
     "token_use",
+    "cnf",
     "verification",
     "no bearer token",
 )
@@ -93,7 +100,7 @@ _STRING_CLAIMS = (
 _NUMBER_CLAIMS = ("exp", "nbf", "iat", "auth_time")
 _LIST_CLAIMS = ("roles", "permissions", "amr")
 _CLAIM_NAMES = frozenset(
-    _STRING_CLAIMS + _NUMBER_CLAIMS + _LIST_CLAIMS + ("aud", "email_verified")
+    _STRING_CLAIMS + _NUMBER_CLAIMS + _LIST_CLAIMS + ("aud", "email_verified", "cnf")
 )
 
 @dataclass(frozen=True)
@@ -414,6 +421,10 @@ def _claims(
     # client who signed in; it is not a credential for an API.
     if payload.get("token_use") != "access":
         raise _refused("token_use")
+    # Bound to a client's key, and the proof that must come with it is not checked
+    # here. A cnf that names no key, null too, is no bearer token's either.
+    if "cnf" in payload:
+        raise _refused("cnf")
     if expired is not None:
         raise expired
 

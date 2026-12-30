@@ -80,7 +80,15 @@ Without `net/http` middleware, use `v.Authenticate(ctx, headers)` or `v.Verify(c
 - `iss` is your issuer and `aud` holds your application;
 - `exp` is in the future, and `nbf`, when there is one, is not. `Leeway` allows for clocks that
   differ (default 0, at most 300 seconds);
-- `token_use` is `access`. An ID token has the same issuer and audience, and is refused.
+- `token_use` is `access`. An ID token has the same issuer and audience, and is refused;
+- it has no `cnf` claim: see below.
+
+**Tokens bound to a key are refused.** A token with a `cnf` claim belongs to a client that must
+prove its key with every request (DPoP). The verifier does not check such proofs, so it refuses
+the token with `invalid_token` (`Error.Reason()` is `cnf`), also when `cnf` names no key. If your service
+wants these tokens, use [`src/guard`](../../src/guard), which checks the proof. Or ask Chabi with
+`Introspect`: `Raw` has the key's thumbprint in `cnf.jkt`. **`Active` does not mean that a proof
+was checked**; your service has to check it.
 
 | Answer | Code | Meaning |
 |---|---|---|
@@ -124,6 +132,7 @@ protect a Go service.
 | Status | Released with Chabi | New, not independently reviewed, not published yet |
 | A new token while the keys cannot be fetched | 401 `invalid_token` | 503 `identity_unavailable` |
 | A token without `token_use` | Accepted | Refused |
+| A token bound to a key (`cnf`) | Accepted with its DPoP proof | Refused |
 | Keys over plain `http:` | Any URL | Loopback only, unless `AllowInsecureHTTP` |
 | Redirects when fetching keys | Followed | Refused |
 | Audiences | One | One or several |

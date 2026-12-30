@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/rabbicse/chabi/src/internal/access"
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/security"
 	"github.com/rabbicse/chabi/src/internal/service"
@@ -23,6 +24,7 @@ type ctxKey int
 const (
 	ctxRequestID ctxKey = iota
 	ctxClientIP
+	ctxDPoP
 )
 
 var requestIDRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
@@ -50,9 +52,23 @@ func metaFrom(r *http.Request) service.Meta {
 	return m
 }
 
-// callerMeta is the caller's address, user agent and request ID.
+// callerMeta is the caller's address, user agent and request ID, and the
+// request's DPoP proof.
 func callerMeta(r *http.Request) service.Meta {
-	return service.Meta{IP: clientIP(r), UserAgent: r.UserAgent(), RequestID: requestID(r)}
+	d, _ := r.Context().Value(ctxDPoP).(*service.DPoP)
+	return service.Meta{IP: clientIP(r), UserAgent: r.UserAgent(), RequestID: requestID(r), DPoP: d}
+}
+
+// dpop is what the request says about proof of possession. It is built once per
+// request: an object of its own for a second look would make the request's own
+// proof a replay. The URL a proof must name comes from the issuer, never from
+// the Host or a forwarded header, and keeps the path as it was sent: decoded, a
+// %3F would end it early.
+func (a *API) dpop(r *http.Request, requestID string) *service.DPoP {
+	_, scheme := access.Credential(r.Header.Get("Authorization"))
+	d := service.NewDPoP(r.Header.Values("DPoP"), r.Method, a.svc.Issuer()+r.URL.EscapedPath(), scheme)
+	d.RequestID = requestID
+	return d
 }
 
 // resolveIP returns the peer address, or the address appended by the reverse
@@ -105,6 +121,7 @@ func (a *API) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	}
 	ctx := context.WithValue(r.Context(), ctxRequestID, id)
 	ctx = context.WithValue(ctx, ctxClientIP, a.resolveIP(r))
+	ctx = context.WithValue(ctx, ctxDPoP, a.dpop(r, id))
 	r = r.WithContext(ctx)
 
 	w := &statusWriter{ResponseWriter: rw}
@@ -194,14 +211,14 @@ func (a *API) cors(w http.ResponseWriter, r *http.Request) bool {
 	allowed := a.originAllowed(r.Context(), origin)
 	if allowed {
 		w.Header().Set("Access-Control-Allow-Origin", origin)
-		w.Header().Set("Access-Control-Expose-Headers", "X-Request-ID, Retry-After, ETag, Idempotent-Replayed, Deprecation, Sunset, Link, Next-Cursor")
+		w.Header().Set("Access-Control-Expose-Headers", "X-Request-ID, Retry-After, ETag, Idempotent-Replayed, Deprecation, Sunset, Link, Next-Cursor, WWW-Authenticate")
 	}
 	if r.Method != http.MethodOptions || r.Header.Get("Access-Control-Request-Method") == "" {
 		return false
 	}
 	if allowed {
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-ID, If-Match, If-None-Match, Idempotency-Key")
+		w.Header().Set("Access-Control-Allow-Headers", "Authorization, DPoP, Content-Type, X-Request-ID, If-Match, If-None-Match, Idempotency-Key")
 		w.Header().Set("Access-Control-Max-Age", "600")
 	}
 	w.WriteHeader(http.StatusNoContent)

@@ -40,6 +40,29 @@ class AuthServiceStub:
     calling through a proxy), that origin must be one of the application's
     allowed_origins.
 
+    DPoP proofs (RFC 9449), ES256 only; new, not independently reviewed. In
+    every service, a call may carry one proof in the "dpop" metadata entry. It
+    is optional, unless the application has require_dpop or the access token is
+    bound to a key.
+
+    - An RPC that returns tokens binds the access token to the proof's key
+    (token_type "DPoP"), and so the refresh token of a public application,
+    which then needs a proof by the same key. While the entry is present
+    such an RPC never returns a bearer token: a bad proof refuses it.
+    - Send a bound access token as "authorization: DPoP <access_token>", with
+    a proof by the same key whose "ath" is the token's SHA-256 in base64url.
+    This holds wherever these files say "authorization: Bearer". With a
+    bearer token under Bearer the "dpop" entry is ignored.
+    - The proof names the method "POST" ("htm") and, as its URL ("htu"), the
+    server's issuer followed by the full method name, for example
+    "https://id.example.com/chabi.v1.AuthService/Login", whatever address
+    the call went to. No standard covers DPoP over gRPC; this is Chabi's own
+    convention. "iat" may be at most 60 seconds old and 10 seconds ahead.
+    - A proof works for one call: a retry needs a new one.
+
+    A refusal is UNAUTHENTICATED with the reason "invalid_dpop_proof"; "reason"
+    in the error metadata says why.
+
     Every RPC of this service counts against the per-address limit on
     credential requests; a caller over the limit gets RESOURCE_EXHAUSTED with
     the reason "rate_limited".
@@ -177,6 +200,29 @@ class AuthServiceServicer:
     client_id alone; if the call carries an "origin" metadata entry (a browser
     calling through a proxy), that origin must be one of the application's
     allowed_origins.
+
+    DPoP proofs (RFC 9449), ES256 only; new, not independently reviewed. In
+    every service, a call may carry one proof in the "dpop" metadata entry. It
+    is optional, unless the application has require_dpop or the access token is
+    bound to a key.
+
+    - An RPC that returns tokens binds the access token to the proof's key
+    (token_type "DPoP"), and so the refresh token of a public application,
+    which then needs a proof by the same key. While the entry is present
+    such an RPC never returns a bearer token: a bad proof refuses it.
+    - Send a bound access token as "authorization: DPoP <access_token>", with
+    a proof by the same key whose "ath" is the token's SHA-256 in base64url.
+    This holds wherever these files say "authorization: Bearer". With a
+    bearer token under Bearer the "dpop" entry is ignored.
+    - The proof names the method "POST" ("htm") and, as its URL ("htu"), the
+    server's issuer followed by the full method name, for example
+    "https://id.example.com/chabi.v1.AuthService/Login", whatever address
+    the call went to. No standard covers DPoP over gRPC; this is Chabi's own
+    convention. "iat" may be at most 60 seconds old and 10 seconds ahead.
+    - A proof works for one call: a retry needs a new one.
+
+    A refusal is UNAUTHENTICATED with the reason "invalid_dpop_proof"; "reason"
+    in the error metadata says why.
 
     Every RPC of this service counts against the per-address limit on
     credential requests; a caller over the limit gets RESOURCE_EXHAUSTED with
@@ -619,6 +665,29 @@ class AuthService:
     client_id alone; if the call carries an "origin" metadata entry (a browser
     calling through a proxy), that origin must be one of the application's
     allowed_origins.
+
+    DPoP proofs (RFC 9449), ES256 only; new, not independently reviewed. In
+    every service, a call may carry one proof in the "dpop" metadata entry. It
+    is optional, unless the application has require_dpop or the access token is
+    bound to a key.
+
+    - An RPC that returns tokens binds the access token to the proof's key
+    (token_type "DPoP"), and so the refresh token of a public application,
+    which then needs a proof by the same key. While the entry is present
+    such an RPC never returns a bearer token: a bad proof refuses it.
+    - Send a bound access token as "authorization: DPoP <access_token>", with
+    a proof by the same key whose "ath" is the token's SHA-256 in base64url.
+    This holds wherever these files say "authorization: Bearer". With a
+    bearer token under Bearer the "dpop" entry is ignored.
+    - The proof names the method "POST" ("htm") and, as its URL ("htu"), the
+    server's issuer followed by the full method name, for example
+    "https://id.example.com/chabi.v1.AuthService/Login", whatever address
+    the call went to. No standard covers DPoP over gRPC; this is Chabi's own
+    convention. "iat" may be at most 60 seconds old and 10 seconds ahead.
+    - A proof works for one call: a retry needs a new one.
+
+    A refusal is UNAUTHENTICATED with the reason "invalid_dpop_proof"; "reason"
+    in the error metadata says why.
 
     Every RPC of this service counts against the per-address limit on
     credential requests; a caller over the limit gets RESOURCE_EXHAUSTED with

@@ -66,7 +66,15 @@ itself. Both check that:
 - `iss` is your issuer and `aud` holds your application;
 - `exp` is in the future, and `nbf`, when there is one, is not. `leewaySeconds` allows for
   clocks that differ (default 0, at most 300);
-- `token_use` is `access`. An ID token has the same issuer and audience, and is refused.
+- `token_use` is `access`. An ID token has the same issuer and audience, and is refused;
+- it has no `cnf` claim: see below.
+
+**Tokens bound to a key are refused.** A token with a `cnf` claim belongs to a client that must
+prove its key with every request (DPoP). The verifier does not check such proofs, so it refuses
+the token with `invalid_token` (`error.reason` is `cnf`), whatever `cnf` holds. A service that
+wants these tokens can ask Chabi with `introspect`: `raw` has the key's thumbprint in `cnf.jkt`.
+**`active` does not mean that a proof was checked**; your service has to check it. In Go,
+[`src/guard`](../../../src/guard) checks it for you.
 
 | Error | `status` | `code` | Meaning |
 |---|---|---|---|

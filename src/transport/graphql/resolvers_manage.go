@@ -151,13 +151,15 @@ type applicationInput struct {
 	WebauthnRPID           *string
 	WebauthnOrigins        *[]string
 	TrackDevices           *bool
+	RequireDpop            *bool
 }
 
 func (in applicationInput) input() service.ApplicationInput {
 	return service.ApplicationInput{Name: in.Name, Type: in.Type, RedirectURIs: in.RedirectURIs,
 		AllowedOrigins: in.AllowedOrigins, AccessTokenTTL: widen(in.AccessTokenTTLSeconds),
 		RefreshTokenTTL: widen(in.RefreshTokenTTLSeconds), Status: in.Status,
-		WebAuthnRPID: in.WebauthnRPID, WebAuthnOrigins: in.WebauthnOrigins, TrackDevices: in.TrackDevices}
+		WebAuthnRPID: in.WebauthnRPID, WebAuthnOrigins: in.WebauthnOrigins, TrackDevices: in.TrackDevices,
+		RequireDPoP: in.RequireDpop}
 }
 
 func widen(n *int32) *int64 {

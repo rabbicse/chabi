@@ -247,7 +247,38 @@ func (s *Service) exchangeCode(ctx context.Context, app *domain.Application, cod
 	if code == "" {
 		return nil, "", domain.ErrInvalidGrant
 	}
+	// A proof that is missing or does not verify is refused below, unless the
+	// code was used already.
+	proofErr := s.checkIssuance(app, m)
 	now := s.now()
+	redeemable := func(ac *domain.AuthorizationCode) bool {
+		matches := (ac.CodeChallenge == "") == legacy
+		if matches && !legacy {
+			matches = verifyPKCE(verifier, ac.CodeChallenge)
+		}
+		return matches && now.Before(ac.ExpiresAt) && ac.RedirectURI == redirectURI
+	}
+	// Before the code is spent. A used code of this application goes on to
+	// revoke its session whatever the proof: it means the code leaked. A proof
+	// is recorded only for a code this request can redeem, so that a junk one
+	// writes nothing, and a replayed one spends nothing.
+	if proofErr != nil || m.DPoP.Sent() {
+		ac, err := s.store.GetAuthorizationCode(ctx, security.HashToken(code))
+		if err != nil && !errors.Is(err, domain.ErrNotFound) {
+			return nil, "", err
+		}
+		ours := err == nil && ac.ApplicationID == app.ID
+		switch {
+		case proofErr != nil:
+			if !ours || ac.UsedAt == nil {
+				return nil, "", proofErr
+			}
+		case ours && ac.UsedAt == nil && redeemable(ac):
+			if _, err := s.issuanceKey(ctx, app, m, ""); err != nil {
+				return nil, "", err
+			}
+		}
+	}
 	ac, reused, err := s.store.ConsumeAuthorizationCode(ctx, security.HashToken(code), now)
 	if errors.Is(err, domain.ErrNotFound) {
 		return nil, "", domain.ErrInvalidGrant
@@ -264,13 +295,13 @@ func (s *Service) exchangeCode(ctx context.Context, app *domain.Application, cod
 			return nil, "", err
 		}
 		s.audit(ctx, ac.TenantID, "code.reuse_detected", m, ac.UserID, map[string]string{"session_id": ac.SessionID})
+		// The same answer as for a code that does not exist.
+		if proofErr != nil {
+			return nil, "", proofErr
+		}
 		return nil, "", domain.ErrInvalidGrant
 	}
-	proofOK := (ac.CodeChallenge == "") == legacy
-	if proofOK && !legacy {
-		proofOK = verifyPKCE(verifier, ac.CodeChallenge)
-	}
-	if !now.Before(ac.ExpiresAt) || ac.RedirectURI != redirectURI || !proofOK {
+	if !redeemable(ac) {
 		// The code is spent either way; a wrong verifier does not get a second try.
 		_ = s.store.RevokeSession(ctx, ac.SessionID, now)
 		return nil, "", domain.ErrInvalidGrant
@@ -300,7 +331,8 @@ func (s *Service) exchangeCode(ctx context.Context, app *domain.Application, cod
 		return nil, "", err
 	}
 	// The code is spent. If the user's grants have grown too large since it
-	// was issued, its session can never be used, so it is ended.
+	// was issued, or are too large only for a token bound to this request's
+	// key, its session can never be used, so it is ended.
 	refused := func(err error) (*Tokens, string, error) {
 		if errors.Is(err, domain.ErrTokenTooLarge) {
 			s.auditRefusal(ctx, app, u, m, err)
@@ -310,7 +342,7 @@ func (s *Service) exchangeCode(ctx context.Context, app *domain.Application, cod
 		}
 		return nil, "", err
 	}
-	tokens, err := s.issueTokens(ctx, app, u, sess, nil)
+	tokens, err := s.issueTokens(ctx, app, u, sess, m, "", nil)
 	if err != nil {
 		return refused(err)
 	}
@@ -319,7 +351,8 @@ func (s *Service) exchangeCode(ctx context.Context, app *domain.Application, cod
 			return refused(err)
 		}
 	}
-	s.audit(ctx, ac.TenantID, "token.code_exchanged", m, ac.UserID, map[string]string{"session_id": sess.ID})
+	s.audit(ctx, ac.TenantID, "token.code_exchanged", m, ac.UserID,
+		s.bindingMetadata(ctx, map[string]string{"session_id": sess.ID}, m, tokens))
 	return tokens, ac.Scope, nil
 }
 
@@ -328,8 +361,12 @@ func (s *Service) exchangeCode(ctx context.Context, app *domain.Application, cod
 // code, invalid_grant, for every unusable grant, and Chabi gives no hint
 // about which check failed (unknown, expired, replayed, wrong verifier or
 // redirect URI, reused refresh token). Internal errors pass through
-// unchanged so they are logged and masked as usual.
+// unchanged so they are logged and masked as usual. So does a refused DPoP
+// proof, which is about the request and not the grant.
 func GrantError(err error) error {
+	if errors.Is(err, domain.ErrInvalidDPoPProof) {
+		return err
+	}
 	var de *domain.Error
 	// ErrTokenTooLarge is not about the grant, and is only reached with a
 	// good one: hiding it would leave nobody able to tell what to change.
