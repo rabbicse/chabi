@@ -6,6 +6,8 @@ export const messages: Record<string, string> = {
   account_disabled: "This account is disabled.",
   email_not_verified: "Confirm your email address first. We sent you a link.",
   email_taken: "An account with this email already exists. Sign in instead.",
+  // Also the answer to a provider account that is not linked, so it must fit the sign-in page too.
+  sign_up_closed: "Sign-up is closed here. If you have an account, sign in with your email and password; if not, ask an administrator for one.",
   weak_password:
     "Choose a different password: at least 8 characters, not your email, and not one that appears in lists of breached passwords.",
   // The OPAQUE sign-up form checks length and the email only: Chabi never sees the password there.
