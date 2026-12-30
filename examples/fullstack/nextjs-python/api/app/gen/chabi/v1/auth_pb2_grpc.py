@@ -384,8 +384,9 @@ class AuthServiceServicer:
         raise NotImplementedError('Method not implemented!')
 
     def StartExternalLogin(self, request, context):
-        """StartExternalLogin starts a sign-in with Google or GitHub (new, not
-        independently reviewed). provider is "google" or "github"; the provider
+        """StartExternalLogin starts a sign-in with Google, GitHub or a generic
+        OpenID Connect provider of the tenant (new, not independently reviewed).
+        provider is "google", "github" or the generic provider's name; the provider
         sends the browser back to redirect_uri, which must be one of the
         application's redirect URIs, and the application finishes with
         FinishExternalLogin. Without authorize this is the direct flow and the
@@ -395,7 +396,9 @@ class AuthServiceServicer:
         finishes with OAuthService.Authorize, sending external_state and
         external_code. While the server has no CHABI_SOCIAL_KEY it fails with
         NOT_FOUND (reason "not_found"). Error reasons: "provider_not_configured"
-        (ALREADY_EXISTS), "invalid_redirect_uri" (INVALID_ARGUMENT).
+        (ALREADY_EXISTS), "invalid_redirect_uri" (INVALID_ARGUMENT), and
+        "external_sign_in_failed" (UNAUTHENTICATED) when a generic provider's
+        discovery document cannot be read.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -407,7 +410,9 @@ class AuthServiceServicer:
         UNAUTHENTICATED "mfa_required" for a user with MFA (finish with
         LoginMFA). The state works once, whatever the outcome. A provider
         account that is not linked to a user signs up a new user only when the
-        tenant allows it; an existing user is never found by email
+        tenant allows it, and at a generic provider only when the tenant also
+        trusts its verified emails and it says that this one is; an existing user
+        is never found by email
         (PERMISSION_DENIED, "external_account_not_linked"). Every failure at the
         provider is UNAUTHENTICATED "external_sign_in_failed"; an unusable state
         is INVALID_ARGUMENT "invalid_external_state".

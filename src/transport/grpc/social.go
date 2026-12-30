@@ -8,7 +8,9 @@ import (
 	"github.com/rabbicse/chabi/src/transport/grpc/chabipb"
 )
 
-// Social sign-in with Google and GitHub, as REST serves it under
+// Social sign-in with Google, GitHub and the generic OpenID Connect providers
+// a tenant names (new, not independently reviewed; off unless
+// CHABI_SOCIAL_OIDC is set), as REST serves it under
 // /api/v1/auth/external, /api/v1/users/me/external-identities and
 // /api/v1/tenants/{tenant_id}/identity-providers. While CHABI_SOCIAL_KEY is
 // unset, every user RPC here, and external_state and external_code of
@@ -47,7 +49,19 @@ func externalIdentityMsg(x service.ExternalIdentityView) *chabipb.ExternalIdenti
 func identityProviderMsg(v service.IdentityProviderView) *chabipb.IdentityProvider {
 	return &chabipb.IdentityProvider{Provider: v.Provider, ClientId: v.ClientID, ClientSecretSet: v.ClientSecretSet,
 		Enabled: v.Enabled, AllowSignUp: v.AllowSignUp, AllowedDomains: v.AllowedDomains,
-		CreatedAt: timestamp(v.CreatedAt), UpdatedAt: timestamp(v.UpdatedAt), Etag: service.ETag(v)}
+		CreatedAt: timestamp(v.CreatedAt), UpdatedAt: timestamp(v.UpdatedAt), Etag: service.ETag(v),
+		Issuer: v.Issuer, Scopes: v.Scopes, TrustEmailVerified: v.TrustEmailVerified, DisplayName: v.DisplayName,
+		ClaimMapping: &chabipb.IdentityProviderClaims{Email: v.ClaimMapping.Email, EmailVerified: v.ClaimMapping.EmailVerified,
+			Name: v.ClaimMapping.Name}}
+}
+
+// sentList is the list of a request, nil when it was not sent.
+func sentList(l *chabipb.StringList) *[]string {
+	if l == nil {
+		return nil
+	}
+	values := append([]string{}, l.GetValues()...)
+	return &values
 }
 
 // StartExternalLogin starts a sign-in at a provider. Without authorize it is
@@ -156,13 +170,11 @@ func (a *api) SetIdentityProvider(ctx context.Context, req *chabipb.SetIdentityP
 	if err != nil {
 		return nil, err
 	}
-	in := service.IdentityProviderInput{ClientID: req.ClientId, ClientSecret: req.ClientSecret, Enabled: req.Enabled, AllowSignUp: req.AllowSignUp}
-	if d := req.GetAllowedDomains(); d != nil {
-		values := d.GetValues()
-		if values == nil {
-			values = []string{}
-		}
-		in.AllowedDomains = &values
+	in := service.IdentityProviderInput{ClientID: req.ClientId, ClientSecret: req.ClientSecret, Enabled: req.Enabled, AllowSignUp: req.AllowSignUp,
+		AllowedDomains: sentList(req.GetAllowedDomains()), Issuer: req.Issuer, Scopes: sentList(req.GetScopes()),
+		TrustEmailVerified: req.TrustEmailVerified, DisplayName: req.DisplayName}
+	if c := req.GetClaimMapping(); c != nil {
+		in.ClaimMapping = &domain.ClaimMapping{Email: c.GetEmail(), EmailVerified: c.GetEmailVerified(), Name: c.GetName()}
 	}
 	if _, err := (condition{IfMatch: req.IfMatch, IfNoneMatch: req.IfNoneMatch}).apply(&m); err != nil {
 		return nil, err

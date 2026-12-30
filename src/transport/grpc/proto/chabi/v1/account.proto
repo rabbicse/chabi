@@ -115,9 +115,10 @@ service AccountService {
   // CHABI_PASSKEYS is set.
   rpc RemovePasskey(RemovePasskeyRequest) returns (RemovePasskeyResponse);
 
-  // Provider accounts (Google, GitHub) linked to the caller (new, not
-  // independently reviewed). While the server has no CHABI_SOCIAL_KEY, these
-  // four RPCs fail with NOT_FOUND (reason "not_found") whatever the request.
+  // Provider accounts (Google, GitHub, generic providers) linked to the
+  // caller (new, not independently reviewed). While the server has no
+  // CHABI_SOCIAL_KEY, these four RPCs fail with NOT_FOUND (reason
+  // "not_found") whatever the request.
 
   // ListMyExternalIdentities lists the provider accounts the caller has linked.
   rpc ListMyExternalIdentities(ListMyExternalIdentitiesRequest) returns (ListMyExternalIdentitiesResponse);
@@ -386,7 +387,7 @@ message ListMyExternalIdentitiesResponse {
 }
 
 message StartExternalLinkRequest {
-  // "google" or "github".
+  // "google", "github", or the name of a generic provider of the tenant.
   string provider = 1;
   // Where the provider sends the browser back to; one of the application's
   // redirect URIs.

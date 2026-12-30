@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net"
 	"strings"
@@ -53,6 +54,8 @@ type harness struct {
 	conn *grpc.ClientConn
 	seen map[string][]string // by kind, OPAQUE values that must never be logged or audited
 
+	answers *logBuffer // every answer, message or error
+
 	auth     chabipb.AuthServiceClient
 	oauth    chabipb.OAuthServiceClient
 	account  chabipb.AccountServiceClient
@@ -96,13 +99,19 @@ func newHarness(t *testing.T, mod func(*setup)) *harness {
 // connect opens a client connection and the stubs of every service.
 func connect(t *testing.T, env *testutil.Env, logs *logBuffer, target string, opts ...grpc.DialOption) *harness {
 	t.Helper()
-	conn, err := grpc.NewClient(target, append(opts, grpc.WithTransportCredentials(insecure.NewCredentials()))...)
+	answers := &logBuffer{}
+	record := func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoke grpc.UnaryInvoker, o ...grpc.CallOption) error {
+		err := invoke(ctx, method, req, reply, cc, o...)
+		fmt.Fprintln(answers, method, reply, status.Convert(err).Proto())
+		return err
+	}
+	conn, err := grpc.NewClient(target, append(opts, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithChainUnaryInterceptor(record))...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { conn.Close() })
 	return &harness{
-		t: t, env: env, logs: logs, conn: conn, seen: map[string][]string{},
+		t: t, env: env, logs: logs, conn: conn, seen: map[string][]string{}, answers: answers,
 		auth: chabipb.NewAuthServiceClient(conn), oauth: chabipb.NewOAuthServiceClient(conn),
 		account: chabipb.NewAccountServiceClient(conn), tenants: chabipb.NewTenantServiceClient(conn),
 		apps: chabipb.NewApplicationServiceClient(conn), users: chabipb.NewUserServiceClient(conn),

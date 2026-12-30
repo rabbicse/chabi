@@ -370,9 +370,10 @@ class AccountServiceServicer:
         raise NotImplementedError('Method not implemented!')
 
     def ListMyExternalIdentities(self, request, context):
-        """Provider accounts (Google, GitHub) linked to the caller (new, not
-        independently reviewed). While the server has no CHABI_SOCIAL_KEY, these
-        four RPCs fail with NOT_FOUND (reason "not_found") whatever the request.
+        """Provider accounts (Google, GitHub, generic providers) linked to the
+        caller (new, not independently reviewed). While the server has no
+        CHABI_SOCIAL_KEY, these four RPCs fail with NOT_FOUND (reason
+        "not_found") whatever the request.
 
         ListMyExternalIdentities lists the provider accounts the caller has linked.
         """

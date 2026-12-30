@@ -2079,7 +2079,7 @@ type StartExternalLinkRequest struct {
 	sizeCache     protoimpl.SizeCache
 	unknownFields protoimpl.UnknownFields
 
-	// "google" or "github".
+	// "google", "github", or the name of a generic provider of the tenant.
 	Provider string `protobuf:"bytes,1,opt,name=provider,proto3" json:"provider,omitempty"`
 	// Where the provider sends the browser back to; one of the application's
 	// redirect URIs.
