@@ -185,8 +185,10 @@ func (v *fieldValues) UnmarshalGraphQL(input any) error {
 }
 
 // rawValue is the JSON of a value. Every number of a variable is a float64 here,
-// so 1.0 is written as 1. One beyond the range of an integer field may have been
-// rounded, but not into that range: the service refuses it.
+// and so is a decimal in a literal. 1.0 is written as 1, and a decimal whose
+// fraction a float64 cannot hold as the whole number it was rounded to. A whole
+// number beyond the range of an integer field is never rounded into that range:
+// the service refuses it.
 func rawValue(v any) (json.RawMessage, error) {
 	if s, ok := v.(string); ok && !utf8.ValidString(s) {
 		// json.Marshal would replace the wrong bytes; the service refuses them.

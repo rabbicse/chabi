@@ -50,11 +50,14 @@ Values of user fields: a JSON object whose keys are the names of the fields and
 whose values are strings, whole numbers or booleans. A number has all its digits,
 up to 9007199254740991, so read it with a type that keeps them.
 As an argument: null as the value of a name clears that field, a name that is not
-there is left alone, and null or {} as a whole changes nothing. A number in a
-variable cannot be told from the same number with a decimal point: 1.0 is 1. A
-variable inside the object that the request does not set counts as null: to leave
-a field alone, leave its name out, or send the object as one variable. A value
-that is refused fails with validation_failed on fields.<name>.
+there is left alone, and null or {} as a whole changes nothing. A decimal whose
+fraction is zero, or too small for a 64-bit float, counts as the whole number:
+1.0 is 1, and 9007199254740991.4 is 9007199254740991. A variable inside the object
+that the request does not set counts as null: to leave a field alone, leave its
+name out, or send the object as one variable.
+A value that is refused fails with validation_failed on fields.<name>, or on
+fields when a name is not valid or the values are too long in all. What is not an
+object, and a number in the document that is out of range, is invalid_query.
 """
 scalar UserFields
 

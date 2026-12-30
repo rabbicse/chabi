@@ -297,8 +297,8 @@ func TestGraphQLFieldNumbers(t *testing.T) {
 		sent, want string // want is "" when it is refused
 	}{
 		{"9007199254740991", "9007199254740991"}, {"-9007199254740991", "-9007199254740991"}, {"0", "0"}, {"-7", "-7"}, {"2147483648", "2147483648"},
-		{"1.0", "1"}, {"-0.0", "0"}, {"1e3", "1000"},
-		{"9007199254740992", ""}, {"9007199254740993", ""}, {"-9007199254740992", ""}, {"1.5", ""}, {"1e300", ""}, {"9223372036854775807", ""},
+		{"1.0", "1"}, {"-0.0", "0"}, {"1e3", "1000"}, {"9007199254740991.4", "9007199254740991"},
+		{"9007199254740992", ""}, {"9007199254740993", ""}, {"-9007199254740992", ""}, {"9007199254740991.5", ""}, {"1.5", ""}, {"1e300", ""}, {"9223372036854775807", ""},
 		{`"1204"`, ""}, {"true", ""}, {"[8812088120881]", ""}, {`{"n": 8812088120881}`, ""},
 	} {
 		literal := strings.Replace(c.sent, `"n"`, "n", 1)
@@ -545,36 +545,109 @@ func TestGraphQLTokenFields(t *testing.T) {
 	}
 }
 
-// Only a damaged database has such a value. The answer is an error without it,
-// the log does not have it, and the server goes on.
+// Only a damaged database has such a value. Whoever would read it gets an
+// internal error and a list leaves it out; neither the answer nor the log has
+// any part of it, and the server goes on.
 func TestGraphQLDamagedFieldValue(t *testing.T) {
-	// The log can have the first character, which the JSON package quotes.
-	const damaged = `Zebra-CANARY`
-	h, tid, _, uid, access := fieldsHarness(t)
-	team := ""
-	fields, err := h.env.Store.ListUserFields(context.Background(), tid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, f := range fields {
-		if f.Name == "team" {
-			team = f.ID
-		}
-	}
-	h.setFields(tid, uid, map[string]json.RawMessage{team: json.RawMessage(damaged)})
-	for _, r := range []result{
-		h.gql(access, `{ me { fields } }`, nil),
-		h.gql(adminKey, `query($t: ID!, $u: ID!) { user(tenantId: $t, id: $u) { fields } }`, M{"t": tid, "u": uid}),
+	const (
+		login = ` { tokens { accessToken } user { fields } }`
+		user  = `query($t: ID!, $u: ID!) { user(tenantId: $t, id: $u) { fields } }`
+		users = `query($t: ID!) { users(tenantId: $t) { items { id fields } } }`
+	)
+	for _, c := range []struct {
+		damaged string
+		parts   []string // 'Z' is how the JSON package quotes a character
+	}{
+		{`Zebra-GIRAFFE`, []string{"Zebra", "GIRAFFE", "'Z'"}},
+		{`8812088120881.5`, []string{"8812088120881"}},
+		{`null`, nil},
+		{`{"Zebra":"GIRAFFE"}`, []string{"Zebra", "GIRAFFE"}},
 	} {
-		h.fails(r, "internal_error")
-		if strings.Contains(r.Raw, damaged[1:]) {
-			t.Errorf("the answer has the value: %s", r.Raw)
+		// damage puts the value into one field and a good one into the other. The
+		// function it returns checks the log since then, and the answers.
+		damage := func(t *testing.T, e *exitEnv, name string) (check func(answers map[string]result)) {
+			t.Helper()
+			ids, values := map[string]string{}, map[string]json.RawMessage{}
+			for _, f := range e.ok(e.admin(listUserFields, M{})).at("userFields").([]any) {
+				ids[f.(M)["name"].(string)] = f.(M)["id"].(string)
+			}
+			for n, v := range allValues {
+				values[ids[n]] = json.RawMessage(`"` + v.(string) + `"`)
+			}
+			values[ids[name]] = json.RawMessage(c.damaged)
+			e.setFields(e.tenantID, e.userID, values)
+			before := len(e.logs.String())
+			return func(answers map[string]result) {
+				t.Helper()
+				logs := e.logs.String()[before:]
+				for _, part := range c.parts {
+					if strings.Contains(logs, part) {
+						t.Errorf("the log has %s", part)
+					}
+					for how, r := range answers {
+						if strings.Contains(r.Raw+decodedTokens(t, r), part) {
+							t.Errorf("%s: the answer has %s: %s", how, part, r.Raw)
+						}
+					}
+				}
+				if !strings.Contains(logs, e.userID) || !strings.Contains(logs, ids[name]) {
+					t.Errorf("the log does not name the user and the field: %s", logs)
+				}
+			}
 		}
+		refused := func(t *testing.T, answers map[string]result) {
+			t.Helper()
+			for how, r := range answers {
+				if len(r.Errors) != 1 || r.Errors[0].Extensions.Code != "internal_error" {
+					t.Errorf("%s: got %s, want internal_error", how, r.Raw)
+				}
+			}
+		}
+		// listed wants the user on the page, with the good value only.
+		listed := func(t *testing.T, e *exitEnv, good string) result {
+			t.Helper()
+			r := e.ok(e.admin(users, M{}))
+			if !strings.Contains(r.Raw, `"id":"`+e.userID+`","fields":{`+good+`}`) {
+				t.Errorf("users: want only %s: %s", good, r.Raw)
+			}
+			return r
+		}
+
+		t.Run("visible "+c.damaged, func(t *testing.T) {
+			e := newExitEnv(t)
+			check := damage(t, e, visibleName)
+			answers := map[string]result{
+				"me":       e.gql(e.access, `{ me { fields } }`, nil),
+				"updateMe": e.gql(e.access, `mutation { updateMe(name: "x") { fields } }`, nil),
+				"userinfo": e.gql(e.access, `{ userinfo { fields } }`, nil),
+				"login":    e.signIn(login),
+				"refresh":  e.gql(e.client, `mutation($rt: String!) { refresh(refreshToken: $rt) { accessToken } }`, M{"rt": e.refresh}),
+				"user":     e.admin(user, M{"u": e.userID}),
+				"updateUser with ifMatch": e.admin(`mutation($t: ID!, $u: ID!) { updateUser(tenantId: $t, id: $u, name: "x", ifMatch: "\"x\"") { fields } }`,
+					M{"u": e.userID}),
+			}
+			refused(t, answers)
+			answers["users"] = listed(t, e, hiddenPair)
+			check(answers)
+			// New values repair the user.
+			e.fill(e.userID)
+			e.ok(e.signIn(login))
+		})
+		t.Run("hidden "+c.damaged, func(t *testing.T) {
+			e := newExitEnv(t)
+			check := damage(t, e, hiddenName)
+			own := map[string]result{"me": e.gql(e.access, `{ me { fields } }`, nil), "login": e.signIn(login)}
+			for how, r := range own {
+				if e.ok(r); !strings.Contains(r.Raw, `"fields":{`+visiblePair+`}`) {
+					t.Errorf("%s: want the visible value only: %s", how, r.Raw)
+				}
+			}
+			read := map[string]result{"user": e.admin(user, M{"u": e.userID})}
+			refused(t, read)
+			own["user"], own["users"] = read["user"], listed(t, e, visiblePair)
+			check(own)
+		})
 	}
-	if logs := h.logs.String(); !strings.Contains(logs, "/graphql") || strings.Contains(logs, damaged[1:]) {
-		t.Errorf("no log, or the value is in it: %s", logs)
-	}
-	h.ok(h.gql(adminKey, listUserFields, M{"t": tid}))
 }
 
 // One request cannot read the sign-up list without limit, under many aliases.
