@@ -27,14 +27,17 @@ from .pkce import Pkce, same_string
 from .types import (
     Authorization,
     DeviceGrant,
+    FieldValue,
     Forwarded,
     Group,
     Introspection,
     Profile,
     Role,
+    SignUpField,
     Tokens,
     TotpSetup,
     User,
+    field_values,
 )
 
 _T = TypeVar("_T")
@@ -51,6 +54,8 @@ _REFRESH = ("POST", "/api/v1/auth/refresh")
 _LOGOUT = ("POST", "/api/v1/auth/logout")
 _INTROSPECT = ("POST", "/api/v1/auth/introspect")
 _PROFILE = ("GET", "/api/v1/users/me")
+_UPDATE_PROFILE = ("PATCH", "/api/v1/users/me")
+_SIGN_UP_FIELDS = ("GET", "/api/v1/auth/sign-up-fields")
 _AUTHORIZE = ("POST", "/api/v1/oauth/authorize")
 _TOKEN = ("POST", "/api/v1/oauth/token")
 
@@ -77,6 +82,8 @@ ROUTES: tuple[tuple[str, str], ...] = (
     _LOGOUT,
     _INTROSPECT,
     _PROFILE,
+    _UPDATE_PROFILE,
+    _SIGN_UP_FIELDS,
     _AUTHORIZE,
     _TOKEN,
     CREATE_GROUP,
@@ -106,6 +113,9 @@ _OWN_AGENT = f"chabi-sdk-python/{__version__}"
 _MAX_AGENT = 512
 
 _METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
+
+# The names a field can have. Any other one is sent for Chabi to refuse, and is in no error here.
+_FIELD_NAME = re.compile(r"[a-z][a-z0-9_]{0,39}")
 
 # Chabi's integers are 64 bits wide; a longer one would not fit the float of a time.
 _MAX_COUNT = (1 << 63) - 1
@@ -137,6 +147,27 @@ def _put_flag(body: dict[str, Any], name: str, value: object) -> None:
     if not isinstance(value, bool):
         raise TypeError(f"{name} must be True or False")
     body[name] = value
+
+
+def _put_fields(body: dict[str, Any], fields: object) -> None:
+    """The values of custom fields. ``None`` as a value stays: it removes the one the user has.
+
+    Whether Chabi knows a name, and what a value may be, is Chabi's to say. Only what cannot be
+    sent exactly is refused here: a ``float`` above all, also one that is whole.
+    """
+    if fields is None:
+        return
+    if not isinstance(fields, Mapping):
+        raise TypeError("fields must be a mapping from the names of fields to values")
+    values: dict[str, FieldValue | None] = {}
+    for name, value in fields.items():
+        if not isinstance(name, str):
+            raise TypeError("the name of a field must be a string")
+        if value is not None and not isinstance(value, (str, int)):  # a bool is an int
+            member = f"fields.{name}" if _FIELD_NAME.fullmatch(name) else "a value in fields"
+            raise TypeError(f"{member} must be a string, a whole number (int), True, False or None")
+        values[name] = value
+    body["fields"] = values
 
 
 _CLIENT_SECRET = frozenset({"client_secret", "clientsecret"})
@@ -248,9 +279,16 @@ def _post(identify: Identify, route: tuple[str, str], body: dict[str, Any]) -> R
     return build(*route, body=identified, authorization=authorization)
 
 
-def build_register(identify: Identify, email: str, password: str, name: str | None = None) -> Request:
+def build_register(
+    identify: Identify,
+    email: str,
+    password: str,
+    name: str | None = None,
+    fields: Mapping[str, FieldValue | None] | None = None,
+) -> Request:
     body: dict[str, Any] = {"email": need(email, "email"), "password": need(password, "password")}
     _put_text(body, "name", name)
+    _put_fields(body, fields)
     return _post(identify, _REGISTER, body)
 
 
@@ -307,6 +345,24 @@ def build_introspect(identify: Identify, token: str) -> Request:
 
 def build_profile(access_token: str) -> Request:
     return build(*_PROFILE, bearer=need(access_token, "access_token"))
+
+
+def build_update_profile(
+    access_token: str, name: str | None = None, fields: Mapping[str, FieldValue | None] | None = None
+) -> Request:
+    body: dict[str, Any] = {}
+    _put_text(body, "name", name)
+    _put_fields(body, fields)
+    return build(*_UPDATE_PROFILE, body=body, bearer=need(access_token, "access_token"))
+
+
+def build_sign_up_fields(identify: Identify) -> Request:
+    """The one GET that says which application asks: a public one in the query, a confidential one as always."""
+    query, authorization = identify({})
+    method, path = _SIGN_UP_FIELDS
+    return build(
+        method, f"{path}?{urllib.parse.urlencode(query)}" if query else path, authorization=authorization
+    )
 
 
 def build_authorize(
@@ -534,6 +590,10 @@ def read_profile(response: Response) -> Profile:
     return to_profile(read(response))
 
 
+def read_sign_up_fields(response: Response) -> list[SignUpField]:
+    return _list(read(response), "the list of fields", to_sign_up_field)
+
+
 def read_authorize(response: Response, state: str, issuer: str) -> Authorization:
     """The authorization, when it answers the request that ``state`` was sent with.
 
@@ -657,6 +717,20 @@ def _texts(raw: Mapping[str, Any], name: str) -> tuple[str, ...]:
     return tuple(value)
 
 
+def _flag(raw: Mapping[str, Any], name: str) -> bool:
+    value = raw.get(name)
+    if not isinstance(value, bool):
+        raise _invalid(name)
+    return value
+
+
+def _fields(raw: Mapping[str, Any]) -> dict[str, FieldValue]:
+    values = field_values(raw.get("fields"))
+    if values is None:
+        raise _invalid("fields")
+    return values
+
+
 def _device(raw: Mapping[str, Any]) -> DeviceGrant | None:
     if raw.get("device") is None:
         return None
@@ -671,6 +745,7 @@ def to_user(answer: Any) -> User:
         email=_text(raw, "email"),
         name=_optional_text(raw, "name") or "",
         email_verified=raw.get("email_verified") is True,
+        fields=_fields(raw),
         raw=raw,
     )
 
@@ -708,6 +783,19 @@ def to_role(answer: Any) -> Role:
     )
 
 
+def to_sign_up_field(answer: Any) -> SignUpField:
+    raw = _object(answer, "the field")
+    return SignUpField(
+        name=_text(raw, "name"),
+        label=_text(raw, "label"),
+        type=_text(raw, "type"),
+        options=_texts(raw, "options"),
+        max_length=_count(raw, "max_length"),
+        required_at_sign_up=_flag(raw, "required_at_sign_up"),
+        raw=raw,
+    )
+
+
 def to_profile(answer: Any) -> Profile:
     user = to_user(answer)
     return Profile(
@@ -715,6 +803,7 @@ def to_profile(answer: Any) -> Profile:
         email=user.email,
         name=user.name,
         email_verified=user.email_verified,
+        fields=user.fields,
         raw=user.raw,
         roles=_texts(user.raw, "roles"),
         permissions=_texts(user.raw, "permissions"),
@@ -763,11 +852,8 @@ def to_authorization(answer: Any) -> Authorization:
 
 def to_introspection(answer: Any) -> Introspection:
     raw = _object(answer, "the introspection")
-    active = raw.get("active")
-    if not isinstance(active, bool):
-        raise _invalid("active")
     return Introspection(
-        active=active,
+        active=_flag(raw, "active"),
         sub=_optional_text(raw, "sub"),
         tid=_optional_text(raw, "tid"),
         client_id=_optional_text(raw, "client_id"),

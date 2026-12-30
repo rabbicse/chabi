@@ -38,7 +38,8 @@ _CLIENT = ("client_id", "client_secret")
 _DEVICE = ("device_token", "remember_device")
 # The members each JSON route knows. Chabi refuses any other one.
 _MEMBERS = {
-    "/api/v1/auth/register": (*_CLIENT, "email", "password", "name"),
+    "/api/v1/auth/register": (*_CLIENT, "email", "password", "name", "fields"),
+    "/api/v1/users/me": ("name", "fields"),
     "/api/v1/auth/login": (*_CLIENT, "email", "password", "device_token"),
     "/api/v1/auth/login/mfa": (*_CLIENT, "mfa_token", "mfa_code", "enrollment_token", *_DEVICE),
     "/api/v1/auth/login/mfa/enroll": (*_CLIENT, "enrollment_token"),
@@ -65,7 +66,28 @@ _MEMBERS = {
         *_DEVICE,
     ),
 }
-_MEMBER_TYPES = {"remember_device": bool, "max_age": int}
+_MEMBER_TYPES = {"remember_device": bool, "max_age": int, "fields": dict}
+
+SIGN_UP_FIELDS: list[dict[str, Any]] = [
+    {
+        "name": "team",
+        "label": "Team",
+        "type": "string",
+        "options": ["Research", "Sales"],
+        "max_length": 200,
+        "required_at_sign_up": True,
+        "color": "blue",  # which the SDK does not know
+    },
+    {
+        "name": "seats",
+        "label": "Seats",
+        "type": "integer",
+        "options": [],
+        "max_length": 0,
+        "required_at_sign_up": False,
+    },
+]
+"""What a sign-up form asks for. The fake takes a value for any other name too."""
 
 
 def published_kid(kid: str, alg: str) -> str:
@@ -266,6 +288,7 @@ class FakeChabi:
                 "enroll": enroll,
                 "roles": list(roles),
                 "permissions": list(permissions),
+                "fields": {},
             }
             return user_id
 
@@ -505,6 +528,12 @@ class FakeChabi:
         with self._lock:
             if path == "/api/v1/users/me" and method == "GET":
                 return self._me(headers)
+            if path == "/api/v1/users/me" and method == "PATCH":
+                return self._update_me(headers, _json(path, headers, body))
+            if path == "/api/v1/auth/sign-up-fields" and method == "GET":
+                # A secret in the query is not read.
+                self._client(headers, {"client_id": query.get("client_id")})
+                return _Answer(200, {"data": SIGN_UP_FIELDS})
             if method != "POST":
                 raise _error(404, "not_found", "no such route")
             if path == "/api/v1/oauth/token":
@@ -583,7 +612,9 @@ class FakeChabi:
             raise _error(400, "validation_failed", "invalid input", {"email": "must be an email address"})
         if email in self._users:
             raise _error(409, "email_taken", "that email address is already registered")
+        values = _fields({}, body)
         self.add_user(email, password, name=str(body.get("name") or ""), email_verified=False)
+        self._users[email]["fields"] = values
         return _Answer(201, {"data": _public(self._users[email])})
 
     def _confirm_email(self, body: dict[str, Any]) -> _Answer:
@@ -770,6 +801,13 @@ class FakeChabi:
             {"data": {**_public(user), "roles": user["roles"], "permissions": user["permissions"]}},
         )
 
+    def _update_me(self, headers: dict[str, str], body: dict[str, Any]) -> _Answer:
+        answer = self._me(headers)  # refuses who is not signed in
+        user = self._users[answer.payload["data"]["email"]]
+        user["fields"] = _fields(user["fields"], body)
+        user["name"] = body.get("name", user["name"])
+        return self._me(headers)
+
     def _authorize(self, headers: dict[str, str], body: dict[str, Any]) -> _Answer:
         # The application is the client_id of the body: this route reads no Authorization header.
         if body.get("client_id") != self.client_id:
@@ -915,12 +953,22 @@ def _json(path: str, headers: dict[str, str], body: bytes) -> dict[str, Any]:
     return known
 
 
+def _fields(stored: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
+    """The values of a user after a request: null removes one, and an absent one stays."""
+    values = {**stored, **(body.get("fields") or {})}
+    for name, value in values.items():
+        if value is not None and type(value) not in (str, int, bool):
+            raise _error(400, "validation_failed", "invalid input", {f"fields.{name}": "has the wrong type"})
+    return {name: value for name, value in values.items() if value is not None}
+
+
 def _public(user: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": user["id"],
         "email": user["email"],
         "name": user["name"],
         "email_verified": user["email_verified"],
+        "fields": dict(user["fields"]),
         "status": "active",
     }
 

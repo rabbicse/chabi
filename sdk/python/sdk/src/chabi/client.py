@@ -19,7 +19,19 @@ from ._http import BaseUrl, Transport, UrllibTransport, exchange
 from ._wire import Request, Response, add_headers
 from .pkce import Pkce, create_pkce, random_token
 from .session import Session, TokenStore
-from .types import Authorization, Forwarded, Group, Introspection, Profile, Role, Tokens, TotpSetup, User
+from .types import (
+    Authorization,
+    FieldValue,
+    Forwarded,
+    Group,
+    Introspection,
+    Profile,
+    Role,
+    SignUpField,
+    Tokens,
+    TotpSetup,
+    User,
+)
 
 __all__ = ["ConfidentialClient", "PublicClient"]
 
@@ -155,9 +167,22 @@ class PublicClient(PublicRules):
     def _send(self, request: Request) -> Response:
         return exchange(self._transport, request)
 
-    def register(self, email: str, password: str, name: str | None = None) -> User:
-        """Makes an account."""
-        return _ops.read_register(self._send(_ops.build_register(self._identify, email, password, name)))
+    def register(
+        self,
+        email: str,
+        password: str,
+        name: str | None = None,
+        *,
+        fields: Mapping[str, FieldValue | None] | None = None,
+    ) -> User:
+        """Makes an account.
+
+        ``fields`` has values of custom fields by the name of the field, each a string, a whole
+        number (``int``) or a ``bool``: see ``sign_up_fields``. A ``float`` is a ``TypeError``,
+        also one that is whole; Chabi checks the rest (``validation_failed``, with the field in
+        ``details``).
+        """
+        return _ops.read_register(self._send(_ops.build_register(self._identify, email, password, name, fields)))
 
     def login(self, email: str, password: str, *, device_token: str | None = None) -> Tokens:
         """Signs a user in. Raises ``MfaRequiredError`` for a user with MFA: finish with ``login_mfa``.
@@ -224,6 +249,26 @@ class PublicClient(PublicRules):
     def profile(self, access_token: str) -> Profile:
         """The user of an access token, with roles and permissions."""
         return _ops.read_profile(self._send(_ops.build_profile(access_token)))
+
+    def update_profile(
+        self,
+        access_token: str,
+        *,
+        name: str | None = None,
+        fields: Mapping[str, FieldValue | None] | None = None,
+    ) -> Profile:
+        """Changes the display name and the custom fields of the user of an access token.
+
+        What is not given stays as it is. ``None`` for a value of ``fields`` removes it. A user
+        can set the fields whose ``edit`` is ``user``: any other name is refused as one that
+        does not exist. The result is the profile after the update.
+        """
+        request = _ops.build_update_profile(access_token, name, fields)
+        return _ops.read_profile(self._send(request))
+
+    def sign_up_fields(self) -> list[SignUpField]:
+        """The custom fields that users fill in themselves, the oldest first: what a sign-up form asks for."""
+        return _ops.read_sign_up_fields(self._send(_ops.build_sign_up_fields(self._identify)))
 
     def authorize(
         self,
@@ -375,7 +420,7 @@ class ConfidentialClient(ConfidentialRules):
     options are those of ``PublicClient``, and ``client_secret``: take it from the server's
     configuration, never from code. The program that has it must not leave the server.
 
-    The client ID and the secret go as HTTP Basic with every call but ``profile``,
+    The client ID and the secret go as HTTP Basic with every call but ``profile``, ``update_profile``,
     ``authorize`` and those for groups. With ``request`` they go only with a POST, not with
     ``bearer`` or ``identify=False``, and never to ``/api/v1/oauth/authorize``.
     The secret goes nowhere else, and ``repr()`` does not show it; ``vars()`` does, as of
@@ -419,10 +464,22 @@ class ConfidentialClient(ConfidentialRules):
         return exchange(self._transport, self._made_for(request, forwarded))
 
     def register(
-        self, email: str, password: str, name: str | None = None, *, forwarded: Forwarded | None = None
+        self,
+        email: str,
+        password: str,
+        name: str | None = None,
+        *,
+        fields: Mapping[str, FieldValue | None] | None = None,
+        forwarded: Forwarded | None = None,
     ) -> User:
-        """Makes an account."""
-        request = _ops.build_register(self._identify, email, password, name)
+        """Makes an account.
+
+        ``fields`` has values of custom fields by the name of the field, each a string, a whole
+        number (``int``) or a ``bool``: see ``sign_up_fields``. A ``float`` is a ``TypeError``,
+        also one that is whole; Chabi checks the rest (``validation_failed``, with the field in
+        ``details``).
+        """
+        request = _ops.build_register(self._identify, email, password, name, fields)
         return _ops.read_register(self._send(request, forwarded))
 
     def login(
@@ -499,6 +556,27 @@ class ConfidentialClient(ConfidentialRules):
     def profile(self, access_token: str, *, forwarded: Forwarded | None = None) -> Profile:
         """The user of an access token, with roles and permissions."""
         return _ops.read_profile(self._send(_ops.build_profile(access_token), forwarded))
+
+    def update_profile(
+        self,
+        access_token: str,
+        *,
+        name: str | None = None,
+        fields: Mapping[str, FieldValue | None] | None = None,
+        forwarded: Forwarded | None = None,
+    ) -> Profile:
+        """Changes the display name and the custom fields of the user of an access token.
+
+        What is not given stays as it is. ``None`` for a value of ``fields`` removes it. A user
+        can set the fields whose ``edit`` is ``user``: any other name is refused as one that
+        does not exist. The result is the profile after the update.
+        """
+        request = _ops.build_update_profile(access_token, name, fields)
+        return _ops.read_profile(self._send(request, forwarded))
+
+    def sign_up_fields(self, *, forwarded: Forwarded | None = None) -> list[SignUpField]:
+        """The custom fields that users fill in themselves, the oldest first: what a sign-up form asks for."""
+        return _ops.read_sign_up_fields(self._send(_ops.build_sign_up_fields(self._identify), forwarded))
 
     def authorize(
         self,

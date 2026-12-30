@@ -123,18 +123,26 @@ def _in_query(query: str) -> list[str]:
 def _in_json(text: str) -> list[str]:
     try:
         # A number is taken as it is written.
-        left: list[Any] = [json.loads(text, parse_int=str, parse_float=str)]
+        whole = json.loads(text, parse_int=str, parse_float=str)
     except (ValueError, RecursionError):
         return [text]
     found: list[str] = []
+    # Each with whether it is in ``fields``, the values of custom fields: a field can be called
+    # ``name`` or ``description`` too, and its value is not public for that.
+    left: list[tuple[Any, bool]] = [(whole, False)]
     while left:  # and not a function that calls itself: a body can be nested deeply
-        value = left.pop()
+        value, custom = left.pop()
         if isinstance(value, str):
             found.append(value)
         elif isinstance(value, list):
-            left += value
+            left += [(member, custom) for member in value]
         elif isinstance(value, dict):
-            left += [member for name, member in value.items() if name not in _PUBLIC]
+            for name, member in value.items():
+                if custom and isinstance(member, bool):
+                    # A value like any other, although "true" is in many a harmless message.
+                    found.append(json.dumps(member))
+                elif custom or name not in _PUBLIC:
+                    left.append((member, custom or name.casefold() == "fields"))
     return found
 
 

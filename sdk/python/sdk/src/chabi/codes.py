@@ -41,6 +41,8 @@ class Codes:
     GROUP_LIMIT_REACHED = "group_limit_reached"
     GROUP_ROLE_LIMIT_REACHED = "group_role_limit_reached"
     USER_GROUP_LIMIT_REACHED = "user_group_limit_reached"
+    USER_FIELD_LIMIT_REACHED = "user_field_limit_reached"
+    USER_FIELD_IN_TOKEN = "user_field_in_token"
     ACCOUNT_LOCKED = "account_locked"
     RATE_LIMITED = "rate_limited"
     INVALID_GRANT = "invalid_grant"

@@ -13,6 +13,7 @@ import threading
 import time
 import unittest
 import urllib.parse
+from typing import Any
 
 from chabi import (
     ChabiApiError,
@@ -363,3 +364,49 @@ class LiveTests(unittest.TestCase):
         refreshed = session.access_token(rejected=session.access_token())
         self.assertEqual(client.profile(refreshed).email, email)
         session.sign_out()
+
+    def test_live_custom_fields_from_the_form_to_the_token(self) -> None:
+        admin, key = self.client, self.env["CHABI_ADMIN_KEY"]
+        slug = f"sdk-py-fields-{secrets.token_hex(6)}"
+        tenant = admin.request("POST", "/api/v1/tenants", bearer=key, body={"slug": slug, "name": slug})
+        base = f"/api/v1/tenants/{tenant['id']}"
+        for field in (
+            {"name": "team", "type": "string", "edit": "user", "options": ["R&D", "Sales"], "required_at_sign_up": True},
+            {"name": "seats", "type": "integer", "edit": "user"},
+            {"name": "vip", "type": "boolean", "edit": "user"},
+            {"name": "score", "type": "integer", "edit": "admin"},
+        ):
+            admin.request("POST", f"{base}/user-fields", bearer=key, body={**field, "label": field["name"]})
+        body = {"name": "public", "type": "public", "token_fields": ["team", "seats", "vip"]}
+        made = admin.request("POST", f"{base}/applications", bearer=key, body=body)
+        most = 9007199254740991
+
+        def used(call: Any) -> Any:
+            """What a call of either client returns."""
+            return asyncio.run(call) if asyncio.iscoroutine(call) else call
+
+        for kind in (PublicClient, AsyncPublicClient):
+            client: Any = kind(
+                self.url, made["client_id"], issuer=self.issuer, allow_insecure_http=self.insecure
+            )
+            with self.subTest(client=kind.__name__):
+                form = used(client.sign_up_fields())
+                self.assertEqual([field.name for field in form], ["team", "seats", "vip"])
+                self.assertEqual((form[0].options, form[0].required_at_sign_up), (("R&D", "Sales"), True))
+                email = f"sdk-py-{secrets.token_hex(8)}@example.com"
+                values = {"team": "R&D", "seats": most, "vip": True}
+                self.assertEqual(used(client.register(email, PASSWORD, fields=values)).fields, values)
+                tokens = used(client.login(email, PASSWORD))
+                claims = self.verifier(made["client_id"]).verify(tokens.access_token)
+                self.assertEqual(dict(claims.fields), values)
+                self.assertIs(claims.fields["vip"], True)
+                changed = {"team": None, "seats": -most, "vip": False}
+                profile = used(client.update_profile(tokens.access_token, fields=changed))
+                self.assertEqual(profile.fields, {"seats": -most, "vip": False})
+                self.assertIs(profile.fields["vip"], False)
+                for name, value in (("score", 1), ("seats", most + 1), ("team", "Other"), ("vip", 1)):
+                    with self.assertRaises(ChabiApiError) as caught:
+                        used(client.update_profile(tokens.access_token, fields={name: value}))
+                    self.assertEqual(caught.exception.code, "validation_failed")
+                    self.assertEqual(list(caught.exception.details), [f"fields.{name}"])
+                self.assertEqual(used(client.profile(tokens.access_token)), profile)
