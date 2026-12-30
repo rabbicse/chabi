@@ -40,10 +40,13 @@ type OAuthServiceClient interface {
 	//     redirect_uri and code_verifier. A code works once; presenting it a
 	//     second time revokes the session it opened.
 	//   - "refresh_token": rotates refresh_token, as AuthService.Refresh does,
-	//     but reports every failure as "invalid_grant".
+	//     but reports an unusable token as "invalid_grant".
 	//   - "client_credentials": issues an access token that identifies the
 	//     application itself. Confidential applications only. The response has
-	//     no refresh token.
+	//     no refresh token. The token carries the permissions of the roles
+	//     assigned to the application. scope, a space-separated list of
+	//     permission names, narrows it; a name the application does not hold is
+	//     INVALID_ARGUMENT with the reason "invalid_scope".
 	//
 	// The application authenticates as in AuthService (Basic authorization
 	// metadata, or client_id and client_secret). A public application sends
@@ -53,8 +56,32 @@ type OAuthServiceClient interface {
 	// UNAUTHENTICATED with reason "invalid_client" when the application cannot
 	// be authenticated, INVALID_ARGUMENT with reason "invalid_grant" when the
 	// code or refresh token is unusable, with no hint about why, and
-	// INVALID_ARGUMENT with reason "unsupported_grant_type".
+	// INVALID_ARGUMENT with reason "unsupported_grant_type". A good request
+	// whose access token would be over 16 KiB is INVALID_ARGUMENT with reason
+	// "token_too_large": reduce the roles or permissions.
 	Token(ctx context.Context, in *TokenRequest, opts ...grpc.CallOption) (*TokenResponse, error)
+	// Revoke ends the session behind a refresh token or an access token of the
+	// calling application: the session's refresh tokens stop working and its
+	// access tokens are refused from then on. It is the gRPC form of
+	// POST /api/v1/oauth/revoke.
+	//
+	// The application authenticates as for Token (Basic authorization
+	// metadata, or client_id and client_secret). A public application sends
+	// client_id alone.
+	//
+	// A token that is unknown or malformed, an expired access token, a token
+	// whose session is already revoked, and a token of another application or
+	// another tenant, gets the same empty answer as one that was revoked, and
+	// nothing is changed for it. To end a session reliably, revoke its refresh
+	// token: a used or expired refresh token still ends its session.
+	//
+	// Error reasons specific to this RPC: "invalid_request" when token is
+	// empty and "unsupported_token_type" for a client_credentials token of the
+	// calling application, which has no session and expires on its own (both
+	// INVALID_ARGUMENT), and "invalid_client" (UNAUTHENTICATED) when the
+	// application cannot be identified, whatever the reason, including an
+	// "origin" metadata entry that is not one of its allowed_origins.
+	Revoke(ctx context.Context, in *RevokeRequest, opts ...grpc.CallOption) (*RevokeResponse, error)
 	// UserInfo returns the claims about the user behind the access token sent
 	// as "authorization: Bearer <access token>".
 	UserInfo(ctx context.Context, in *UserInfoRequest, opts ...grpc.CallOption) (*UserInfoResponse, error)
@@ -80,6 +107,15 @@ func (c *oAuthServiceClient) Authorize(ctx context.Context, in *AuthorizeRequest
 func (c *oAuthServiceClient) Token(ctx context.Context, in *TokenRequest, opts ...grpc.CallOption) (*TokenResponse, error) {
 	out := new(TokenResponse)
 	err := c.cc.Invoke(ctx, "/chabi.v1.OAuthService/Token", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *oAuthServiceClient) Revoke(ctx context.Context, in *RevokeRequest, opts ...grpc.CallOption) (*RevokeResponse, error) {
+	out := new(RevokeResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.OAuthService/Revoke", in, out, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -121,10 +157,13 @@ type OAuthServiceServer interface {
 	//     redirect_uri and code_verifier. A code works once; presenting it a
 	//     second time revokes the session it opened.
 	//   - "refresh_token": rotates refresh_token, as AuthService.Refresh does,
-	//     but reports every failure as "invalid_grant".
+	//     but reports an unusable token as "invalid_grant".
 	//   - "client_credentials": issues an access token that identifies the
 	//     application itself. Confidential applications only. The response has
-	//     no refresh token.
+	//     no refresh token. The token carries the permissions of the roles
+	//     assigned to the application. scope, a space-separated list of
+	//     permission names, narrows it; a name the application does not hold is
+	//     INVALID_ARGUMENT with the reason "invalid_scope".
 	//
 	// The application authenticates as in AuthService (Basic authorization
 	// metadata, or client_id and client_secret). A public application sends
@@ -134,8 +173,32 @@ type OAuthServiceServer interface {
 	// UNAUTHENTICATED with reason "invalid_client" when the application cannot
 	// be authenticated, INVALID_ARGUMENT with reason "invalid_grant" when the
 	// code or refresh token is unusable, with no hint about why, and
-	// INVALID_ARGUMENT with reason "unsupported_grant_type".
+	// INVALID_ARGUMENT with reason "unsupported_grant_type". A good request
+	// whose access token would be over 16 KiB is INVALID_ARGUMENT with reason
+	// "token_too_large": reduce the roles or permissions.
 	Token(context.Context, *TokenRequest) (*TokenResponse, error)
+	// Revoke ends the session behind a refresh token or an access token of the
+	// calling application: the session's refresh tokens stop working and its
+	// access tokens are refused from then on. It is the gRPC form of
+	// POST /api/v1/oauth/revoke.
+	//
+	// The application authenticates as for Token (Basic authorization
+	// metadata, or client_id and client_secret). A public application sends
+	// client_id alone.
+	//
+	// A token that is unknown or malformed, an expired access token, a token
+	// whose session is already revoked, and a token of another application or
+	// another tenant, gets the same empty answer as one that was revoked, and
+	// nothing is changed for it. To end a session reliably, revoke its refresh
+	// token: a used or expired refresh token still ends its session.
+	//
+	// Error reasons specific to this RPC: "invalid_request" when token is
+	// empty and "unsupported_token_type" for a client_credentials token of the
+	// calling application, which has no session and expires on its own (both
+	// INVALID_ARGUMENT), and "invalid_client" (UNAUTHENTICATED) when the
+	// application cannot be identified, whatever the reason, including an
+	// "origin" metadata entry that is not one of its allowed_origins.
+	Revoke(context.Context, *RevokeRequest) (*RevokeResponse, error)
 	// UserInfo returns the claims about the user behind the access token sent
 	// as "authorization: Bearer <access token>".
 	UserInfo(context.Context, *UserInfoRequest) (*UserInfoResponse, error)
@@ -150,6 +213,9 @@ func (UnimplementedOAuthServiceServer) Authorize(context.Context, *AuthorizeRequ
 }
 func (UnimplementedOAuthServiceServer) Token(context.Context, *TokenRequest) (*TokenResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method Token not implemented")
+}
+func (UnimplementedOAuthServiceServer) Revoke(context.Context, *RevokeRequest) (*RevokeResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method Revoke not implemented")
 }
 func (UnimplementedOAuthServiceServer) UserInfo(context.Context, *UserInfoRequest) (*UserInfoResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method UserInfo not implemented")
@@ -202,6 +268,24 @@ func _OAuthService_Token_Handler(srv interface{}, ctx context.Context, dec func(
 	return interceptor(ctx, in, info, handler)
 }
 
+func _OAuthService_Revoke_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RevokeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(OAuthServiceServer).Revoke(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.OAuthService/Revoke",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(OAuthServiceServer).Revoke(ctx, req.(*RevokeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _OAuthService_UserInfo_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(UserInfoRequest)
 	if err := dec(in); err != nil {
@@ -234,6 +318,10 @@ var OAuthService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Token",
 			Handler:    _OAuthService_Token_Handler,
+		},
+		{
+			MethodName: "Revoke",
+			Handler:    _OAuthService_Revoke_Handler,
 		},
 		{
 			MethodName: "UserInfo",

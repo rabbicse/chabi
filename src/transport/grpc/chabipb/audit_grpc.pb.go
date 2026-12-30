@@ -20,6 +20,20 @@ const _ = grpc.SupportPackageIsVersion7
 type AuditServiceClient interface {
 	// ListAuditEvents lists the tenant's audit events, optionally filtered.
 	ListAuditEvents(ctx context.Context, in *ListAuditEventsRequest, opts ...grpc.CallOption) (*ListAuditEventsResponse, error)
+	// ExportAuditEvents is new and not independently reviewed. It reads the
+	// tenant's trail oldest first, for pulling into another system. It is the gRPC
+	// form of GET /api/v1/tenants/{tenant_id}/audit-events/export. A page holds at
+	// most 1000 events (500 by default); one with fewer events than the limit is
+	// the last one for now.
+	//
+	// Events of the last ten seconds are held back. Differences between the
+	// clocks of instances and the time a write takes count together against
+	// those ten seconds; if they come to more, an event can be missed.
+	//
+	// Keep next_cursor to continue; store the cursor only after you have stored
+	// every event. With a cursor, from cannot go back before it; to read a window
+	// again, leave the cursor out and drop duplicates by id.
+	ExportAuditEvents(ctx context.Context, in *ExportAuditEventsRequest, opts ...grpc.CallOption) (*ExportAuditEventsResponse, error)
 }
 
 type auditServiceClient struct {
@@ -39,12 +53,35 @@ func (c *auditServiceClient) ListAuditEvents(ctx context.Context, in *ListAuditE
 	return out, nil
 }
 
+func (c *auditServiceClient) ExportAuditEvents(ctx context.Context, in *ExportAuditEventsRequest, opts ...grpc.CallOption) (*ExportAuditEventsResponse, error) {
+	out := new(ExportAuditEventsResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.AuditService/ExportAuditEvents", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // AuditServiceServer is the server API for AuditService service.
 // All implementations should embed UnimplementedAuditServiceServer
 // for forward compatibility
 type AuditServiceServer interface {
 	// ListAuditEvents lists the tenant's audit events, optionally filtered.
 	ListAuditEvents(context.Context, *ListAuditEventsRequest) (*ListAuditEventsResponse, error)
+	// ExportAuditEvents is new and not independently reviewed. It reads the
+	// tenant's trail oldest first, for pulling into another system. It is the gRPC
+	// form of GET /api/v1/tenants/{tenant_id}/audit-events/export. A page holds at
+	// most 1000 events (500 by default); one with fewer events than the limit is
+	// the last one for now.
+	//
+	// Events of the last ten seconds are held back. Differences between the
+	// clocks of instances and the time a write takes count together against
+	// those ten seconds; if they come to more, an event can be missed.
+	//
+	// Keep next_cursor to continue; store the cursor only after you have stored
+	// every event. With a cursor, from cannot go back before it; to read a window
+	// again, leave the cursor out and drop duplicates by id.
+	ExportAuditEvents(context.Context, *ExportAuditEventsRequest) (*ExportAuditEventsResponse, error)
 }
 
 // UnimplementedAuditServiceServer should be embedded to have forward compatible implementations.
@@ -53,6 +90,9 @@ type UnimplementedAuditServiceServer struct {
 
 func (UnimplementedAuditServiceServer) ListAuditEvents(context.Context, *ListAuditEventsRequest) (*ListAuditEventsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ListAuditEvents not implemented")
+}
+func (UnimplementedAuditServiceServer) ExportAuditEvents(context.Context, *ExportAuditEventsRequest) (*ExportAuditEventsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ExportAuditEvents not implemented")
 }
 
 // UnsafeAuditServiceServer may be embedded to opt out of forward compatibility for this service.
@@ -84,6 +124,24 @@ func _AuditService_ListAuditEvents_Handler(srv interface{}, ctx context.Context,
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AuditService_ExportAuditEvents_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ExportAuditEventsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuditServiceServer).ExportAuditEvents(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.AuditService/ExportAuditEvents",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AuditServiceServer).ExportAuditEvents(ctx, req.(*ExportAuditEventsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // AuditService_ServiceDesc is the grpc.ServiceDesc for AuditService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -94,6 +152,10 @@ var AuditService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListAuditEvents",
 			Handler:    _AuditService_ListAuditEvents_Handler,
+		},
+		{
+			MethodName: "ExportAuditEvents",
+			Handler:    _AuditService_ExportAuditEvents_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

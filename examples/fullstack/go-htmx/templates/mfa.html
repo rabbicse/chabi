@@ -1,0 +1,16 @@
+{{define "content"}}<div class="auth auth-single">
+  <section class="auth-form">
+    <header class="page-head">
+      <h1>Two-step sign-in</h1>
+      <p>Enter the code from your authenticator app, or one of your recovery codes.</p>
+    </header>
+    <form class="form" method="post" action="/signin/mfa">
+      <label class="field">
+        <span class="field-label">Code</span>
+        <input name="code" autocomplete="one-time-code">
+      </label>
+      <button type="submit" class="button button-block">Sign in</button>
+    </form>
+  </section>
+</div>
+{{end}}

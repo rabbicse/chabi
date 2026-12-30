@@ -265,7 +265,7 @@ func TestOPAQUE(t *testing.T) {
 	if err != nil || len(secret) != 20 {
 		t.Fatal("step 5: the server returned no usable secret")
 	}
-	step := time.Now().Unix() / 30
+	step := totpStep(t, secret)
 	c.want(ctx, "step 5: confirm MFA setup", S, "POST", "/api/v1/users/me/mfa/totp/confirm", access,
 		map[string]string{"mfa_code": totpCode(secret, step)}, http.StatusOK, nil)
 	l = o.start(ctx, "step 5: sign in", S, creds(map[string]string{"email": email}), pw[2])

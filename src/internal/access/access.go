@@ -6,6 +6,7 @@ package access
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"time"
 
@@ -97,6 +98,22 @@ func (g *Gate) TenantAdmin(ctx context.Context, token, tenantID string, m servic
 // Origin header, empty for other callers.
 func (g *Gate) Client(ctx context.Context, clientID, secret, origin string, requireConfidential bool) (*domain.Application, error) {
 	return g.svc.AuthenticateClient(ctx, clientID, secret, origin, requireConfidential)
+}
+
+// OAuthClient is Client for the OAuth endpoints: every application that
+// cannot be identified gets the same answer, invalid_client, so the caller
+// does not learn which check refused it. A failure that is not about the
+// caller (the store, say) is returned as it is.
+func (g *Gate) OAuthClient(ctx context.Context, clientID, secret, origin string, requireConfidential bool) (*domain.Application, error) {
+	app, err := g.Client(ctx, clientID, secret, origin, requireConfidential)
+	if err != nil {
+		var de *domain.Error
+		if errors.As(err, &de) && de.Kind != domain.KindInternal {
+			return nil, domain.ErrInvalidClient
+		}
+		return nil, err
+	}
+	return app, nil
 }
 
 // SSOClient authenticates the sign-in application of single sign-on against

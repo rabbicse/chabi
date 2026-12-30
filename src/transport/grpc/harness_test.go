@@ -51,6 +51,7 @@ type harness struct {
 	env  *testutil.Env
 	logs *logBuffer
 	conn *grpc.ClientConn
+	seen map[string][]string // by kind, OPAQUE values that must never be logged or audited
 
 	auth     chabipb.AuthServiceClient
 	oauth    chabipb.OAuthServiceClient
@@ -76,7 +77,7 @@ func deps(t *testing.T, mod func(*setup)) (server.Deps, *testutil.Env, *logBuffe
 	logs := &logBuffer{}
 	return server.Deps{
 		Service: env.Svc, Gate: access.New(env.Svc, s.adminKey, s.limiter), Config: &s.cfg,
-		Log: slog.New(slog.NewJSONHandler(logs, nil)), Version: "test",
+		Log: slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})), Version: "test",
 	}, env, logs
 }
 
@@ -101,7 +102,7 @@ func connect(t *testing.T, env *testutil.Env, logs *logBuffer, target string, op
 	}
 	t.Cleanup(func() { conn.Close() })
 	return &harness{
-		t: t, env: env, logs: logs, conn: conn,
+		t: t, env: env, logs: logs, conn: conn, seen: map[string][]string{},
 		auth: chabipb.NewAuthServiceClient(conn), oauth: chabipb.NewOAuthServiceClient(conn),
 		account: chabipb.NewAccountServiceClient(conn), tenants: chabipb.NewTenantServiceClient(conn),
 		apps: chabipb.NewApplicationServiceClient(conn), users: chabipb.NewUserServiceClient(conn),

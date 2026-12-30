@@ -1,7 +1,8 @@
 // Package chabi is the backend's one view of Chabi: the operations the
 // full-stack examples use, behind an interface with one implementation per
-// transport (REST here; GraphQL and gRPC implement the same interface). The
-// rest of the backend never knows which transport is in use.
+// transport: REST (rest.go), GraphQL (graphql.go) and gRPC (grpc.go), chosen
+// by New (select.go). The rest of the backend never knows which transport is
+// in use.
 //
 // Every failure is a *Error whose Code is one of the contract's codes and
 // whose Status is the HTTP status the backend answers with, the same whatever

@@ -54,6 +54,7 @@ func (s *Store) indexes() []index {
 		{s.tenants, asc("slug"), true},
 		{s.applications, asc("client_id"), true},
 		{s.applications, asc("tenant_id", "name"), true},
+		{s.applications, asc("roles.role_id"), false},
 		{s.users, asc("tenant_id", "email"), true},
 		{s.users, newest("tenant_id"), false},
 		{s.users, asc("roles.role_id"), false},

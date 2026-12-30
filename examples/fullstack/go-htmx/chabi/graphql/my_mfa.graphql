@@ -1,0 +1,3 @@
+query MyMfa {
+  myMfa { enabled recoveryCodesLeft }
+}

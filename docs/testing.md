@@ -21,6 +21,15 @@ the PostgreSQL, PgBouncer, MySQL, MongoDB and Redis tests, including the two-ser
 does not run the browser tests, the smoke command, the OpenAPI lint or the fuzzers,
 which CI runs separately.
 
+The Go SDK (`sdk/go`: new, not independently reviewed, not published yet) is one of the modules
+that `make check` tests. `make test-sdk-go` runs only its format check, vet and unit tests. Its
+live tests have the build tag `live` and need a running Chabi, so neither target runs them; CI
+does.
+
+The TypeScript SDK (`sdk/typescript/sdk`: new, not independently reviewed, not published) has
+its own target outside these levels: `make test-sdk-typescript`, which needs Node.js 22 and npm.
+`make check` does not run it.
+
 Every test target uses `-count=1`, so results are never cached. Other tasks:
 
 ```sh
@@ -28,6 +37,7 @@ make -C src cover         # coverage of the core module
 make -C src fuzz          # 30 seconds each on the token parser and the password verifier
 make -C src lint-openapi  # validate api/openapi.yaml (needs Node.js)
 make -C src vuln          # govulncheck on every module
+make -C src test-sdk-python  # Python SDK (not published): unit tests, type check, wheel check; needs Python 3.10+
 ```
 
 ### Integration tests: PostgreSQL, PgBouncer, MySQL, MongoDB and Redis
@@ -134,8 +144,8 @@ database and key directory.
   secret never comes back), the shape of `authorization_url` for Google, the refusals that
   come before any provider call, and `404` and `403 social_login_unavailable` without the key.
   The real binary's exchange with a provider is therefore exercised only in process.
-- **OPAQUE sign-in (experimental).** The tests use the OPAQUE library's own client, set up
-  with Chabi's suite. `TestOPAQUE` runs a server with `CHABI_OPAQUE_KEY` and
+- **OPAQUE sign-in (experimental).** The end-to-end tests use the OPAQUE library's own
+  client, set up with Chabi's suite. `TestOPAQUE` runs a server with `CHABI_OPAQUE_KEY` and
   `CHABI_MFA_KEY`, and signs up, signs in (once per `login_id`; the password route refuses
   the user), switches to a new password, resets with an emailed token, signs in through the
   authorization code flow, and signs in with MFA after the proof. `TestOPAQUEAcrossInstances`
@@ -147,6 +157,23 @@ database and key directory.
   after two switches and after a reset, and checks that the OPRF evaluation in `ke2` stays
   the same, and differs for another account. The two-server tests on
   PostgreSQL, MySQL and MongoDB (below) run the same checks as `TestOPAQUEAcrossInstances`.
+  Over GraphQL and gRPC (experimental, off by default, not independently reviewed), the
+  tests in the two transport modules use a stand-in protocol (`internal/pake/paketest`),
+  because those modules do not depend on `src/opaque`. `TestOPAQUEOverGraphQLAndGRPC` uses
+  the library's own client against a real server process: it signs up over one of the two
+  and signs in over the other, finishes a sign-in started over REST once over gRPC, switches
+  over gRPC and then signs in over REST, checks that `ke2` has the same size for a known and
+  an unknown email over both, and checks `not_found` for a sign-in start without a key.
+  Reset, MFA, a tenant's MFA rule and the OPAQUE fields of `authorize` / `Authorize` are tested over GraphQL and
+  gRPC only with the stand-in.
+- **Single sign-on (not ready to use, not independently reviewed).** `TestSSOJourneys` runs one
+  story over REST, GraphQL and gRPC (one subtest each). A user signs in for one application and
+  opens a second one with `prompt=none`. The story then checks `prompt` and `max_age`, signs in
+  again, and checks that a request with an `Origin` header and an application's own credentials are
+  refused, that an application's sign-out ends only its own session, and that the shared logout
+  ends the others. Last, it searches the server's log for the `sso_token`s, the client
+  secrets and the password. `TestSSOAcrossInstances` runs two servers on one SQLite database and
+  checks that what one starts, ends or changes holds on the other.
 - `TestRedact`, `TestFailureLog` and `TestStartProcessOverrides` test the harness: tokens
   and keys are removed from a server log before a failure shows it, the log of a
   server that connects to a database over the network is withheld, and environment overrides reach the server.
@@ -157,13 +184,19 @@ database and key directory.
   and `CHABI_TEST_MYSQL_DSN`, and `TestInstancesShareStateMongoDB` with a MongoDB database
   and `CHABI_TEST_MONGODB_DSN`. The first needs `CHABI_TEST_POSTGRES_DSN`. All three
   run in `make test-integration`, not in `make test-e2e`. Without its variable, each is
-  skipped, or fails if `CHABI_TEST_REQUIRE_SERVICES=1`.
+  skipped, or fails if `CHABI_TEST_REQUIRE_SERVICES=1`. Each has a subtest `SSO` with the
+  checks of `TestSSOAcrossInstances`.
 - **The Redis tests** also need `CHABI_TEST_REDIS_URL`, and run and are skipped in the
   same way. They reach Redis through a proxy that the test can cut off.
   - `TestRedisWithEachDatabase` runs two servers on PostgreSQL, on MySQL and on MongoDB,
     in both cache modes. First it runs all the checks above. Then it disables the application,
     suspends the tenant and changes the client secret. Both servers must apply each
     change at once: with Redis working, after it stops, and after it comes back.
+  - `TestRedisWithEachDatabase` also has three single sign-on subtests (not ready to use). `SSO`
+    runs the two-server checks. `SSOIgnoresAnOldCopy` clears the sign-in app on a server that has
+    lost Redis, and checks that a server that still has the old copy refuses single sign-on at
+    once. `SSORedisOutage` signs in, renews, logs out and changes an application's secret while
+    Redis is stopped, and checks both servers again when it is back.
   - `TestRateLimitIsSharedThroughRedis` checks that two servers share one limit, and
     that each uses its own when Redis stops.
   - `TestStartsWhileRedisIsDown` checks that a server can start without Redis and use it
@@ -281,13 +314,17 @@ this page does not record them.
 | Job | What it requires |
 |---|---|
 | Core | Formatting, the zero-dependency check, vet, all core tests with `-race` and coverage, and a short fuzz of the token and password parsers. |
-| Server binary | `CHABI_TEST_REQUIRE_SERVICES=1`, PostgreSQL, PgBouncer, MySQL, Redis and a MongoDB replica set with three members started from images pinned by version and digest, `go test -v` of `cmd/chabi`, `cache/redis`, `store/mongodb` and `opaque`, then the two-server and Redis end-to-end tests. The job fails unless the output has a `--- PASS:` line for each of `TestPostgresConformance`, `TestPgBouncerConformance`, `TestAdminRenameMigration/postgres`, `TestAdminRenameMigration/pgbouncer`, `TestInstancesShareState`, `TestInstancesShareStateMySQL`, `TestInstancesShareStateMongoDB`, every test in `store/mongodb` that needs a server, the Redis tests (`TestRedisConformance`, `TestRedisKeysExpire`, `TestRedisFrozenThenRecovers`, `TestFullRedisStillClearsOldCopies`, `TestRateLimitIsSharedThroughRedis`, `TestStartsWhileRedisIsDown`, and `TestRedisWithEachDatabase` on each database in each mode) and the MySQL tests (`TestMySQLConformance`, `TestMySQLConcurrentMigration`, `TestMySQLMigrationResumes`, `TestMySQLSchema`, `TestMySQLRejectsTextItCannotStore` and `TestMySQLRetriesDeadlocks`), and the single sign-on storage tests on PostgreSQL and MySQL (`TestPostgresOldSession`, `TestMySQLOldSession`, `TestPostgresSSOMigrationKeepsData`, `TestMySQLSSOMigrationKeepsData`, `TestPostgresCleanupKeepsARenewedSignIn`, `TestMySQLCleanupKeepsARenewedSignIn`, and `TestMySQLSSOMigrationResumes` with each of its subtests), and `TestMySQLOPAQUEMigrationResumes` and `TestMySQLWebAuthnMigrationResumes` with each of their subtests, the `WebAuthn…` conformance subtests on PostgreSQL, PgBouncer, MySQL and MongoDB, and the MongoDB tests `TestMongoWebAuthnKeyOnAMFABeingDeleted`, `TestMongoOldApplicationHasNoRP` and `TestMongoDeadKeyDoesNotBlockReRegistration` (`.github/scripts/require-passed.sh`), so a skip cannot pass. The PgBouncer and MongoDB containers are always removed. |
+| Server binary | `CHABI_TEST_REQUIRE_SERVICES=1`, PostgreSQL, PgBouncer, MySQL, Redis and a MongoDB replica set with three members started from images pinned by version and digest, `go test -v` of `cmd/chabi`, `cache/redis`, `store/mongodb` and `opaque`, then the two-server and Redis end-to-end tests. The job fails unless the output has a `--- PASS:` line for each of `TestPostgresConformance`, `TestPgBouncerConformance`, `TestAdminRenameMigration/postgres`, `TestAdminRenameMigration/pgbouncer`, `TestInstancesShareState`, `TestInstancesShareStateMySQL`, `TestInstancesShareStateMongoDB`, every test in `store/mongodb` that needs a server, the Redis tests (`TestRedisConformance`, `TestRedisKeysExpire`, `TestRedisFrozenThenRecovers`, `TestFullRedisStillClearsOldCopies`, `TestRateLimitIsSharedThroughRedis`, `TestStartsWhileRedisIsDown`, and `TestRedisWithEachDatabase` on each database in each mode) and the MySQL tests (`TestMySQLConformance`, `TestMySQLConcurrentMigration`, `TestMySQLMigrationResumes`, `TestMySQLSchema`, `TestMySQLRejectsTextItCannotStore` and `TestMySQLRetriesDeadlocks`), and the single sign-on storage tests on PostgreSQL and MySQL (`TestPostgresOldSession`, `TestMySQLOldSession`, `TestPostgresSSOMigrationKeepsData`, `TestMySQLSSOMigrationKeepsData`, `TestPostgresCleanupKeepsARenewedSignIn`, `TestMySQLCleanupKeepsARenewedSignIn`, and `TestMySQLSSOMigrationResumes` with each of its subtests), the single sign-on suite on PostgreSQL, PgBouncer, MySQL and MongoDB with each of its groups, the `SSO` subtests of the two-server and Redis tests, `SSOIgnoresAnOldCopy` and `SSORedisOutage` on each database in each mode, and `TestMySQLOPAQUEMigrationResumes` and `TestMySQLWebAuthnMigrationResumes` with each of their subtests, the `WebAuthn…` conformance subtests on PostgreSQL, PgBouncer, MySQL and MongoDB, and the MongoDB tests `TestMongoWebAuthnKeyOnAMFABeingDeleted`, `TestMongoOldApplicationHasNoRP` and `TestMongoDeadKeyDoesNotBlockReRegistration`, the tenant policy conformance subtests (`TenantPolicy`, `SessionAuthMethods` and `SSOSessionAuthMethods`) on PostgreSQL, PgBouncer, MySQL and MongoDB, `TestMySQLTenantPolicyMigrationResumes` with each of its subtests, and the MongoDB tests `TestMongoOldTenantHasNoPolicy` and `TestMongoOldSessionHasNoAuthMethods`, the `ApplicationRoles` conformance subtest on PostgreSQL, PgBouncer, MySQL and MongoDB, and the MongoDB tests `TestMongoOldApplicationHasNoRoles` and `TestMongoApplicationRolesStayInTheirTenant` (`.github/scripts/require-passed.sh`), so a skip cannot pass. The PgBouncer and MongoDB containers are always removed. |
 | GraphQL and gRPC transport | Vet and tests with `-race` for each module. |
 | Gin adapter and Go examples | Vet and tests of the adapter, and builds of the Go examples. |
 | End-to-end tests | `go vet` in `src/tests`, then `make test-e2e`. |
 | Example (one per language) | The shared contract script `examples/verify.py` against a real server. |
+| Go SDK | The SDK in `sdk/go` (new, not independently reviewed, not published yet): `make test-sdk-go` (unit tests against a fake Chabi), its live tests against a real server, where a test that did not run fails the job, and `verify.py` against its contract application. |
+| TypeScript SDK | The SDK in `sdk/typescript/sdk` (new, not independently reviewed, not published): `make test-sdk-typescript` (unit tests against a fake Chabi, type checks, the version check and the check of the packed files), its live tests against a real server, where a skipped test fails the job, and `verify.py` against its contract application. |
 | Example full stack | `verify.py` against a production build, then `make test-browser` in Chromium, with raised rate limits. |
+| Example single sign-on (not ready to use) | The API walk-through over REST and over GraphQL against a real Chabi, then vet and Go tests with `-race` against a fake Chabi, then the browser tests in Chromium against a real one. The job fails if a browser test is skipped. |
 | Container image | Builds the image, checks that it is healthy and that its configured user is `nonroot:nonroot`, then runs the smoke command in disposable mode over REST, GraphQL and gRPC against it, with an admin key generated in the job. |
+| Python SDK | For `sdk/python/sdk` (not published): the unit tests against a fake Chabi, `mypy --strict`, a check of the built wheel, the live tests against a real Chabi, where a skip is a failure, and `examples/verify.py` against the SDK's contract application. The unit tests run again on Python 3.10 with the oldest supported dependencies. |
 | OpenAPI lint, vulnerability scan | `make lint-openapi` and `make vuln`. |
 | Mobile examples | Their own sign-in tests and builds. The apps are not started on a device or emulator. |
 
@@ -306,10 +343,11 @@ Locations are relative to `src/`, except the browser tests.
 |---|---|---|
 | JWT | `jwt/` | Round trip; rejection of `alg: none`, HS256 key confusion, other algorithms, wrong key, unknown `kid`, tampered payload or signature, expiry, not-before, issuer, audience, malformed and oversized tokens; JWKS encoding; refusal of weak keys. Fuzzed. |
 | Cryptography | `internal/security/` | TOTP against the SHA-1 values in RFC 6238, recovery codes, and the encryption and MACs that protect MFA data. Hashing, salts, work-factor upgrade, malformed hashes, key generation, rotation, file permissions, refusal to overwrite keys. Fuzzed. |
-| Storage contract | `internal/store/storetest/` | One suite run against the memory store, SQLite, MySQL, MongoDB, PostgreSQL, and PostgreSQL through PgBouncer in transaction mode: CRUD, constraints, pagination, filters, atomic counters, single-use tokens and codes under concurrency, cascades, expiry purge, tenant isolation, MFA changes by many writers at once, and injection payloads stored inertly. Single sign-on storage: settings that a stale edit cannot undo, links from sessions, renewals where only one of eight wins, ends that always win over a renewal, deletes, and cleanup that keeps any shared sign-in a session still links to. |
+| Storage contract | `internal/store/storetest/` | One suite run against the memory store, SQLite, MySQL, MongoDB, PostgreSQL, and PostgreSQL through PgBouncer in transaction mode: CRUD, constraints, pagination, filters, atomic counters, single-use tokens and codes under concurrency, cascades, expiry purge, tenant isolation, MFA changes by many writers at once, and injection payloads stored inertly. Single sign-on storage: settings that a stale edit cannot undo, links from sessions, renewals where only one of eight wins, ends that always win over a renewal, deletes, and cleanup that keeps any shared sign-in a session still links to. Tenant policy: a new tenant reads back `off` and zeros, each policy field survives updates, reads and lists, the update stays a compare-and-swap, and the sign-in app setting and the policy do not disturb each other; the sign-in methods of a session and of a shared sign-in survive, a session without them reads back empty, and a renewal replaces them. Application roles: assigned, listed and unassigned within one tenant only, and removed with the role or the application. |
 | MongoDB | `store/mongodb/` | Records never outlive their parents, even when adding and deleting overlap, requests are cancelled or inserts fail; transactions block only deletes; deletes finish under constant sign-ins and cover many sessions; a changing primary loses no confirmed write and lets no token be used twice; index checks; exact text; and safety settings the DSN cannot weaken. For single sign-on: linearizable checks, ending and revoking in groups, and cleanup that keeps a shared sign-in renewed while it runs. |
 | Shared cache | `internal/cache/`, `internal/store/cached/`, `cache/redis/` | Encryption, and refusal of forged, moved or expired copies; changes seen at once by every instance; slow readers, overlapping writes and writes that may not have been saved; failed, frozen, full and returning servers; limits on database load; expiry of every key. `cachetest` runs the same rules against real Redis and an in-memory version. |
-| Use cases | `internal/service/` | Registration, login, enumeration resistance, lockout and recovery, refresh rotation, reuse detection, concurrent refresh, logout, forged and stale tokens, introspection, RBAC, email verification, password reset and change, client authentication, tenant suspension and isolation. MFA: no session before the second step, codes used only once, guesses counted at the same time, longer locks, refused tokens, missing or wrong keys, and legacy sign-in refused. |
+| Memory cache | `internal/store/cached/`, `internal/server/` | The storage contract and single sign-on rules over the cache; expiry with a test clock; writes and deletes removing the copy; slow readers; the limits on records and bytes; a copy for each caller; and the setting that turns it on. |
+| Use cases | `internal/service/` | Registration, login, enumeration resistance, lockout and recovery, refresh rotation, reuse detection, concurrent refresh, logout, forged and stale tokens, introspection, RBAC, email verification, password reset and change, client authentication, tenant suspension and isolation. MFA: no session before the second step, codes used only once, guesses counted at the same time, longer locks, refused tokens, missing or wrong keys, and legacy sign-in refused. Tenant policy: limits and effective values never weaker than the server's, the password minimum and lockout on every path, the MFA rule on every first step, `admins`, enrolment tokens bound to their application and user and confirmed once under concurrency, no session before the first code, old sessions refused at their next check, MFA that cannot be turned off, the policy read past the cache, and `amr` and `auth_time` that say only what was checked and survive refresh. |
 | OPAQUE module | `opaque/` | The test vectors of RFC 9807 (Appendix C.1.1 and C.1.2, ristretto255-SHA512) through the library; the suite pinned byte for byte, and refusal of a client with other Argon2id options; key derivation compared with a library server given the derived keys; refusal of short keys and of another key's records; fake records that are the same for the same ID and never sign in; malformed messages; concurrent use. |
 | WebAuthn module | `webauthn/` | Registration and sign-in with a software authenticator (`softkey`, which is for tests only) holding ES256, EdDSA and RS256 keys, with the `none` and `packed` statement formats; user verification not required; a counter that stays at zero; Android and localhost origins; refusal of a wrong origin (also `http` for a host that is not localhost, and cross-origin), a wrong RP ID hash, wrong challenge, missing user presence, bad signature, wrong type, tampered client data, an unsupported algorithm, another credential, a credential ID that is too long and garbage; the extension. No minimum RSA key size is enforced. |
 | WebAuthn storage and use cases | `internal/store/storetest/webauthn.go`, `internal/service/webauthn_test.go`, `webauthn_rp_test.go` | On every store: the application's two fields, keys kept apart by tenant, user, MFA record and RP ID, a credential ID given once for each RP ID, keys that stop counting with their MFA record, a use recorded once under concurrency, challenges consumed once under concurrency, expired challenges deleted, and deletes. In the service: adding needs the password and a code, a registration or challenge works once and is bound to its user, application and kind, the limit of 10 keys, removal, keys ending with MFA, counting before checking and the shared lock, the sign-count rule, a failed use conflict, WebAuthn never mixed with a code, the authorization request, a changed RP ID, users with an OPAQUE record, and no verifier meaning `not_found`. |
@@ -322,12 +360,15 @@ Locations are relative to `src/`, except the browser tests.
 | OpenID Connect | `internal/httpapi/oidc_legacy_test.go` | ID token contents per scope, `nonce`, userinfo, discovery, and refusal of ID tokens as access tokens. `alg_test.go` checks `at_hash`, and `oauth_test.go` checks `prompt` and `max_age`. |
 | Tutorial compatibility | same file | The original endpoints end to end, plus the hardening around them: no enumeration, single-use challenges and login tokens, lockout, no cross-redemption of codes between flows, and that the mode is off by default. |
 | API description | `internal/httpapi/openapi_test.go` | Every served route is in `api/openapi.yaml` and every documented route is served. |
-| Go SDK | `guard/`, `adapters/gin/` | Middleware decisions, JWKS caching, key rotation, behaviour during a Chabi outage, protection against JWKS-fetch flooding. |
+| Go guard and Gin adapter | `guard/`, `adapters/gin/` | Middleware decisions, JWKS caching, key rotation, behaviour during a Chabi outage, protection against JWKS-fetch flooding. |
+| Go SDK | `../sdk/go/` | The SDK (new, not independently reviewed, not published yet) against a fake Chabi: token checks and the key cache, one refresh for many callers, storage and sign-out, that no secret is printed, and a comparison with `api/openapi.yaml`. `live/` repeats the main flows against a real Chabi. |
 | Process | `cmd/chabi/` | The real binary wiring: configuration, migrations, serving, restart with data and keys intact, MFA after a restart and with a missing or wrong key, graceful shutdown, and the CLI commands. |
-| Other languages | `examples/verify.py` | The same 35 black-box checks against each example application and a live Chabi. |
+| Other languages | `examples/verify.py` | The same 37 black-box checks against each example application and a live Chabi. |
 | Smoke and journeys | `tests/smoke/`, `tests/journey/`, `tests/cmd/smoke/` | The smoke checks, the journeys over REST, GraphQL and gRPC, and the command's input handling, with tests that no secret or server text reaches the output. |
-| End to end | `tests/e2e/` | Real server processes: the journeys, default rate limits, both smoke modes, and two servers sharing one PostgreSQL schema, MySQL database or MongoDB database, with and without Redis. Those servers also share MFA: a code sent to both at once works on only one, and they count wrong codes together. They share OPAQUE sign-in too: what one starts, the other finishes. OPAQUE sign-up, sign-in, switch, reset, the authorization code flow and MFA with the library's own client. |
+| Single sign-on (not ready to use) | `internal/service/ssotest/` | One suite of rules and timing cases, run on every store. It pauses a sign-in, a renewal or a code exchange at a chosen store call and runs a logout, another renewal or a settings change there. It covers time limits at their edges, one winner among many renewals, a logout against many uses, a new `sso_token` that was not delivered, and the tenant's MFA rule. Its runners are `TestSSORules` (memory, `internal/service`), `TestSSORulesThroughTheCache` (both cache modes, `internal/store/cached`), `TestSQLiteSSORules`, `TestPostgresSSORules`, `TestPgBouncerSSORules` and `TestMySQLSSORules` (`cmd/chabi`), and `TestMongoSSORules` (`store/mongodb`). `TestMongoSSOLogoutHoldsAcrossAStepDown` repeats the logout while the primary steps down. The [review checklist](design/sso-review-checklist.md) names the test for each rule. |
+| End to end | `tests/e2e/` | Real server processes: the journeys, default rate limits, both smoke modes, and two servers sharing one PostgreSQL schema, MySQL database or MongoDB database, with and without Redis. Those servers also share MFA: a code sent to both at once works on only one, and they count wrong codes together. They share OPAQUE sign-in too: what one starts, the other finishes. OPAQUE sign-up, sign-in, switch, reset, the authorization code flow and MFA with the library's own client. Single sign-on (not ready to use) over REST, GraphQL and gRPC, and across two servers. |
 | Browser | `../examples/fullstack/e2e/` | The full-stack example in Chromium: sign-up, sign-in, notes, sign-out, and a session that page JavaScript cannot read. |
+| Single sign-on example (not ready to use) | `../examples/sso/` | Go tests of the sign-in app and the web apps, browser tests of all three programs in Chromium, and an API walk-through that checks each answer over REST and GraphQL. |
 
 ## Which test covers which feature
 
@@ -338,6 +379,7 @@ Each cell names a test that exercises the feature through that API. REST tests a
 | Feature | REST | GraphQL | gRPC |
 |---|---|---|---|
 | Authentication: register, sign in, refresh, sign out, introspection | `TestFullIntegrationFlow` | `TestSignUpSignInRefreshLogout` | `TestSignUpSignInRefreshLogout` |
+| Token revocation over all three, and introspection without the envelope, which is a REST format: formats, who may revoke, errors, rate limits, the MFA rule, the audit event | `TestRevocationEndpoint`, `TestRevocationUnderTheMFARule`, `TestPlainIntrospection`, `TestPlainIntrospectionNeedsAConfidentialClient`, `TestRevocationAndIntrospectionAreThrottled` | `TestRevokeToken` | `TestRevoke` |
 | Email: verification and password reset | `TestEmailFlowsOverHTTP`, `TestRequestEmailVerificationOverHTTP` | `TestEmailVerificationAndPasswordReset` | `TestEmailVerificationAndPasswordReset` |
 | OAuth 2.0 and OpenID Connect: authorization code with PKCE, ID tokens, userinfo | `TestAuthorizationCodeFlowWithPKCE`, `TestOpenIDConnect` | `TestAuthorizationCodeFlowWithPKCE`, `TestOpenIDConnect` | `TestAuthorizationCodeFlowWithPKCE`, `TestOpenIDConnect` |
 | Self-service: profile, own sessions, password change | `TestFullIntegrationFlow` (profile), `TestSessionSelfService` | `TestSignUpSignInRefreshLogout` (profile), `TestSelfService` | `TestSignUpSignInRefreshLogout` (profile), `TestSessionSelfService` |
@@ -348,9 +390,10 @@ Each cell names a test that exercises the feature through that API. REST tests a
 | Roles and permissions | `TestManagementCRUD` | `TestManagementRoundTrip` | `TestUserRoleAndSessionManagement` |
 | Sessions: list and end a user's sessions as an administrator | `TestAdminSessionRevocation` (list and end), `TestManagementCRUD` (a disabled user has no active sessions) | `TestManagementRoundTrip` | `TestUserRoleAndSessionManagement` |
 | Audit events: list and filter | `TestFullIntegrationFlow` | `TestManagementRoundTrip` | `TestUserRoleAndSessionManagement` |
+| Audit export (new): order, cursor, filters, the events held back, limits, errors, tenant isolation | `TestAuditExportOverREST`, `TestAuditExportIsTenantScoped`, `TestAuditExportErrorsUseTheEnvelope`, `TestAuditExportDeclaresItsLength` | `TestAuditExport`, `TestAuditExportTimes`, `TestOneAuditExportPerRequest`, `TestAuditExportContinuesFromREST`, `TestFailedAuditExportKeepsOtherFields`, `TestCrossTenantAccessIsDenied` | `TestExportAuditEvents`, `TestAuditEventsWithInvalidUTF8`, `TestCrossTenantAccessIsDenied` |
 | Security keys (WebAuthn; new): add, list, remove, sign in with `/auth/login/mfa` and `/oauth/authorize`, public clients, off without a verifier, rate limits, errors | `TestWebAuthnOverHTTP`, `TestWebAuthnAuthorizeOverHTTP`, `TestWebAuthnOffWithoutVerifier`, `TestLoginMFACodeOnlyIsUnchanged`, `TestWebAuthnRoutesAreRateLimited` | `TestWebAuthn`, `TestWebAuthnAuthorize`, `TestWebAuthnErrors`, `TestWebAuthnIsRateLimited` | `TestWebAuthn`, `TestWebAuthnAuthorize`, `TestWebAuthnErrors`, `TestWebAuthnIsRateLimited` |
 | Sign in with Google or GitHub (new): provider administration, sign-in and sign-up, link and unlink, the authorization code flow, off without a key, rate limits, errors, the secret never shown | `TestSocialOverHTTP`, `TestSocialAuthorizeOverHTTP`, `TestSocialOffWithoutKey`, `TestSocialRoutesAreRateLimited`, `TestIdentityProvidersNeedTenantAdmin` | `TestSocial`, `TestSocialAuthorize`, `TestSocialErrors`, `TestSocialOffWithoutKey`, `TestSocialIsRateLimited`, `TestIdentityProviderSecretNotExposed` | `TestSocial`, `TestSocialAuthorize`, `TestSocialErrors`, `TestSocialOffWithoutKey`, `TestSocialIsRateLimited`, `TestIdentityProviderSecretNotExposed` |
-| OPAQUE sign-in (experimental): sign-up, sign-in, MFA, switch, reset, authorization request, origins, base64url fields, off without a key | `TestOPAQUESignUpAndSignIn`, `TestOPAQUEMFAAfterTheProof`, `TestOPAQUESwitchAndReset`, `TestAuthorizeWithOPAQUE`, `TestAuthorizeWithOPAQUEOfAnotherApplication`, `TestOPAQUERoutesCheckTheOrigin`, `TestOPAQUEBase64`, `TestOPAQUERoutesAreOffWithoutAKey` | Not offered | Not offered |
+| OPAQUE sign-in (experimental): sign-up, sign-in, MFA, switch, reset, authorization request, origins, base64url fields, off without a key | `TestOPAQUESignUpAndSignIn`, `TestOPAQUEMFAAfterTheProof`, `TestOPAQUESwitchAndReset`, `TestAuthorizeWithOPAQUE`, `TestAuthorizeWithOPAQUEOfAnotherApplication`, `TestOPAQUERoutesCheckTheOrigin`, `TestOPAQUEBase64`, `TestOPAQUERoutesAreOffWithoutAKey` | `TestOPAQUEGraphQLSignUpAndSignIn`, `TestOPAQUEGraphQLClient`, `TestOPAQUEGraphQLLockedAtStart`, `TestOPAQUEGraphQLSwitchAndReset`, `TestOPAQUEGraphQLBase64`, `TestOPAQUEGraphQLAuthorize`, `TestOPAQUEGraphQLMFAAfterTheProof`, `TestOPAQUEGraphQLUnderTheMFARule`, `TestOPAQUEGraphQLAndRESTShareASignIn`, `TestOPAQUEGraphQLNothingLogged`, `TestOPAQUEGraphQLOff`, `TestOPAQUEGraphQLThrottled` | `TestOPAQUEGRPCSignUpAndSignIn`, `TestOPAQUEGRPCClient`, `TestOPAQUEGRPCLockedAtStart`, `TestOPAQUEGRPCSwitchAndReset`, `TestOPAQUEGRPCAuthorize`, `TestOPAQUEGRPCMFAAfterTheProof`, `TestOPAQUEGRPCUnderTheMFARule`, `TestOPAQUEGRPCNothingLogged`, `TestOPAQUEGRPCOff`, `TestOPAQUEGRPCThrottled` |
 
 Notes:
 
@@ -423,7 +466,14 @@ Stated plainly, so nobody assumes otherwise:
   content of the QR code address, but do not scan one. Of the examples, only the full-stack
   apps and the single sign-on sign-in app ask for the second step; the others and the
   mobile apps do not support MFA.
+- **Single sign-on (not ready to use): what its tests leave out.** Nothing was tried on a phone, and
+  there is no mobile example. The tenant's MFA rule with single sign-on is tested in the service, not on
+  two servers. The suite covers it on every store, but turning the rule on while a call runs is tested on
+  every store at one step only (just before the code is stored), and at the others on the memory store.
+  `SSORedisOutage` has never been seen to fail.
+  The full list is in the [review checklist](design/sso-review-checklist.md#4-what-was-not-tested).
+  There is no independent review.
 - **Other browsers, and other apps.** The browser tests run Chromium only, and only against
-  the full-stack example.
+  the full-stack, admin console and single sign-on examples.
 - **The mobile apps on a phone, emulator or simulator.** CI runs their sign-in tests against
   a live Chabi and builds them, but never starts the apps.

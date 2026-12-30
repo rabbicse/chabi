@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/fido"
@@ -121,6 +122,15 @@ type Meta struct {
 	// pendingFactor is the first step of a sign-in with loginPending: only
 	// after the password does recording it clear the count of wrong passwords.
 	pendingFactor firstFactor
+	// authMethods is how the sign-in was done so far (domain.AuthPassword,
+	// domain.AuthTOTP and so on). The session it opens stores it.
+	authMethods []string
+	// grants are what this request read to check that the user's token fits,
+	// for the sign-in that follows the check; else nil.
+	grants *grants
+	// recoveryCodes are the codes of an enrolment this sign-in finished, to
+	// be returned with its answer. They must never be logged or audited.
+	recoveryCodes []string
 }
 
 type Service struct {
@@ -256,8 +266,17 @@ func (s *Service) Issuer() string { return s.opt.Issuer }
 // Keys exposes the key ring for the JWKS endpoint.
 func (s *Service) Keys() *security.KeyRing { return s.keys }
 
+// auditTimeout limits the write of one audit event. It is longer than the 15
+// seconds that the MongoDB store gives an operation by default, which were
+// chosen to outlast the election of a new primary: an event written while one
+// is elected should wait for it, not be lost.
+const auditTimeout = 20 * time.Second
+
 // audit records a security event. Failing to write the trail must not turn a
-// successful operation into an error, so failures are logged instead.
+// successful operation into an error, so failures are logged instead. The write
+// goes on if the request is cancelled or past its deadline, but for at most
+// auditTimeout from now: a database that does not answer must not hold the
+// request without limit.
 func (s *Service) audit(ctx context.Context, tenantID, typ string, m Meta, targetID string, md map[string]string) {
 	if m.ActorType == "" {
 		m.ActorType = "anonymous"
@@ -267,7 +286,9 @@ func (s *Service) audit(ctx context.Context, tenantID, typ string, m Meta, targe
 		TargetID: targetID, IP: m.IP, UserAgent: truncate(m.UserAgent, 256), RequestID: m.RequestID,
 		Metadata: md, CreatedAt: s.now(),
 	}
-	if err := s.store.AppendAuditEvent(context.WithoutCancel(ctx), e); err != nil {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditTimeout)
+	defer cancel()
+	if err := s.store.AppendAuditEvent(ctx, e); err != nil {
 		s.log.Error("audit event not recorded", "type", typ, "tenant_id", tenantID, "error", err)
 	}
 }
@@ -298,11 +319,19 @@ var (
 	nameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:_.\-]{0,99}$`)
 )
 
+// truncate makes text a caller chose, such as a User-Agent, fit to store: what
+// is not UTF-8 is replaced (PostgreSQL and MySQL refuse it, which would fail
+// the sign-in and lose its audit event), and the result is at most n bytes,
+// cut between characters.
 func truncate(s string, n int) string {
-	if len(s) > n {
-		return s[:n]
+	s = strings.ToValidUTF8(s, "\uFFFD")
+	if len(s) <= n {
+		return s
 	}
-	return s
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 func normalizeEmail(raw string) (string, error) {
@@ -317,10 +346,13 @@ func normalizeEmail(raw string) (string, error) {
 	return email, nil
 }
 
-func (s *Service) validatePassword(password, email string) error {
+// validatePassword checks a new password. minLength is the tenant's
+// effective minimum (tenantPolicy); the other checks are the same for every
+// tenant.
+func (s *Service) validatePassword(password, email string, minLength int) error {
 	switch {
-	case len([]rune(password)) < s.opt.PasswordMinLength:
-		return domain.Invalid("password", "must be at least "+itoa(s.opt.PasswordMinLength)+" characters")
+	case len([]rune(password)) < minLength:
+		return domain.Invalid("password", "must be at least "+itoa(minLength)+" characters")
 	case len(password) > security.MaxPasswordBytes:
 		return domain.Invalid("password", "must be at most "+itoa(security.MaxPasswordBytes)+" bytes")
 	case email != "" && strings.EqualFold(password, email):

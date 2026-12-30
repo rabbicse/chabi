@@ -79,7 +79,7 @@ public class CsrfTests : IDisposable
         var unknown = await app.Client().SendAsync(Http.Request(HttpMethod.Post, "/bff/nope", new { }, origin: "http://evil.example"));
         Assert.Equal(HttpStatusCode.Forbidden, unknown.StatusCode);
         var upper = await app.Client().SendAsync(Http.Request(HttpMethod.Post, "/BFF/signin", SignIn, origin: "http://evil.example"));
-        Assert.Equal(HttpStatusCode.Forbidden, upper.StatusCode);
+        Assert.Contains((int)upper.StatusCode, new[] { 403, 404 });
         Assert.Equal(0, app.Chabi.AnyCalls);
     }
 
@@ -101,6 +101,38 @@ public class CsrfTests : IDisposable
         var response = await app.Client().SendAsync(request);
         Assert.Contains((int)response.StatusCode, new[] { 403, 404, 405 });
         Assert.Empty(response.SetCookies());
+        Assert.Equal(0, app.Chabi.AnyCalls);
+    }
+
+    [Theory]
+    [InlineData("GET", "/bff/me/")]
+    [InlineData("POST", "/bff/signin/")]
+    [InlineData("GET", "/%61pi/me")]
+    [InlineData("GET", "/api;x/me")]
+    [InlineData("GET", "/API/me")]
+    [InlineData("DELETE", "/bff/sessions/")]
+    public async Task ApiBoundSpellingsThatAreNotTheExactRouteAre404(string method, string raw)
+    {
+        var cookie = $"{AppFactory.CookieName}={app.SessionCookie(app.Tokens.Access())}";
+        var request = Http.Request(new HttpMethod(method), "/bff/signin", method == "GET" ? null : SignIn, cookie: cookie);
+        request.Headers.TryAddWithoutValidation("X-Test-Raw-Target", raw);
+        var response = await app.Client().SendAsync(request);
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.Empty(response.SetCookies());
+        Assert.Equal(0, app.Chabi.AnyCalls);
+    }
+
+    [Theory]
+    [InlineData("/bff/sessions/abc%0A")]
+    [InlineData("/bff/sessions/aaaaaaaaaaaaaaaaaaaa%0A")]
+    [InlineData("/bff/sessions/a%20b!")]
+    public async Task SessionIdWithEscapesIsA404WithoutACallToChabi(string raw)
+    {
+        var cookie = $"{AppFactory.CookieName}={app.SessionCookie(app.Tokens.Access())}";
+        var request = Http.Request(HttpMethod.Delete, raw, cookie: cookie);
+        request.Headers.TryAddWithoutValidation("X-Test-Raw-Target", raw);
+        var response = await app.Client().SendAsync(request);
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
         Assert.Equal(0, app.Chabi.AnyCalls);
     }
 

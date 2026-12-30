@@ -6,8 +6,9 @@ info:
     Chabi is a self-hosted identity and authentication platform.
 
     **Response envelope.** Every `/api/v1` endpoint (except those under `/api/v1/oauth/`, which
-    follow RFC 6749) answers with one envelope: `data` on success, `error` on failure,
-    and `meta.request_id` always. List endpoints add `meta.pagination`.
+    follow RFC 6749, and a successful audit export, which is JSON Lines) answers with one
+    envelope: `data` on success, `error` on failure, and `meta.request_id` always. List
+    endpoints add `meta.pagination`.
 
     **Three kinds of caller.**
 
@@ -29,7 +30,8 @@ info:
     `304` with the `ETag` and no body. The updates of those resources take `If-Match` (`*`
     or a list of entity tags; a weak tag never matches): a tag that is no longer current
     answers `412 precondition_failed`, and the write is applied only if the resource has
-    not changed since that check. Setting an identity provider also takes
+    not changed since that check. A tenant's policy (`/tenants/{tenant_id}/policy`) carries
+    the tenant's tag, so one value works for both. Setting an identity provider also takes
     `If-None-Match: *` (create only). An update without `If-Match` that keeps meeting
     concurrent changes answers `409 conflict`. The tag of `/users/me` covers the user's
     roles and permissions too. Every other `/api/v1` route answers `400
@@ -59,7 +61,7 @@ tags:
     description: Authorization code flow with PKCE, refresh and client credentials, in the RFCs' wire formats.
   - name: OPAQUE
     description: |
-      Experimental, REST only for now, and off unless `CHABI_OPAQUE_KEY` is set: sign-up,
+      Experimental, off unless `CHABI_OPAQUE_KEY` is set: sign-up,
       sign-in, switching and reset with OPAQUE (RFC 9807), in which the password never
       leaves the client. Clients must use the suite Chabi uses (ristretto255, SHA-512,
       an empty context, Argon2id with a 16-byte zero salt, 64-byte output, t=3, m=65536 KiB,
@@ -199,6 +201,13 @@ paths:
                   grant_types_supported: { type: array, items: { type: string } }
                   code_challenge_methods_supported: { type: array, items: { type: string } }
                   token_endpoint_auth_methods_supported: { type: array, items: { type: string } }
+                  revocation_endpoint: { type: string }
+                  revocation_endpoint_auth_methods_supported: { type: array, items: { type: string } }
+                  introspection_endpoint: { type: string }
+                  introspection_endpoint_auth_methods_supported:
+                    type: array
+                    items: { type: string }
+                    description: Never contains `none`; introspection needs a confidential application.
                   authorization_response_iss_parameter_supported: { type: boolean }
   /.well-known/openid-configuration:
     get:
@@ -209,7 +218,12 @@ paths:
         OpenID Connect discovery document. Chabi implements the authorization code flow
         with PKCE, signed ID tokens (RS256 by default) with `nonce` and `at_hash`, `prompt` and
         `max_age`, the `openid`, `email` and `profile` scopes, and the userinfo endpoint.
-        `prompt=none` and `prompt=consent` always fail. It has not been through OpenID certification.
+        At `POST /api/v1/oauth/authorize`, `prompt=none` and `prompt=consent` always fail.
+        `prompt=none` can succeed only through single sign-on (`POST /api/v1/sso/authorize`),
+        which is not ready to use. Chabi has not been through OpenID certification.
+        The document also names the token revocation and introspection endpoints
+        (`revocation_endpoint`, `introspection_endpoint`) and the client authentication
+        methods each accepts.
       security: []
       responses:
         "200":
@@ -293,6 +307,16 @@ paths:
         remember at the MFA step: its `device_token` signs in with the password alone
         while the tenant's `mfa_remember_days` allow it and the application tracks devices.
 
+        If the tenant's policy requires MFA of the user (`mfa_required`, see
+        `GET /api/v1/tenants/{tenant_id}/policy`) and the user has not set it up, the right
+        password opens no session either. It answers `401 mfa_enrollment_required`, with an
+        `enrollment_token` and its lifetime in seconds (`expires_in`) in `error.details`.
+        Set up an authenticator app with `POST /api/v1/auth/login/mfa/enroll`, then finish
+        signing in with its first code at `POST /api/v1/auth/login/mfa`. Until then, whoever
+        knows the password can set up the authenticator (trust on first use); the user is
+        told by email once it is on. Without `CHABI_MFA_KEY` such a user cannot sign in
+        (`403 mfa_unavailable`).
+
         If the application tracks devices (`track_devices`), every session is on a device,
         returned as `device`. Send its `token` as `device_token` on later sign-ins from the
         same device; see `DeviceGrant`. Otherwise there is no `device`, and `device_token`
@@ -312,6 +336,7 @@ paths:
                     password: { type: string, format: password }
                     device_token: { $ref: "#/components/schemas/DeviceToken" }
       responses:
+        "422": { $ref: "#/components/responses/TokenTooLarge" }
         "200":
           description: Signed in
           content:
@@ -337,7 +362,8 @@ paths:
       operationId: loginMFA
       summary: Finish signing in with a code or a security key
       description: |
-        The second step for users who have turned on multi-factor authentication (MFA).
+        The second step for users who have turned on multi-factor authentication (MFA),
+        and for users who set it up at sign-in (see `enrollment_token` below).
         Send the `mfa_token` from the `401 mfa_required` answer to
         `POST /api/v1/auth/login`, using the same application's credentials, with either
         `mfa_code`, or `webauthn_challenge_id` and `webauthn_credential` (a security key;
@@ -360,9 +386,22 @@ paths:
         `401 invalid_mfa_token`: start again with the password.
 
         Wrong codes are counted separately from wrong passwords. After every
-        `CHABI_MAX_FAILED_LOGINS` wrong codes the user's MFA is locked
-        (`423 account_locked`), each time for twice as long as before, up to 24 hours
-        (or `CHABI_LOCKOUT_DURATION`, if that is longer).
+        `CHABI_MAX_FAILED_LOGINS` wrong codes (or the tenant's `max_failed_logins`) the
+        user's MFA is locked (`423 account_locked`), each time for twice as long as before,
+        up to 24 hours (or the lockout duration, if that is longer).
+
+        **Enrolment at sign-in.** After `401 mfa_enrollment_required` and
+        `POST /api/v1/auth/login/mfa/enroll`, send the `enrollment_token` in place of
+        `mfa_token`, with the first `mfa_code` of the authenticator app it set up. A right
+        code turns MFA on, ends the user's other sessions and shared sign-ins, signs the
+        user in, and answers with ten `recovery_codes` as well, shown only this once. A
+        wrong code answers `401 invalid_mfa_code` and is not counted towards a lock (the
+        rate limit applies); the same token can be tried again until it expires. No setup
+        waiting, or one older than ten minutes, answers `409 mfa_not_started`. The token
+        works once: afterwards, and when it is expired, another application's, or the
+        password changed, it answers `401 invalid_enrollment_token`. Sending both tokens, or
+        the `enrollment_token` with a WebAuthn field, answers `400 invalid_request`; an
+        `enrollment_token` sent as `mfa_token` answers `401 invalid_mfa_token`.
       security: [{ clientBasic: [] }, {}]
       requestBody:
         required: true
@@ -372,10 +411,15 @@ paths:
               allOf:
                 - $ref: "#/components/schemas/ClientCredentials"
                 - type: object
-                  description: Send `mfa_code`, or `webauthn_challenge_id` and `webauthn_credential`.
-                  required: [mfa_token]
+                  description: |
+                    Send `mfa_token` with `mfa_code`, or with `webauthn_challenge_id` and
+                    `webauthn_credential`; or `enrollment_token` with `mfa_code`. Without
+                    either token the answer is `401 invalid_mfa_token`.
                   properties:
                     mfa_token: { type: string }
+                    enrollment_token:
+                      type: string
+                      description: From `401 mfa_enrollment_required`, in place of `mfa_token`. See above.
                     mfa_code: { $ref: "#/components/schemas/MFACode" }
                     webauthn_challenge_id:
                       type: string
@@ -384,6 +428,7 @@ paths:
                     device_token: { $ref: "#/components/schemas/DeviceToken" }
                     remember_device: { $ref: "#/components/schemas/RememberDevice" }
       responses:
+        "422": { $ref: "#/components/responses/TokenTooLarge" }
         "200":
           description: Signed in
           content:
@@ -404,6 +449,58 @@ paths:
         "404": { $ref: "#/components/responses/WebAuthnOff" }
         "409": { $ref: "#/components/responses/WebAuthnConflict" }
         "423": { $ref: "#/components/responses/Locked" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/auth/login/mfa/enroll:
+    post:
+      tags: [Authentication]
+      operationId: beginMFAEnrollment
+      summary: Set up an authenticator app while signing in
+      description: |
+        For a user whose tenant requires MFA (`mfa_required`) and who has not set it up.
+        Send the `enrollment_token` from the `401 mfa_enrollment_required` answer of
+        `POST /api/v1/auth/login`, `POST /api/v1/oauth/authorize` or
+        `POST /api/v1/sso/authorize` (and the OPAQUE and social sign-ins), with the
+        credentials of the application that got it (a public application sends only
+        `client_id`, from an allowed origin). No user token is needed, and no session is
+        opened.
+
+        The answer is the one of `POST /api/v1/users/me/mfa/totp`: show `otpauth_uri` as a
+        QR code, then send the app's first code with the same `enrollment_token` to
+        `POST /api/v1/auth/login/mfa`, `POST /api/v1/oauth/authorize` or
+        `POST /api/v1/sso/authorize`, as the same application, within `expires_in` seconds.
+        Calling this again replaces the secret that is waiting.
+
+        A token that is unknown, expired, another application's, for a user whose password
+        changed or who is no longer active, or whose MFA is on already, answers
+        `401 invalid_enrollment_token`: sign in again. Without `CHABI_MFA_KEY` the answer is
+        `403 mfa_unavailable`.
+      security: [{ clientBasic: [] }, {}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/ClientCredentials"
+                - type: object
+                  required: [enrollment_token]
+                  properties:
+                    enrollment_token: { type: string, description: From `401 mfa_enrollment_required`. }
+      responses:
+        "422": { $ref: "#/components/responses/TokenTooLarge" }
+        "200":
+          description: The new secret, waiting for its first code
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/TOTPSetup" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/MFAConflict" }
         "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/auth/login/mfa/webauthn:
     post:
@@ -440,6 +537,7 @@ paths:
                   properties:
                     mfa_token: { type: string }
       responses:
+        "422": { $ref: "#/components/responses/TokenTooLarge" }
         "200":
           description: A challenge for the user's keys
           content:
@@ -517,8 +615,9 @@ paths:
         **New, not independently reviewed. Answers 404 not_found unless CHABI_PASSKEYS is set.**
         Send the `challenge_id` from the start, with the same application's credentials, and
         the browser's credential. The answer is that of `POST /api/v1/auth/login`, but a
-        passkey stands in for MFA: a user with MFA gets tokens, never `mfa_required`. A
-        response without user verification is refused.
+        passkey stands in for MFA: a user with MFA gets tokens, never `mfa_required`, and
+        it meets a tenant's `mfa_required` rule. A response without user verification is
+        refused.
 
         Any response that does not verify (wrong origin, unknown passkey, used, expired or
         unknown challenge, another application's challenge) answers
@@ -540,6 +639,7 @@ paths:
                     credential: { $ref: "#/components/schemas/WebAuthnCredential" }
                     device_token: { $ref: "#/components/schemas/DeviceToken" }
       responses:
+        "422": { $ref: "#/components/responses/TokenTooLarge" }
         "200":
           description: Signed in
           content:
@@ -584,6 +684,7 @@ paths:
                   properties:
                     refresh_token: { type: string }
       responses:
+        "422": { $ref: "#/components/responses/TokenTooLarge" }
         "200":
           description: New tokens
           content:
@@ -611,6 +712,9 @@ paths:
 
         Already-issued access tokens keep verifying *offline* until they expire; use
         introspection where immediate revocation matters.
+
+        `POST /api/v1/oauth/revoke` ends a session the same way for OAuth client libraries,
+        with a form-encoded request.
       security: [{ clientBasic: [] }, { userToken: [] }, {}]
       requestBody:
         required: false
@@ -747,7 +851,7 @@ paths:
       operationId: opaqueLoginStart
       summary: Start signing in with OPAQUE (experimental)
       description: |
-        **Experimental, REST only, off unless `CHABI_OPAQUE_KEY` is set**; while it is off
+        **Experimental, off unless `CHABI_OPAQUE_KEY` is set**; while it is off
         this route answers `404 not_found`. The first of two requests of an OPAQUE
         (RFC 9807) sign-in, in which the password never leaves the client.
 
@@ -800,11 +904,12 @@ paths:
       operationId: opaqueLoginFinish
       summary: Finish signing in with OPAQUE (experimental)
       description: |
-        **Experimental, REST only, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
+        **Experimental, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
         while off). Send the `login_id` from the start, with the same application's
         credentials, and the client's `ke3`. The answer is that of `POST /api/v1/auth/login`:
         tokens, or `401 mfa_required` with an `mfa_token` for
-        `POST /api/v1/auth/login/mfa`.
+        `POST /api/v1/auth/login/mfa`, or `401 mfa_enrollment_required` with an
+        `enrollment_token` when the tenant requires MFA of a user who has none.
 
         A wrong `ke3`, or one that is not a valid OPAQUE message, and a `login_id` that is
         unknown, used, expired or another application's, all answer
@@ -826,6 +931,7 @@ paths:
                     ke3: { $ref: "#/components/schemas/OPAQUEBytes" }
                     device_token: { $ref: "#/components/schemas/DeviceToken" }
       responses:
+        "422": { $ref: "#/components/responses/TokenTooLarge" }
         "200":
           description: Signed in
           content:
@@ -851,7 +957,7 @@ paths:
       operationId: opaqueRegisterStart
       summary: Start signing up with OPAQUE (experimental)
       description: |
-        **Experimental, REST only, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
+        **Experimental, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
         while off). The first of two requests that create a user whose password never
         reaches the server. The email and name are checked as at
         `POST /api/v1/auth/register`; whether the email is taken is found at the finish.
@@ -884,7 +990,7 @@ paths:
       operationId: opaqueRegisterFinish
       summary: Finish signing up with OPAQUE (experimental)
       description: |
-        **Experimental, REST only, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
+        **Experimental, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
         while off). Send the `registration_id` from the start, with the same application's
         credentials, and the client's `record`. The answer is that of
         `POST /api/v1/auth/register`, a taken email included. A `registration_id` that is
@@ -920,7 +1026,7 @@ paths:
       operationId: opaqueResetStart
       summary: Start a password reset with OPAQUE (experimental)
       description: |
-        **Experimental, REST only, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
+        **Experimental, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
         while off). Uses a reset token from `POST /api/v1/auth/password/forgot`, which is
         read here, to answer for its user, but not used up: the `registration_id` can be
         finished only with this token, at `POST /api/v1/auth/opaque/reset/finish`. A token
@@ -959,7 +1065,7 @@ paths:
       operationId: opaqueResetFinish
       summary: Finish a password reset with OPAQUE (experimental)
       description: |
-        **Experimental, REST only, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
+        **Experimental, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
         while off). Does what `POST /api/v1/auth/password/reset` does, with the uploaded
         record in place of a new password: uses the token up, stores the record, revokes
         every session of the user, clears any lockout and marks the email verified.
@@ -1054,7 +1160,8 @@ paths:
         Send the `state` from the start and the `code` the provider sent back. The state is
         used up whatever happens next, so a failed sign-in starts again. The answer is that
         of `POST /api/v1/auth/login`, including `401 mfa_required` for a user with MFA, who
-        finishes at `POST /api/v1/auth/login/mfa`.
+        finishes at `POST /api/v1/auth/login/mfa`, and `401 mfa_enrollment_required` when
+        the tenant requires MFA of a user who has none.
 
         An unknown, expired, used or foreign state answers `400 invalid_external_state`.
         Every failure on the provider's side (the code refused, an ID token that does not
@@ -1083,6 +1190,7 @@ paths:
                     code: { type: string, description: The provider's authorization code. }
                     device_token: { $ref: "#/components/schemas/DeviceToken" }
       responses:
+        "422": { $ref: "#/components/responses/TokenTooLarge" }
         "200":
           description: Signed in
           content:
@@ -1130,12 +1238,21 @@ paths:
         authorization request again with `mfa_token` and `mfa_code` in place of `email`
         and `password`. A request that mixes them answers `400 invalid_request`.
 
+        If the tenant requires MFA of a user who has not set it up, the first step answers
+        `401 mfa_enrollment_required` instead, as at `POST /api/v1/auth/login`. After
+        `POST /api/v1/auth/login/mfa/enroll` (with this `client_id`), send the authorization
+        request again with `enrollment_token` and `mfa_code` (the app's first code). A right
+        code turns MFA on, and the answer carries ten `recovery_codes` besides the code,
+        shown only this once. Sending `enrollment_token` with `mfa_token`, `email`,
+        `password` or a security-key, passkey or social field answers `400 invalid_request`;
+        sending it with an OPAQUE field answers `400 invalid_input`.
+
         **Experimental, off unless `CHABI_OPAQUE_KEY` is set:** a user with an OPAQUE record
         sends `opaque_login_id` (the `login_id` of `POST /api/v1/auth/opaque/login/start`,
         started with this `client_id`) and `ke3` in place of `email` and `password`, and MFA
         follows as above. Sending only one of the two, or either with `email`, `password`,
-        `mfa_token` or `mfa_code`, answers `400 invalid_input`. While OPAQUE is off, a
-        request with either field answers `404 not_found`.
+        `mfa_token`, `mfa_code` or `enrollment_token`, answers `400 invalid_input`. While
+        OPAQUE is off, a request with either field answers `404 not_found`.
 
         **Security keys (new, not independently reviewed):** at the second step, send
         `webauthn_challenge_id` and `webauthn_credential` in place of `mfa_code`, with the
@@ -1175,7 +1292,8 @@ paths:
               description: |
                 Send either `email` and `password`, `opaque_login_id` and `ke3`,
                 `mfa_token` and `mfa_code`, `mfa_token`, `webauthn_challenge_id` and
-                `webauthn_credential`, or `external_state` and `external_code`.
+                `webauthn_credential`, `enrollment_token` and `mfa_code`, or
+                `external_state` and `external_code`.
               required: [client_id, redirect_uri, code_challenge, code_challenge_method]
               properties:
                 client_id: { type: string }
@@ -1207,6 +1325,7 @@ paths:
                 password: { type: string, format: password }
                 mfa_token: { type: string }
                 mfa_code: { $ref: "#/components/schemas/MFACode" }
+                enrollment_token: { type: string, description: From `401 mfa_enrollment_required`; see above. }
                 opaque_login_id: { type: string, description: Experimental; see above. }
                 ke3: { $ref: "#/components/schemas/OPAQUEBytes" }
                 webauthn_challenge_id: { type: string, description: New; see above. }
@@ -1218,6 +1337,7 @@ paths:
                 device_token: { $ref: "#/components/schemas/DeviceToken" }
                 remember_device: { $ref: "#/components/schemas/RememberDevice" }
       responses:
+        "422": { $ref: "#/components/responses/TokenTooLarge" }
         "200":
           description: Authorization code
           content:
@@ -1257,7 +1377,7 @@ paths:
       operationId: ssoAuthorize
       summary: Request an authorization code through the sign-in app
       description: |
-        Not ready to use: single sign-on is still being built and has not been independently reviewed.
+        Not ready to use: single sign-on has not been independently reviewed.
 
         Called by the tenant's sign-in app, from its server, for another application
         of the same tenant that has `sso_enabled` on. Send the sign-in app's credentials
@@ -1270,10 +1390,35 @@ paths:
         credential is checked: this is a server-to-server call.
 
         Send `email` and `password` (or `mfa_token` and `mfa_code` after
-        `401 mfa_required`) to sign in. The answer then carries `sso_token`, shown only
+        `401 mfa_required`, or `enrollment_token` and `mfa_code` after
+        `401 mfa_enrollment_required` and `POST /api/v1/auth/login/mfa/enroll` with the
+        sign-in app's credentials) to sign in. An enrolment answers with ten
+        `recovery_codes` too, shown only this once; a token whose sign-in was not a
+        password answers `400 invalid_request`. The answer then carries `sso_token`, shown only
         this once. Send `sso_token` alone to get a code for another application from the
         same shared sign-in; the answer has no `sso_token`. The answer is `login_required`
-        when the token is unknown, ended or expired, and for `prompt=none` without one.
+        when the token is unknown, ended or expired, and while the tenant's MFA rule covers the
+        user and the shared sign-in was opened without a second factor. That refusal ends
+        nothing, and the sign-in that follows asks for MFA or for enrolment.
+
+        `prompt=none` works with `sso_token` alone: it answers with a code and nobody is
+        asked anything. Without a token, or with `email` and `password` or an MFA step, it
+        answers `login_required`, and no password is checked. With any other value beside
+        `none` it answers `invalid_request`.
+
+        `max_age` is compared with the time of the shared sign-in. If the user signed in more
+        than `max_age` seconds ago, or `max_age` is 0, `sso_token` alone answers
+        `login_required`, also with `prompt=none`.
+
+        `login_required`, `account_selection_required` and `consent_required` carry
+        `redirect_to` in `error.details`: `redirect_uri` with `error`, `iss` and, if the
+        request had one, `state` appended, which is where the application expects the
+        error (as OpenID Connect Core section 3.1.2.6 describes). Chabi redirects nobody;
+        the sign-in app may send the browser there. For `login_required` and
+        `account_selection_required` it may show its sign-in form instead, unless the
+        request had `prompt=none`; for `consent_required` a sign-in gets the same error
+        again. No other error carries it.
+
         Device fields, OPAQUE, WebAuthn and social sign-in are not accepted.
       security: [{ clientBasic: [] }, {}]
       requestBody:
@@ -1301,7 +1446,9 @@ paths:
                 password: { type: string, format: password }
                 mfa_token: { type: string }
                 mfa_code: { $ref: "#/components/schemas/MFACode" }
+                enrollment_token: { type: string, description: From `401 mfa_enrollment_required`; see above. }
       responses:
+        "422": { $ref: "#/components/responses/TokenTooLarge" }
         "200":
           description: Authorization code
           content:
@@ -1314,13 +1461,15 @@ paths:
         "400":
           description: |
             `invalid_request`, `invalid_redirect_uri`, `login_required`,
-            `account_selection_required`, `consent_required`, `sso_not_allowed`, or a
-            malformed body.
+            `account_selection_required`, `consent_required`, or a
+            malformed body. `login_required`, `account_selection_required` and
+            `consent_required` have `redirect_to` in `error.details`.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/MFAConflict" }
         "423": { $ref: "#/components/responses/Locked" }
         "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/sso/logout:
@@ -1329,7 +1478,7 @@ paths:
       operationId: ssoLogout
       summary: End a shared sign-in
       description: |
-        Not ready to use: single sign-on is still being built and has not been independently reviewed.
+        Not ready to use: single sign-on has not been independently reviewed.
 
         Ends the shared sign-in that `sso_token` names and revokes every session opened
         from it. Answers 204 for a token that is unknown or another sign-in app's, and
@@ -1367,14 +1516,20 @@ paths:
         |---|---|---|
         | `authorization_code` | `code`, `redirect_uri`, `code_verifier` | Any application. Confidential ones also authenticate. |
         | `refresh_token` | `refresh_token` | Any application. Rotates the refresh token. |
-        | `client_credentials` | — | Confidential applications. Token identifies the application itself. |
+        | `client_credentials` | `scope` (optional) | Confidential applications. The token carries the permissions of the roles assigned to the application; `scope`, a space-separated list of permission names, narrows it. A name the application does not hold answers `400 invalid_scope`. |
+
+        This is the `scope` parameter and the `invalid_scope` error of RFC 6749. Without
+        `scope` the token also carries the role names in `roles`; a narrowed token carries
+        no `roles`. An application with no roles gets a token with no authority, and any `scope`
+        it sends is `invalid_scope`. An empty `scope`, or only spaces, counts as absent.
 
         Confidential applications authenticate with HTTP Basic or `client_id` +
         `client_secret` in the form. Public applications send `client_id` only.
 
         An authorization code works once and for 60 seconds. Presenting a code a second
         time revokes the session it opened. Every unusable code or refresh token answers
-        `400 invalid_grant` without saying why.
+        `400 invalid_grant` without saying why. A good request whose access token would be
+        over 16 KiB answers `400 token_too_large`.
       security: [{ clientBasic: [] }, {}]
       requestBody:
         required: true
@@ -1391,6 +1546,7 @@ paths:
                 refresh_token: { type: string, description: For `refresh_token`. }
                 client_id: { type: string }
                 client_secret: { type: string }
+                scope: { type: string, description: "For `client_credentials`, optional. Space-separated permission names, at most 4096 bytes. Read from the body only." }
       responses:
         "200":
           description: Tokens
@@ -1405,8 +1561,126 @@ paths:
                   refresh_token: { type: string, description: Absent for `client_credentials`. }
                   refresh_expires_in: { type: integer }
                   session_id: { type: string }
-                  scope: { type: string }
+                  scope: { type: string, description: "For `authorization_code`, the scope of the authorization. For `client_credentials`, the granted permission names; absent when there are none." }
                   id_token: { type: string, description: "Present when the `openid` scope was requested." }
+        "400":
+          description: |
+            The OAuth error object. `token_too_large` means the access token would be over
+            16 KiB: reduce the roles or permissions of the user or the application, or ask
+            for a narrower `scope`. A refresh token is not spent; an authorization code is,
+            and its session ends.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: { type: string, enum: [invalid_request, invalid_client, invalid_grant, invalid_scope, unsupported_grant_type, token_too_large] }
+                  error_description: { type: string }
+        "401": { $ref: "#/components/responses/OAuthError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/oauth/revoke:
+    post:
+      tags: [OAuth 2.0]
+      operationId: oauthRevoke
+      summary: Revoke a token (end its session)
+      description: |
+        Ends the session behind a refresh token or an access token. This route uses the
+        request and answer formats of RFC 7009, **not** the Chabi envelope: the request is
+        form-encoded, success is `200` with an empty body, and an error is
+        `{"error", "error_description"}`. The form is read from the body only, never from
+        the query string.
+
+        Confidential applications authenticate with HTTP Basic or `client_id` +
+        `client_secret` in the form. Public applications send `client_id` only. An
+        application that cannot be identified gets `401 invalid_client`, whatever the
+        reason.
+
+        What to know:
+
+        - Revoking a refresh token or an unexpired access token ends the whole session: the
+          refresh token stops working, and Chabi's own API and both introspection routes
+          refuse the session's access tokens at once. A resource server that verifies
+          access tokens offline accepts them until they expire.
+        - An unknown or malformed token, an expired access token, and a token that belongs
+          to another application, are answered with `200` and change nothing. RFC 7009 describes
+          refusing a token of another client; Chabi does not, so that this route cannot be
+          used to find out which tokens exist.
+        - To sign out, revoke the refresh token: a used or expired refresh token still ends
+          its session.
+        - A client-credentials token has no session and cannot be revoked: its own
+          application gets `400 unsupported_token_type`.
+        - `token_type_hint` only orders the lookup. `access_token` looks for an access
+          token first; any other value is ignored.
+        - A request over the rate limit gets the Chabi envelope with `429`, not the error
+          object above.
+      security: [{ clientBasic: [] }, {}]
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: { type: string, description: A refresh token or an access token of the calling application. }
+                token_type_hint: { type: string, description: "`access_token` or `refresh_token`. Optional; any other value is ignored." }
+                client_id: { type: string }
+                client_secret: { type: string }
+      responses:
+        "200": { description: "Done. The body is empty, whether or not a session was ended." }
+        "400": { $ref: "#/components/responses/OAuthError" }
+        "401": { $ref: "#/components/responses/OAuthError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/oauth/introspect:
+    post:
+      tags: [OAuth 2.0]
+      operationId: oauthIntrospect
+      summary: Check a token's live state (plain answer)
+      description: |
+        The same check as `POST /api/v1/auth/introspect`, with the same answer. This route
+        uses the request and answer formats of RFC 7662, **not** the Chabi envelope: the
+        request is form-encoded and the answer is the introspection object itself, not
+        wrapped in `data`. An error is `{"error", "error_description"}`. The form is read
+        from the body only, never from the query string.
+
+        Only a confidential application may ask, with HTTP Basic or `client_id` +
+        `client_secret` in the form, and only about tokens of its own tenant. A public
+        application, a wrong secret or no credentials is `401 invalid_client`.
+
+        What to know:
+
+        - Only access tokens are reported. A refresh token, any invalid, expired, foreign
+          or revoked token, and a token whose session no longer meets the tenant's MFA rule
+          (`mfa_required`), yields exactly `{"active": false}` with status 200. Asking about
+          a refresh token does not spend it.
+        - A `scope` member appears only for a client-credentials token that still has
+          permissions; user tokens have no `scope` member. There is no `username` member.
+          `tid`, `sid`, `email`,
+          `roles` and `permissions` are Chabi's own members.
+        - `token_type_hint` is accepted and ignored.
+        - The caller is identified by application credentials only; a bearer token is not
+          accepted for that.
+        - A request over the rate limit gets the Chabi envelope with `429`, not the error
+          object above. This route shares the per-address limit of the sign-in routes.
+      security: [{ clientBasic: [] }, {}]
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: { type: string, description: An access token. }
+                token_type_hint: { type: string, description: Accepted and ignored. }
+                client_id: { type: string }
+                client_secret: { type: string }
+      responses:
+        "200":
+          description: Token state
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Introspection" }
         "400": { $ref: "#/components/responses/OAuthError" }
         "401": { $ref: "#/components/responses/OAuthError" }
         "429": { $ref: "#/components/responses/RateLimited" }
@@ -1527,7 +1801,7 @@ paths:
       operationId: opaqueSwitchStart
       summary: Start switching to OPAQUE (experimental)
       description: |
-        **Experimental, REST only, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
+        **Experimental, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
         while off). Registers a new OPAQUE record for the signed-in user, whether they had
         a password or a record before. The calling session must have signed in within the
         last 5 minutes, else `401 recent_sign_in_required`. This route is rate limited.
@@ -1560,7 +1834,7 @@ paths:
       operationId: opaqueSwitchFinish
       summary: Finish switching to OPAQUE (experimental)
       description: |
-        **Experimental, REST only, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
+        **Experimental, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
         while off). Stores the record, which replaces the user's password or earlier
         record, and revokes every other session of the user; the calling session stays
         signed in, and must still have signed in within the last 5 minutes.
@@ -1709,7 +1983,10 @@ paths:
       tags: [Self-service]
       operationId: disableMFA
       summary: Turn MFA off
-      description: Deletes the secret and the recovery codes.
+      description: |
+        Deletes the secret and the recovery codes. A user whose tenant's policy requires MFA
+        (`mfa_required`) cannot turn it off: the answer is `403 mfa_required_by_policy`,
+        before the password and the code are checked.
       security: [{ userToken: [] }]
       requestBody:
         required: true
@@ -2346,7 +2623,11 @@ paths:
       summary: Rename, suspend or configure a tenant
       description: |
         Root only. Suspending a tenant immediately rejects its applications' credentials and
-        its users' tokens on Chabi's API and through introspection.
+        its users' tokens on Chabi's API and through introspection. With the memory cache
+        (`CHABI_MEMORY_CACHE_TTL`, off by default), other instances may accept the
+        applications' credentials until their copy expires. The policy fields are
+        changed at `PATCH /api/v1/tenants/{tenant_id}/policy`; sent here, or at
+        `POST /api/v1/tenants`, they answer `400 invalid_json` like any unknown field.
       security: [{ adminKey: [] }]
       parameters:
         - $ref: "#/components/parameters/IfMatch"
@@ -2371,6 +2652,94 @@ paths:
                 type: object
                 properties:
                   data: { $ref: "#/components/schemas/Tenant" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/UpdateConflict" }
+        "412": { $ref: "#/components/responses/PreconditionFailed" }
+
+  /api/v1/tenants/{tenant_id}/policy:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+    get:
+      tags: [Tenants]
+      operationId: getTenantPolicy
+      summary: Get a tenant's policy
+      description: |
+        Root, or the tenant's administrators. The values as stored (0 follows the server),
+        the effective values, and the range each number must stay in. The `ETag` is the
+        tenant's. Read from the main database, never from the shared cache.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/IfNoneMatch"
+      responses:
+        "200":
+          description: The policy
+          headers:
+            ETag: { $ref: "#/components/headers/ETag" }
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/TenantPolicy" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "304": { $ref: "#/components/responses/NotModified" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [Tenants]
+      operationId: updateTenantPolicy
+      summary: Change a tenant's policy
+      description: |
+        Root, or the tenant's administrators (who still cannot rename or suspend the
+        tenant). Changes the fields sent. A tenant can be stricter than the server, never
+        looser: each number is 0 (follow the server) or inside its range in `limits`, and
+        a value outside it answers `400 validation_failed` naming the field. Requiring MFA
+        (`admins` or `all`) needs `CHABI_MFA_KEY` (`403 mfa_unavailable` without it).
+        `If-Match` takes the tenant's `ETag`. Each change is audited as
+        `tenant.policy.updated` with the old and new values.
+
+        What a change does: with `mfa_required` on, a covered user without MFA is asked to
+        set it up at the next sign-in (`401 mfa_enrollment_required`), cannot turn MFA off
+        (`403 mfa_required_by_policy`), and a session of a covered user that was opened
+        without a second factor (or before this version) stops at its next check by Chabi
+        (refresh, code exchange, Chabi's API, introspection) without being revoked: turning
+        the rule off again brings it back. Access tokens that an application verifies
+        itself stay valid until they expire. `admins` covers the users who hold
+        `chabi:admin` at the time of each check. A longer `password_min_length` applies to
+        passwords set from now on. A lower `max_failed_logins` or a longer
+        `lockout_seconds` applies from the next wrong attempt and never shortens a lock
+        that is running.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                mfa_required: { $ref: "#/components/schemas/MFARequired" }
+                password_min_length: { type: integer, description: "0, or inside `limits.password_min_length`." }
+                max_failed_logins: { type: integer, description: "0, or inside `limits.max_failed_logins`." }
+                lockout_seconds: { type: integer, description: "0, or inside `limits.lockout_seconds`." }
+      responses:
+        "200":
+          description: The policy as changed
+          headers:
+            ETag: { $ref: "#/components/headers/ETag" }
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/TenantPolicy" }
                   meta: { $ref: "#/components/schemas/Meta" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -2508,7 +2877,7 @@ paths:
       operationId: setApplicationSSO
       summary: Allow or stop single sign-on for an application
       description: |
-        Not ready to use: single sign-on is still being built and has not been independently reviewed.
+        Not ready to use: single sign-on has not been independently reviewed.
 
         Allowing it needs every redirect URI to be https. Stopping it ends nothing:
         sessions already open keep working.
@@ -2536,7 +2905,10 @@ paths:
       tags: [Applications]
       operationId: rotateApplicationSecret
       summary: Issue a new client secret
-      description: The previous secret stops working immediately. Confidential applications only.
+      description: |
+        The previous secret stops working immediately. With the memory cache
+        (`CHABI_MEMORY_CACHE_TTL`, off by default), other instances may accept it until
+        their copy expires. Confidential applications only.
       security: [{ adminKey: [] }, { userToken: [] }]
       responses:
         "200":
@@ -2554,6 +2926,92 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/UpdateConflict" }
 
+  /api/v1/tenants/{tenant_id}/applications/{id}/roles:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/ID"
+    get:
+      tags: [Applications]
+      operationId: listApplicationRoles
+      summary: Roles assigned to an application
+      security: [{ adminKey: [] }, { userToken: [] }]
+      responses:
+        "200":
+          description: Roles
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/Role" } }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/tenants/{tenant_id}/applications/{id}/effective-permissions:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/ID"
+    get:
+      tags: [Applications]
+      operationId: listApplicationEffectivePermissions
+      summary: Permissions an application holds and the roles that grant each
+      description: |
+        For a tenant administrator or the root key. Sorted by permission, roles sorted by name.
+        Chabi's own `chabi:` and `keyora:` permissions are left out, as they are never put
+        into a client-credentials token. An application with no roles gets an empty list.
+        Nothing is written to the audit log.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      responses:
+        "200":
+          description: Effective permissions
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/EffectivePermission" } }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/tenants/{tenant_id}/applications/{id}/roles/{role_id}:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/ID"
+      - name: role_id
+        in: path
+        required: true
+        schema: { type: string }
+    put:
+      tags: [Applications]
+      operationId: assignApplicationRole
+      summary: Assign a role to an application
+      description: |
+        Idempotent. Confidential applications only (`400 not_confidential`), and never the
+        built-in admin role (`403 reserved`). The role's permissions appear in
+        client-credentials tokens issued from now on.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      responses:
+        "204": { description: Assigned }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [Applications]
+      operationId: unassignApplicationRole
+      summary: Remove a role from an application
+      description: |
+        Tokens already issued keep their claims until they expire. Introspection reports
+        the authority as it is now.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      responses:
+        "204": { description: Removed }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
   /api/v1/tenants/{tenant_id}/sso-application:
     parameters:
       - $ref: "#/components/parameters/TenantID"
@@ -2562,7 +3020,7 @@ paths:
       operationId: setTenantSSOApplication
       summary: Set the tenant's sign-in app for single sign-on
       description: |
-        Not ready to use: single sign-on is still being built and has not been independently reviewed.
+        Not ready to use: single sign-on has not been independently reviewed.
 
         Root only. `application_id` must be an active confidential application of the
         tenant; an empty string clears it. Any change, even to the same application,
@@ -2740,7 +3198,7 @@ paths:
       operationId: endUserSSO
       summary: End a user's shared sign-ins
       description: |
-        Not ready to use: single sign-on is still being built and has not been independently reviewed.
+        Not ready to use: single sign-on has not been independently reviewed.
 
         Ends every shared sign-in of the user and revokes the sessions opened from them.
       security: [{ adminKey: [] }, { userToken: [] }]
@@ -3190,6 +3648,76 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/tenants/{tenant_id}/audit-events/export:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+    get:
+      tags: [Sessions and audit]
+      operationId: exportAuditEvents
+      summary: Export the audit trail as JSON Lines (new)
+      description: |
+        New, not independently reviewed. The audit events oldest first, one JSON object per
+        line, for a system that pulls them regularly. A success is **not** the Chabi envelope;
+        errors are.
+
+        Keep the `Next-Cursor` header and send it as `cursor` to continue; store the cursor only
+        after you have stored every line. A page shorter than `limit` is the last one for now:
+        ask again later with the same cursor to get only what is new.
+
+        Events of the last 10 seconds are held back, because an event is stored a little after
+        the time it carries. An event can still be missed if the difference between the clocks
+        of two instances and the time it takes to store the event come to more than that
+        together. If that matters, read an overlapping time window again, **without**
+        `cursor`: with a `cursor`, `from` cannot go back before it. An event is not promised to
+        come only once: overlapping windows return it again, so drop duplicates by `id`.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - name: from
+          in: query
+          description: |
+            Only events at or after this time. An empty value answers `400 validation_failed`.
+            With a `cursor`, it cannot go back before the cursor; to read a window again, leave
+            `cursor` out.
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          description: |
+            Only events before this time. Must be after `from`.
+            An empty value answers `400 validation_failed`.
+          schema: { type: string, format: date-time }
+        - name: type
+          in: query
+          description: Exact event type, for example `user.login.failed` or `token.reuse_detected`.
+          schema: { type: string }
+        - name: actor_id
+          in: query
+          schema: { type: string }
+        - name: cursor
+          in: query
+          description: |
+            The `Next-Cursor` of an earlier page of this export. It belongs to the tenant and to
+            the `type` and `actor_id` it was made with; `from` and `to` may change, but `from`
+            cannot go back before the cursor: to read a window again, leave the cursor out. An
+            empty value or a cursor from elsewhere answers `400 validation_failed`.
+          schema: { type: string, minLength: 1, maxLength: 512 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 1000, default: 500 }
+      responses:
+        "200":
+          description: Events, oldest first, one `AuditLine` per line. The body is empty when there are none.
+          headers:
+            Next-Cursor:
+              description: |
+                The position after the last line, or the `cursor` that was sent when there are no
+                lines. Absent only when no `cursor` was sent and nothing matched.
+              schema: { type: string }
+          content:
+            application/x-ndjson:
+              schema: { $ref: "#/components/schemas/AuditLine" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
   /api/v1/tenants/{tenant_id}/identity-providers:
     parameters:
       - $ref: "#/components/parameters/TenantID"
@@ -3387,6 +3915,15 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
+    TokenTooLarge:
+      description: |
+        The access token would be over 16 KiB, which Chabi's own verification refuses, so
+        none is issued (`token_too_large`). Reduce the roles or permissions of the user.
+        A sign-in is refused before it opens a session, and a refresh before it spends the
+        refresh token.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
     IdempotencyKeyReused:
       description: The `Idempotency-Key` was used with a different request (`idempotency_key_reused`).
       content:
@@ -3435,7 +3972,9 @@ components:
         Authentication failed. Codes: `unauthenticated`, `invalid_token`, `invalid_client`,
         `invalid_credentials`, `invalid_refresh_token`, `refresh_token_reused`,
         `mfa_required`, `invalid_mfa_token`, `invalid_mfa_code`, `invalid_webauthn_credential`, `invalid_passkey`,
-        `recent_sign_in_required`, `external_sign_in_failed`.
+        `recent_sign_in_required`, `external_sign_in_failed`, `mfa_enrollment_required`
+        (the tenant requires MFA of a user who has none; `error.details` has
+        `enrollment_token` and `expires_in`), `invalid_enrollment_token`.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -3448,7 +3987,9 @@ components:
       description: |
         Authenticated but not allowed. Codes: `forbidden`, `origin_not_allowed`,
         `account_disabled`, `email_not_verified`, `reserved`, `mfa_unavailable`,
-        `social_login_unavailable`, `external_account_not_linked`.
+        `social_login_unavailable`, `external_account_not_linked`, `sso_not_allowed`
+        (single sign-on, not ready to use), `mfa_required_by_policy` (the tenant's policy
+        keeps MFA on).
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -3575,13 +4116,15 @@ components:
                   expires_in: { type: integer, example: 300, description: Seconds left to finish. }
               meta: { $ref: "#/components/schemas/Meta" }
     OAuthError:
-      description: RFC 6749 error response.
+      description: |
+        The error object of the OAuth endpoints (RFC 6749 section 5.2), not the Chabi
+        envelope. `unsupported_token_type` comes from the revocation endpoint only.
       content:
         application/json:
           schema:
             type: object
             properties:
-              error: { type: string, enum: [invalid_request, invalid_client, invalid_grant, unsupported_grant_type] }
+              error: { type: string, enum: [invalid_request, invalid_client, invalid_grant, invalid_scope, unsupported_grant_type, unsupported_token_type] }
               error_description: { type: string }
     User:
       description: User
@@ -3761,6 +4304,10 @@ components:
           allOf:
             - $ref: "#/components/schemas/DeviceGrant"
           description: Set by a sign-in on an application that tracks devices (not by refresh or the token endpoint).
+        recovery_codes:
+          type: array
+          items: { type: string }
+          description: Only after a sign-in that set up MFA (enrolment at sign-in), shown this once. Ten codes, as `RecoveryCodes`.
     Authorization:
       type: object
       description: The authorization response of the authorization code flow.
@@ -3775,9 +4322,13 @@ components:
         expires_in: { type: integer, example: 60 }
         iss: { type: string, format: uri, description: Chabi's issuer (RFC 9207). }
         device: { $ref: "#/components/schemas/DeviceGrant" }
+        recovery_codes:
+          type: array
+          items: { type: string }
+          description: Only after a sign-in that set up MFA (enrolment at sign-in), shown this once. Ten codes, as `RecoveryCodes`.
     SSOAuthorization:
       type: object
-      description: "Not ready to use: single sign-on is still being built and has not been independently reviewed. The authorization response of the authorization code flow, without `device`: a shared sign-in never returns one."
+      description: "Not ready to use: single sign-on has not been independently reviewed. The authorization response of the authorization code flow, without `device`: a shared sign-in never returns one."
       properties:
         code: { type: string, description: Single use; valid for `expires_in` seconds., example: chc_... }
         state: { type: string, description: "The `state` of the request, unchanged." }
@@ -3791,6 +4342,10 @@ components:
         sso_token: { type: string, description: "Shown only by a sign-in, once. Never returned when only an `sso_token` was sent.", example: chso_... }
         auth_time: { type: string, format: date-time, description: When the user signed in. }
         sso_expires_at: { type: string, format: date-time, description: When the shared sign-in ends at the latest. Using it does not move it. }
+        recovery_codes:
+          type: array
+          items: { type: string }
+          description: Only after a sign-in that set up MFA (enrolment at sign-in), shown this once. Ten codes, as `RecoveryCodes`.
     DeviceToken:
       type: string
       maxLength: 512
@@ -3974,6 +4529,16 @@ components:
         email: { type: string }
         roles: { type: array, items: { type: string } }
         permissions: { type: array, items: { type: string } }
+        amr:
+          type: array
+          items: { type: string, enum: [pwd, otp, user, mfa] }
+          description: |
+            How the user signed in. Chabi puts these values in `amr`: `pwd` (a password,
+            also with OPAQUE), `otp` (an authenticator app code), `user` (a security key or
+            a passkey) and `mfa` (a second factor was checked in that sign-in, or a passkey
+            stood in for both). A social sign-in and a remembered device add nothing. Absent
+            when empty, and on client-credentials tokens. A refresh does not change it.
+        auth_time: { type: integer, description: "When the user signed in, in seconds since the Unix epoch. Absent on client-credentials tokens." }
     Introspection:
       type: object
       required: [active]
@@ -3986,9 +4551,24 @@ components:
         email: { type: string }
         roles: { type: array, items: { type: string } }
         permissions: { type: array, items: { type: string } }
+        scope: { type: string, description: "On a client-credentials token only: the permissions it still has, space-separated. Absent when there are none." }
         iss: { type: string }
         exp: { type: integer }
         iat: { type: integer }
+        aud: { type: array, items: { type: string }, description: "The token's audience, always an array. Only on an active answer." }
+        nbf: { type: integer, description: Only on an active answer. }
+        jti: { type: string, description: "The token's identifier. Only on an active answer." }
+        token_type: { type: string, enum: [Bearer], description: Only on an active answer. }
+        amr:
+          type: array
+          items: { type: string, enum: [pwd, otp, user, mfa] }
+          description: |
+            How the user signed in. Chabi puts these values in `amr`: `pwd` (a password,
+            also with OPAQUE), `otp` (an authenticator app code), `user` (a security key or
+            a passkey) and `mfa` (a second factor was checked in that sign-in, or a passkey
+            stood in for both). A social sign-in and a remembered device add nothing. Absent
+            when empty, and on client-credentials tokens. Read from the session, not the token.
+        auth_time: { type: integer, description: "When the user signed in, in seconds since the Unix epoch. Absent on client-credentials tokens." }
     JWKS:
       type: object
       properties:
@@ -4012,8 +4592,53 @@ components:
         status: { type: string, enum: [active, suspended] }
         mfa_remember_days: { $ref: "#/components/schemas/MFARememberDays" }
         sso_application_id: { type: string, description: "The sign-in app for single sign-on (not ready to use); absent when none is set." }
+        mfa_required: { $ref: "#/components/schemas/MFARequired" }
+        password_min_length: { type: integer, description: As stored; 0 follows the server. See `TenantPolicy`. }
+        max_failed_logins: { type: integer, description: As stored; 0 follows the server. See `TenantPolicy`. }
+        lockout_seconds: { type: integer, description: As stored; 0 follows the server. See `TenantPolicy`. }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+    MFARequired:
+      type: string
+      enum: ["off", admins, all]
+      description: |
+        Who must sign in with a second factor: nobody besides the users who turned MFA on
+        (`off`, the default), the users who hold `chabi:admin` (`admins`), or everyone
+        (`all`). A passkey and a device remembered at the MFA step meet the rule.
+    TenantPolicyValues:
+      type: object
+      required: [mfa_required, password_min_length, max_failed_logins, lockout_seconds]
+      properties:
+        mfa_required: { $ref: "#/components/schemas/MFARequired" }
+        password_min_length: { type: integer, description: The shortest password the tenant's users can set. }
+        max_failed_logins: { type: integer, description: Wrong passwords (or codes) in a row before a lock. }
+        lockout_seconds: { type: integer, description: How long a lock lasts. }
+    TenantPolicyRange:
+      type: object
+      required: [min, max]
+      properties:
+        min: { type: integer }
+        max: { type: integer }
+    TenantPolicy:
+      description: |
+        A tenant's policy: the values as stored (0 follows the server's
+        `CHABI_PASSWORD_MIN_LENGTH`, `CHABI_MAX_FAILED_LOGINS` or `CHABI_LOCKOUT_DURATION`),
+        the `effective` values (never weaker than the server's, even if the server was
+        made stricter after a value was stored), and the `limits` a stored number other
+        than 0 must stay in.
+      allOf:
+        - $ref: "#/components/schemas/TenantPolicyValues"
+        - type: object
+          required: [effective, limits]
+          properties:
+            effective: { $ref: "#/components/schemas/TenantPolicyValues" }
+            limits:
+              type: object
+              required: [password_min_length, max_failed_logins, lockout_seconds]
+              properties:
+                password_min_length: { $ref: "#/components/schemas/TenantPolicyRange" }
+                max_failed_logins: { $ref: "#/components/schemas/TenantPolicyRange" }
+                lockout_seconds: { $ref: "#/components/schemas/TenantPolicyRange" }
     ApplicationInput:
       type: object
       properties:
@@ -4160,3 +4785,19 @@ components:
         request_id: { type: string }
         metadata: { type: object, additionalProperties: { type: string } }
         created_at: { type: string, format: date-time }
+    AuditLine:
+      type: object
+      description: One line of the audit export. Every key is always present. New keys may be added at the end.
+      required: [id, type, created_at, tenant_id, actor_type, actor_id, target_id, ip, user_agent, request_id, metadata]
+      properties:
+        id: { type: string, format: uuid }
+        type: { type: string, example: user.login.succeeded }
+        created_at: { type: string, format: date-time, description: UTC with milliseconds., example: "2030-01-01T12:00:00.000Z" }
+        tenant_id: { type: string, format: uuid }
+        actor_type: { type: string, enum: [user, application, root, anonymous] }
+        actor_id: { type: string, description: Empty when there is none. }
+        target_id: { type: string, description: Empty when there is none. }
+        ip: { type: string }
+        user_agent: { type: string }
+        request_id: { type: string }
+        metadata: { type: object, additionalProperties: { type: string }, description: "`{}` when empty." }

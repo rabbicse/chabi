@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -190,4 +191,121 @@ func TestConfigValidation(t *testing.T) {
 			t.Errorf("BearerToken(%q) = %q, want %q", header, got, want)
 		}
 	}
+}
+
+// machine returns a mod that turns the fake token into the client-credentials
+// token of application app in tenant tid.
+func machine(app, tid string, permissions ...string) func(*jwt.Claims) {
+	return func(c *jwt.Claims) {
+		c.Subject, c.ClientID, c.Audience = app, app, jwt.Audience{app}
+		c.TokenUse, c.SessionID, c.TenantID = jwt.UseAccess, "", tid
+		c.Roles, c.Permissions = nil, permissions
+	}
+}
+
+func TestGuardRefusesMachineTokensByDefault(t *testing.T) {
+	f := newFakeChabi(t)
+	signer := f.addKey(t, "k1")
+	g, err := New(Config{Issuer: f.srv.URL, Audience: "app_web"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, mod := range map[string]func(*jwt.Claims){
+		"with_permissions":    machine("app_job", "t1", "ledger:read"),
+		"without_permissions": machine("app_job", "t1"),
+		"without_a_tenant":    machine("app_job", "", "ledger:read"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := g.Verify(t.Context(), f.token(t, signer, mod)); !errors.Is(err, jwt.ErrAudience) {
+				t.Fatalf("got %v, want ErrAudience", err)
+			}
+		})
+	}
+}
+
+// A machine token of the application named by Audience needs no
+// MachineTenantID. IsMachine tells it apart from a user's token.
+func TestGuardAcceptsTheMachineTokenOfItsOwnAudience(t *testing.T) {
+	f := newFakeChabi(t)
+	signer := f.addKey(t, "k1")
+	g, err := New(Config{Issuer: f.srv.URL, Audience: "app_web"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := g.Verify(t.Context(), f.token(t, signer, machine("app_web", "t1", "ledger:read")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.IsMachine() || !c.HasPermission("ledger:read") {
+		t.Fatalf("claims: %+v", c)
+	}
+}
+
+func TestGuardAcceptsMachineTokensOnlyOfItsTenant(t *testing.T) {
+	f := newFakeChabi(t)
+	signer := f.addKey(t, "k1")
+	g, err := New(Config{Issuer: f.srv.URL, Audience: "app_web", MachineTenantID: "t1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// job is a machine token of tenant t1, then changed by mod.
+	job := func(mod func(*jwt.Claims)) string {
+		return f.token(t, signer, func(c *jwt.Claims) {
+			machine("app_job", "t1", "ledger:read")(c)
+			if mod != nil {
+				mod(c)
+			}
+		})
+	}
+	ok := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
+
+	t.Run("its_tenant", func(t *testing.T) {
+		if rec := call(g.Middleware(RequirePermission("ledger:read")(ok)), job(nil)); rec.Code != 200 {
+			t.Fatalf("held permission: %d %s", rec.Code, rec.Body)
+		}
+		if rec := call(g.Middleware(RequirePermission("ledger:write")(ok)), job(nil)); rec.Code != 403 {
+			t.Fatalf("permission not held: %d %s", rec.Code, rec.Body)
+		}
+	})
+	for name, mod := range map[string]func(*jwt.Claims){
+		"another_tenant": func(c *jwt.Claims) { c.TenantID = "t2" },
+		"no_tenant":      func(c *jwt.Claims) { c.TenantID = "" },
+		"user_token_of_another_application": func(c *jwt.Claims) {
+			c.Subject, c.SessionID = "user-1", "s1"
+			c.ClientID, c.Audience = "app_other", jwt.Audience{"app_other"}
+		},
+		// Everything but the session would make this a machine token.
+		"has_a_session":             func(c *jwt.Claims) { c.SessionID = "s1" },
+		"subject_is_not_the_client": func(c *jwt.Claims) { c.Subject = "user-1" },
+		"two_audiences":             func(c *jwt.Claims) { c.Audience = jwt.Audience{"app_job", "app_other"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := g.Verify(t.Context(), job(mod)); !errors.Is(err, jwt.ErrAudience) {
+				t.Fatalf("got %v, want ErrAudience", err)
+			}
+		})
+	}
+	t.Run("user_token_of_the_audience", func(t *testing.T) {
+		user := f.token(t, signer, func(c *jwt.Claims) {
+			c.Audience, c.ClientID = jwt.Audience{"app_web"}, "app_web"
+			c.TokenUse, c.SessionID, c.TenantID = jwt.UseAccess, "s1", "t1"
+		})
+		if _, err := g.Verify(t.Context(), user); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("id_token", func(t *testing.T) {
+		for _, aud := range []string{"app_web", "app_job"} {
+			id := job(func(c *jwt.Claims) { c.TokenUse, c.Audience = jwt.UseID, jwt.Audience{aud} })
+			if _, err := g.Verify(t.Context(), id); !errors.Is(err, ErrIDToken) {
+				t.Fatalf("audience %s: got %v, want ErrIDToken", aud, err)
+			}
+		}
+	})
+	t.Run("expired", func(t *testing.T) {
+		old := job(func(c *jwt.Claims) { c.ExpiresAt = time.Now().Add(-time.Minute).Unix() })
+		if _, err := g.Verify(t.Context(), old); !errors.Is(err, jwt.ErrExpired) {
+			t.Fatalf("got %v, want ErrExpired", err)
+		}
+	})
 }

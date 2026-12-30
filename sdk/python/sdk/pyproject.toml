@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chabi-sdk"
+version = "0.0.0"
+description = "Client and resource-server SDK for Chabi. New, not independently reviewed, not published yet."
+requires-python = ">=3.10"
+license = "GPL-3.0-only"
+dependencies = ["PyJWT[crypto]>=2.10.1,<3"]
+# "Private :: Do Not Upload" makes PyPI refuse the package: it is not published.
+classifiers = ["Private :: Do Not Upload", "Typing :: Typed"]
+
+[project.optional-dependencies]
+async = ["httpx>=0.27,<1"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+chabi = ["py.typed"]

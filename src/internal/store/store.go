@@ -90,9 +90,13 @@ type SessionFilter struct {
 	Now        time.Time
 }
 
+// AuditFilter narrows a tenant's audit events; a zero field matches all. From
+// is inclusive and Until exclusive; a zero time leaves that side open.
 type AuditFilter struct {
 	Type    string
 	ActorID string
+	From    time.Time
+	Until   time.Time
 }
 
 // Lookup holds the reads that sign-in makes on almost every request. It may
@@ -118,7 +122,10 @@ type Store interface {
 	CreateTenant(ctx context.Context, t *domain.Tenant) error
 	GetTenant(ctx context.Context, id string) (*domain.Tenant, error)
 	ListTenants(ctx context.Context, p Page) ([]*domain.Tenant, int, error)
-	// UpdateTenant does not change SSOApplicationID.
+	// UpdateTenant writes Slug, Name, Status, MFARememberDays, the policy
+	// fields (MFARequired, PasswordMinLength, MaxFailedLogins, LockoutSeconds)
+	// and UpdatedAt. It never writes ID, CreatedAt or SSOApplicationID. CreateTenant and UpdateTenant write an empty MFARequired as
+	// domain.MFARequiredOff.
 	UpdateTenant(ctx context.Context, t *domain.Tenant, expect time.Time) error
 	// SetTenantSSOApplication sets SSOApplicationID, or clears it if
 	// applicationID is "". It does not check that the application exists. It is
@@ -170,6 +177,15 @@ type Store interface {
 	AssignRole(ctx context.Context, tenantID, userID, roleID string, at time.Time) error
 	UnassignRole(ctx context.Context, tenantID, userID, roleID string) error
 	ListUserRoles(ctx context.Context, tenantID, userID string) ([]*domain.Role, error)
+	// AssignApplicationRole gives an application a role. Both must belong to
+	// tenantID, otherwise domain.ErrNotFound. Assigning a role twice succeeds.
+	AssignApplicationRole(ctx context.Context, tenantID, applicationID, roleID string, at time.Time) error
+	// UnassignApplicationRole returns domain.ErrNotFound if the application does
+	// not have the role.
+	UnassignApplicationRole(ctx context.Context, tenantID, applicationID, roleID string) error
+	// ListApplicationRoles returns the application's roles with their
+	// permissions, sorted by name; none for an unknown application.
+	ListApplicationRoles(ctx context.Context, tenantID, applicationID string) ([]*domain.Role, error)
 
 	// CreateSession returns domain.ErrNotFound if s.DeviceID is set and does
 	// not name a device of s.UserID in s.TenantID. A session for a device that
@@ -206,7 +222,8 @@ type Store interface {
 	// caller checks the time limits.
 	TouchSSOSession(ctx context.Context, tenantID, id, tokenHash string, lastUsed time.Time) error
 	// RenewSSOSession replaces the token hash, security stamp, auth time,
-	// last-used time and expiry with those in x, in one conditional update.
+	// sign-in methods (AuthMethods), last-used time and expiry with those in
+	// x, in one conditional update.
 	// The ID, tenant, user and sign-in app must match x, the stored hash must
 	// be oldTokenHash and it must not have ended. Otherwise it returns
 	// domain.ErrConflict, so that of two renewals at once only one succeeds.
@@ -407,6 +424,10 @@ type Store interface {
 
 	AppendAuditEvent(ctx context.Context, e *domain.AuditEvent) error
 	ListAuditEvents(ctx context.Context, tenantID string, f AuditFilter, p Page) ([]*domain.AuditEvent, int, error)
+	// ExportAuditEvents returns up to limit events of the tenant, oldest first
+	// (created_at ascending, ties by ID descending: the reverse of ListAuditEvents),
+	// starting just past after when it is set. It does not count.
+	ExportAuditEvents(ctx context.Context, tenantID string, f AuditFilter, after *Cursor, limit int) ([]*domain.AuditEvent, error)
 
 	// DeleteExpired removes expired tokens, authorization codes, sessions,
 	// OPAQUE logins, WebAuthn challenges, external logins and idempotency

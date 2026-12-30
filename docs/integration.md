@@ -32,6 +32,91 @@ How to add Chabi to an application, in any language. For complete programs, see
 | Introspect a token (optional) | Your server → Chabi | Yes |
 | Manage users, roles, applications | Admin tooling → Chabi | Admin credential |
 
+## SDKs (not published yet)
+
+There are SDKs for Go, for TypeScript and JavaScript, and for Python in the repository. They are
+**new, not independently reviewed, and not published yet**: install them from a checkout, as the
+READMEs of the [Go SDK](../sdk/go/README.md), the
+[TypeScript SDK](../sdk/typescript/sdk/README.md) and the
+[Python SDK](../sdk/python/sdk/README.md) say. You do not need them: steps 5 and 6 below
+work with any HTTP client and JWT library, and a Go service can also use
+[`guard`](../src/guard).
+
+Sign-in from your server (step 5):
+
+```go
+client, err := chabi.NewConfidentialClient(
+	chabi.ClientConfig{BaseURL: "https://id.example.com", ClientID: "app_..."},
+	chabi.NewSecret(os.Getenv("CHABI_CLIENT_SECRET")))
+// ...
+tokens, err := client.Login(ctx, chabi.Credentials{Email: email, Password: chabi.NewSecret(password)})
+if errors.Is(err, chabi.ErrMFARequired) {
+	// Ask the user for a code, then: client.LoginMFA. Error.MFA has the token that it needs.
+}
+```
+
+```ts
+import { MfaRequiredError } from "@chabi/sdk";
+import { ConfidentialClient } from "@chabi/sdk/server";
+
+const chabi = new ConfidentialClient({ baseUrl: "https://id.example.com", clientId: "app_...", clientSecret });
+try {
+  const tokens = await chabi.login({ email, password });
+} catch (error) {
+  if (!(error instanceof MfaRequiredError)) throw error;
+  // Ask the user for a code, then: chabi.loginMfa({ mfaToken: error.mfaToken, mfaCode })
+}
+```
+
+```python
+from chabi import MfaEnrollmentRequiredError, MfaRequiredError
+from chabi.client import ConfidentialClient
+
+client = ConfidentialClient("https://id.example.com", client_id, client_secret)
+try:
+    tokens = client.login(email, password)
+except MfaRequiredError as need:
+    tokens = client.login_mfa(need.mfa_token, mfa_code)
+except MfaEnrollmentRequiredError as need:  # the tenant requires MFA: set it up first
+    setup = client.begin_mfa_enrollment(need.enrollment_token)  # show setup.otpauth_uri
+    tokens = client.login_mfa(enrollment_token=need.enrollment_token, mfa_code=first_code)
+tokens = client.refresh(tokens.refresh_token)  # each refresh token works once
+client.logout(tokens.refresh_token)
+```
+
+Protecting an endpoint (step 6):
+
+```go
+verifier, err := chabi.NewVerifier(chabi.VerifierConfig{
+	Issuer: "https://id.example.com", Audience: []string{"app_..."},
+})
+// ... It answers 401, 403 or 503 itself; the handler reads chabi.ClaimsFrom(r.Context()).
+mux.Handle("GET /notes", verifier.Middleware(verifier.RequirePermissions("notes:read")(listNotes)))
+```
+
+```ts
+import { createVerifier } from "@chabi/sdk/verify";
+
+const verifier = createVerifier({ issuer: "https://id.example.com", audience: "app_..." });
+
+// In a request handler. Each error has the status to answer with: 401, 403 or 503.
+const claims = await verifier.authenticate(request.headers.get("authorization"));
+claims.requirePermissions("notes:read");
+const author = claims.email;
+```
+
+```python
+from chabi import ForbiddenError, KeysUnavailableError, TokenError
+from chabi.verify import Verifier
+
+verifier = Verifier("https://id.example.com", client_id)  # one for the process
+try:
+    claims = verifier.authenticate(authorization_header)
+    claims.require_permissions("notes:read")
+except (TokenError, ForbiddenError, KeysUnavailableError) as error:
+    status, code = error.status, error.code  # 401, 403 or 503
+```
+
 ## Step 5: sign-in
 
 Your backend exposes its own `/login` and forwards to Chabi with its credentials:
@@ -87,6 +172,12 @@ On every request to a protected endpoint:
    - **`aud` equals your client ID**.
 
    Any failure → `401`.
+
+   To accept [machine tokens](authorization.md#verifying-a-machine-token) of other
+   applications, a token with no `sid` whose `sub`, `client_id` and only `aud` are the same may
+   also pass, but only if its `tid` is your tenant. Then every endpoint needs the check in
+   step 3. A client-credentials token of your own application passes the list above; it has no
+   user.
 3. Check `permissions` or `roles` for what the endpoint needs. Missing → `403`.
 
 Fetch `GET /.well-known/jwks.json` once and cache it (the response allows five
@@ -97,9 +188,9 @@ to. Ones used in the examples:
 
 | Language | Library | Note |
 |---|---|---|
-| Go | `github.com/rabbicse/chabi/src/guard` | No dependencies. Handles JWKS caching and rotation. |
-| TypeScript / JavaScript | `jose` | `createRemoteJWKSet` + `jwtVerify` with `issuer`, `audience`, `algorithms`. |
-| Python | `PyJWT[crypto]` | `PyJWKClient`; pass `algorithms=["RS512"]`, `audience`, `issuer`. |
+| Go | `github.com/rabbicse/chabi/src/guard` | No dependencies. Handles JWKS caching and rotation. Or `chabi.Verifier` of the Go SDK, from a checkout (not published yet), see [SDKs](#sdks-not-published-yet). |
+| TypeScript / JavaScript | `jose` | `createRemoteJWKSet` + `jwtVerify` with `issuer`, `audience`, `algorithms`; or `@chabi/sdk/verify` from a checkout (not published), see [SDKs](#sdks-not-published-yet). |
+| Python | `PyJWT[crypto]` | `PyJWKClient`; pass `algorithms=["RS512"]`, `audience`, `issuer`; or `chabi.verify` of the Python SDK from a checkout (not published), see [SDKs](#sdks-not-published-yet). |
 | Java | Spring Security resource server (Nimbus) | Add an audience validator; it is not checked by default. |
 | .NET | `Microsoft.AspNetCore.Authentication.JwtBearer` | Supply the JWKS keys yourself; lower `ClockSkew` from its 5-minute default. |
 | PHP | `firebase/php-jwt` | Check `iss` and `aud` yourself; the library does not. |
@@ -108,6 +199,11 @@ to. Ones used in the examples:
 > explicitly, and reject tokens whose `token_use` claim is `id`: ID tokens are signed by
 > the same keys. OpenID Connect and OAuth client libraries can discover Chabi through
 > `/.well-known/openid-configuration` and `/.well-known/oauth-authorization-server`.
+> Both documents name the token revocation endpoint (`revocation_endpoint`,
+> `/api/v1/oauth/revoke`) and the introspection endpoint (`introspection_endpoint`,
+> `/api/v1/oauth/introspect`), which use the request and answer formats of RFC 7009 and
+> RFC 7662. See [revoking a token](authentication.md#revoking-a-token) for what they do
+> and where they differ.
 
 ## Browser-only and mobile applications
 
@@ -166,6 +262,96 @@ one can sign in through any of them with the same password. Each application:
 If service A calls service B on a user's behalf, B must accept A's audience
 explicitly, or A should authenticate to B as itself with a
 [client-credentials token](authentication.md#service-to-service-tokens).
+
+## Pulling the audit trail into a SIEM
+
+New, not independently reviewed. Another system, such as a SIEM, can pull a tenant's audit
+events oldest first, one JSON object per line, and come back for what is new:
+
+```sh
+curl -i "https://id.example.com/api/v1/tenants/$TENANT_ID/audit-events/export?limit=1000" \
+  -H "Authorization: Bearer $CHABI_ADMIN_KEY"
+```
+
+```
+HTTP/1.1 200 OK
+Content-Type: application/x-ndjson
+Next-Cursor: eyJ2Ijox…
+
+{"id":"…","type":"tenant.created","created_at":"2030-01-01T12:00:00.000Z","tenant_id":"…",…}
+{"id":"…","type":"user.registered","created_at":"2030-01-01T12:00:04.120Z","tenant_id":"…",…}
+```
+
+The loop:
+
+1. Ask for a page. Send the cursor you stored, or no `cursor` at all the first time (an
+   empty one is refused).
+2. Store every line.
+3. **Only then** store `Next-Cursor`. If you stop between 2 and 3, the page comes again. The
+   other way round, its lines would be lost.
+4. If the page had as many lines as your `limit`, ask for the next one at once. If it had
+   fewer, it is the last one for now: wait, then start again with the same cursor.
+
+This script does that for a scheduler such as cron. Run one copy at a time. It keeps its
+cursor in the current directory and puts each page in a file of its own in `pages/`, where
+another program can pick it up:
+
+```bash
+#!/usr/bin/env bash
+# Needs CHABI (the server's URL), TENANT_ID and TOKEN.
+set -euo pipefail
+limit=1000
+n=0
+mkdir -p pages
+while :; do
+  query=(--data-urlencode "limit=$limit")
+  if [ -s cursor ]; then query+=(--data-urlencode "cursor=$(cat cursor)"); fi
+  # A failed download or a full disk stops the script here, with nothing stored.
+  curl -sS --fail -G "$CHABI/api/v1/tenants/$TENANT_ID/audit-events/export" \
+    -H "Authorization: Bearer $TOKEN" "${query[@]}" -D headers -o page.part
+  lines=$(wc -l < page.part)
+  next=$(tr -d '\r' < headers | awk 'tolower($1) == "next-cursor:" { print $2 }')
+  if [ "$lines" -gt 0 ] && [ -z "$next" ]; then echo "no Next-Cursor" >&2; exit 1; fi
+
+  # Store the page first: under its final name it is always complete.
+  if [ "$lines" -gt 0 ]; then
+    n=$((n + 1))
+    mv page.part "pages/$(date -u +%Y%m%dT%H%M%SZ)-$$-$(printf %05d "$n").jsonl"
+  fi
+  # Only then advance the cursor.
+  if [ -n "$next" ]; then printf %s "$next" > cursor.part; mv cursor.part cursor; fi
+
+  if [ "$lines" -lt "$limit" ]; then break; fi
+done
+```
+
+What to know:
+
+- **Drop duplicates by `id`.** The same event can come more than once: after a failure
+  between steps 2 and 3, or when you read a time window again.
+- **An event can be missed.** The export holds back the events of the last 10 seconds,
+  because an event is stored a little after the time it carries. The difference between two
+  Chabi instances' clocks and the time a write takes count together against those 10
+  seconds. Instances with clocks more than 10 seconds apart can cause a missed event even
+  when writes are fast. If that matters, read a window that you have already passed again,
+  from time to time, with `from` and `to` and **without** your stored cursor. With a cursor,
+  `from` cannot go back before it: you would get only what follows the cursor, with no
+  error. If the window has more than one page, follow that read's own `Next-Cursor` with the
+  same `from` and `to`, and keep your stored cursor as it is.
+- **Changing `type` or `actor_id` needs a new start.** A cursor belongs to the tenant and to
+  these two filters; anything else is `400 validation_failed`.
+- **The credential** is the root admin key, which reaches every tenant, or the access token
+  of an administrator of this tenant, which expires after minutes and has to be refreshed.
+  There is none that can only read the audit trail, so keep it in your secret store.
+- **The lines hold personal data:** user IDs, IP addresses and user agents.
+- **On MySQL, every page sorts all the events left in its range**, so reading a long trail
+  from the start costs more there than on the other databases. A `to` that limits the range
+  makes the sort smaller. You may move it forward with the same cursor; a page shorter than
+  `limit` then means the end of that window, not of the trail.
+
+All parameters are in the [API conventions](api.md#audit-export). [GraphQL](graphql.md#conventions)
+(`auditExport`) and [gRPC](grpc.md#auditservice) (`AuditService.ExportAuditEvents`) offer the
+same read, with the cursor in the answer instead of a header.
 
 ## Handling errors
 

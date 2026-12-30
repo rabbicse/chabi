@@ -56,6 +56,11 @@ def test_audiences_trimmed():
         ("SESSION_REFRESH_LEEWAY_SECONDS", "x"),
         ("LISTEN_ADDR", "9023"),
         ("TRUST_PROXY_HEADERS", "yes"),
+        ("CHABI_GRPC_TARGET", "grpc"),
+        ("CHABI_GRPC_TARGET", "127.0.0.1:"),
+        ("CHABI_GRPC_TARGET", ":9090"),
+        ("CHABI_GRPC_TARGET", "127.0.0.1:99999"),
+        ("CHABI_GRPC_TARGET", "host:9090/path"),
     ],
 )
 def test_invalid_values_stop_the_start(key, value):

@@ -72,6 +72,13 @@ public sealed partial class Config
             throw new ConfigException("CHABI_TRANSPORT must be rest, graphql or grpc");
         }
 
+        // Checked here so a bad value stops the start instead of failing every gRPC call.
+        var grpcTarget = Opt("CHABI_GRPC_TARGET", "127.0.0.1:9090");
+        if (!IsHostPort(grpcTarget))
+        {
+            throw new ConfigException("CHABI_GRPC_TARGET must be host:port");
+        }
+
         var audiences = Opt("API_AUDIENCES", clientId)
             .Split(',').Select(a => a.Trim()).Where(a => a.Length > 0).ToList();
         if (audiences.Count == 0 || audiences.Contains("*"))
@@ -118,7 +125,7 @@ public sealed partial class Config
             ClientId = clientId,
             ClientSecret = clientSecret,
             Transport = transport,
-            GrpcTarget = Opt("CHABI_GRPC_TARGET", "127.0.0.1:9090"),
+            GrpcTarget = grpcTarget,
             ApiAudiences = audiences,
             AppOrigin = origin,
             SessionSecret = secret,
@@ -127,6 +134,18 @@ public sealed partial class Config
             ListenAddr = Opt("LISTEN_ADDR", "127.0.0.1:9022"),
             TrustProxyHeaders = trust,
         };
+    }
+
+    private static bool IsHostPort(string value)
+    {
+        var colon = value.LastIndexOf(':');
+        if (colon <= 0 || !int.TryParse(value[(colon + 1)..], System.Globalization.NumberStyles.None, null, out var port)
+            || port is < 1 or > 65535)
+        {
+            return false;
+        }
+        return Uri.TryCreate("http://" + value, UriKind.Absolute, out var uri) && uri.Host.Length > 0
+            && uri.AbsolutePath == "/" && uri.Query == "" && uri.Fragment == "" && uri.UserInfo == "";
     }
 
     private static bool IsHttpUrl(string value) =>

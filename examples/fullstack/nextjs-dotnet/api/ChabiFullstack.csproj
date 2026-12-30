@@ -21,6 +21,20 @@
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.16" />
     <!-- Transitive 10.0.2 has an advisory (NU1903); take the patched version. -->
     <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
+    <!-- gRPC over HTTP/2 to Chabi, and the generated client for its protos. Exact versions. -->
+    <PackageReference Include="Grpc.Net.Client" Version="2.85.0" />
+    <PackageReference Include="Grpc.StatusProto" Version="2.85.0" />
+    <PackageReference Include="Google.Api.CommonProtos" Version="2.17.0" />
+    <PackageReference Include="Google.Protobuf" Version="3.37.1" />
+    <PackageReference Include="Grpc.Tools" Version="2.86.0" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The protos are Chabi's own, compiled here, never copied. Generated code is public so the
+         test project can serve the same services in-process. -->
+    <Protobuf Include="../../../../src/transport/grpc/proto/chabi/v1/*.proto"
+              GrpcServices="Both" ProtoRoot="../../../../src/transport/grpc/proto" />
+    <EmbeddedResource Include="Chabi/Graphql/*.graphql" />
   </ItemGroup>
 
   <ItemGroup>

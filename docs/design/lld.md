@@ -87,8 +87,10 @@ flowchart TB
 - **Client IP:** the connection's address. With `CHABI_TRUST_PROXY_HEADERS=true`, it
   uses the **last** entry in the **last** `X-Forwarded-For` header, if that is a valid
   IP address. Clients can fake the earlier entries.
-- **Rate-limited paths:** `/api/v1/auth/*`, `/api/v1/oauth/*`,
-  `/api/v1/users/me/password`, `/api/v1/users/me/mfa/*` and, if the legacy API is on, its
+- **Rate-limited paths:** `/api/v1/auth/*`, `/api/v1/oauth/*`, `/api/v1/sso/*`,
+  `/api/v1/users/me/password`, `/api/v1/users/me/mfa/*`, `/api/v1/users/me/opaque/*`,
+  `/api/v1/users/me/passkeys` (and below), `/api/v1/users/me/external-identities/*` and, if the
+  legacy API is on, its
   endpoints except `GET /health`.
 - **JSON requests:** REST handlers that read JSON reject unknown fields, extra data,
   other content types (if one is set) and bodies over 1 MiB. Some legacy endpoints
@@ -170,15 +172,17 @@ client only sees `internal_error`.
   execution.
 - **gRPC** returns the code as the `ErrorInfo` reason.
 - **The OAuth token endpoint** uses OAuth's error format. Every unusable code or refresh
-  token returns `invalid_grant`, without saying which check failed.
+  token returns `invalid_grant`, without saying which check failed. A good request whose
+  access token would be over 16 KiB returns `token_too_large` with 400.
 
 ## 5. Core flows
 
 ### 5.1 Checking a password
 
 Both sign-in flows use `verifyCredentials`. Only the legacy login has its own checks, and
-it refuses users who have MFA. Password and MFA changes use `confirmPassword`, which
-shares the failure count and lock.
+it refuses users who have MFA or whom the tenant's rule covers. Password and MFA changes
+use `confirmPassword`, which shares the failure count and lock. The limit and the lock's
+length are the tenant's effective values ([tenant policy](#tenant-policy)).
 
 ```mermaid
 flowchart TB
@@ -191,7 +195,7 @@ flowchart TB
     E -->|no| H{"Password correct?"}:::ask
     H -->|no| I["Add 1 to failed_logins (atomic)"]:::part
     I --> J{"Limit reached?"}:::ask
-    J -->|yes| K["Lock until now + LockoutDuration"]:::part --> D
+    J -->|yes| K["Lock until now + the lockout"]:::part --> D
     J -->|no| D
     H -->|yes| L{"Account active?"}:::ask
     L -->|no| M["account_disabled"]:::secret
@@ -200,7 +204,9 @@ flowchart TB
     N -->|yes| P["Update the hash if it uses<br/>too few iterations"]:::part
     P --> T{"MFA turned on?"}:::ask
     T -->|yes| V["Reset the failure count"]:::part --> W["mfa_required,<br/>with an mfa_token"]:::secret
-    T -->|no| Q["Reset the failure count,<br/>record the sign-in time"]:::part
+    T -->|no| U{"Does the tenant's<br/>MFA rule cover the user?"}:::ask
+    U -->|yes| V2["Reset the failure count"]:::part --> W2["mfa_enrollment_required,<br/>with an enrollment_token"]:::secret
+    U -->|no| Q["Reset the failure count,<br/>record the sign-in time"]:::part
     Q --> S["Continue signing in"]:::data
 
     classDef part fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#14171C
@@ -210,7 +216,7 @@ flowchart TB
 ```
 
 Only someone who knows the correct password can see `account_disabled`,
-`email_not_verified` or `mfa_required`. The attempt that triggers a lock still returns
+`email_not_verified`, `mfa_required` or `mfa_enrollment_required`. The attempt that triggers a lock still returns
 `invalid_credentials`, and later attempts return `account_locked`. A locked account also
 answers faster, because its password is not checked. Failed attempts from before a lock
 do not carry over once it expires.
@@ -305,11 +311,73 @@ Chabi logs the error and still returns the recovery codes, because they cannot b
 again. `RegenerateRecoveryCodes` and `DisableMFA` check a code in the same way as signing
 in, and make their change in the same update that uses it up.
 
+#### Tenant policy
+
+A tenant's policy (`mfa_required`, `password_min_length`, `max_failed_logins`,
+`lockout_seconds`) is resolved by one function, `effectivePolicy`, from the tenant record
+and the server's settings: the stricter of the two for each number (a stored 0 follows the
+server), and an `mfa_required` value it does not know counts as `all`. Every enforcement
+point calls it, and nothing else reads `CHABI_PASSWORD_MIN_LENGTH`,
+`CHABI_MAX_FAILED_LOGINS` or `CHABI_LOCKOUT_DURATION`. The tenant is read with
+`store.GetTenant` from the main database, never the cached lookup, so a change applies at
+once. `admins` reads the user's roles at each check, and an error reading the tenant or the
+roles is returned, never taken as "not covered".
+
+**At sign-in,** in this order:
+
+1. Rate limit and application check.
+2. Unknown user (a dummy hash, `invalid_credentials`).
+3. The lock (an end time already stored on the user).
+4. A wrong first factor counts towards the lock, with the tenant's effective limit and
+   length.
+5. After a right first factor: account status, then email verification, then
+   1. a passkey meets the rule, recorded as `passkey`;
+   2. a user with MFA gets `mfa_required`, or skips it on a remembered device;
+   3. a user with no MFA whom the rule covers (`all`, or `admins` and the user holds
+      `chabi:admin`): the failure count is cleared as before `mfa_required`, the sign-in
+      time is not recorded, and the answer is `mfa_enrollment_required` with an
+      `enrollment_token`;
+   4. otherwise the user is signed in.
+6. The second step: an `mfa_token` works as before. An `enrollment_token` with the first
+   code confirms the waiting TOTP record (a compare-and-swap on the MFA record, so of two
+   confirmations one wins), ends the user's other sessions and shared sign-ins as
+   `ConfirmTOTP` does, sends the "turned on" email, and continues as a finished second step
+   with method `totp`. Wrong codes here are not counted towards the MFA lock.
+7. The session is opened with its `auth_methods`, and tokens are minted with `amr` and
+   `auth_time`.
+
+**The `enrollment_token`** is sealed with the MFA key under its own label
+(`mfa enrollment token`) and the application ID, as the `mfa_token` is under its label, so
+neither opens as the other. It contains the tenant and user IDs, a MAC of the password
+hash, its expiry (10 minutes, the TOTP setup time) and which first step it followed
+(password, OPAQUE or social). It is not stored. It is refused once the user has a confirmed
+MFA record, which makes it single use; it is not refused when the rule was turned off
+meanwhile. Single sign-on accepts it only after a password. Without the MFA key, a covered
+user gets `mfa_unavailable` and nothing opens.
+
+**On every check of a session** (code exchange, refresh, `Authenticate` and `Introspect`),
+`checkSessionPolicy` runs next to the shared sign-in check: if the rule covers the user
+(as they are now) and the session's `auth_methods` has none of `totp`, `recovery`,
+`webauthn`, `passkey` or `remembered`, the session counts as ended (`invalid_grant`,
+`invalid_refresh_token`, `invalid_token`, `active: false`). An empty list, from a session
+saved before this was recorded, does not meet the rule. Refresh checks before it spends
+the refresh token, and again after, so a refused token is not spent and turning the rule
+off brings the session back. Nothing is revoked.
+
+**On password and MFA changes.** Registration, an administrator's create, a password change
+and a reset use the tenant's effective minimum. A reset looks its token up without
+consuming it, checks the password against that tenant's minimum, and only then consumes
+it. While the rule covers a user, `DisableMFA` answers `mfa_required_by_policy`.
+`ResetUserMFA` (an administrator's) is still allowed.
+
 ### 5.4 Refreshing tokens
 
 ```mermaid
 flowchart TB
-    A["Mark the token as used (atomic)"]:::part --> B{"Token and session found?"}:::ask
+    P["Read only: for a token that could be used,<br/>check the MFA rule, then read the user's roles"]:::part --> Q{"Refused by the rule,<br/>or token over 16 KiB?"}:::ask
+    Q -->|yes| W["invalid_refresh_token or token_too_large<br/>The token is not spent"]:::secret
+    Q -->|no| A["Mark the token as used (atomic)"]:::part
+    A --> B{"Token and session found?"}:::ask
     B -->|no| X["invalid_refresh_token"]:::secret
     B -->|yes| C{"Session opened by this app?"}:::ask
     C -->|no| X
@@ -323,7 +391,7 @@ flowchart TB
     F -->|yes| G{"User active?"}:::ask
     G -->|no| H["Revoke the session<br/>(best effort)"]:::secret --> Z["account_disabled"]:::secret
     G -->|yes| I["Extend the session by the<br/>app's refresh-token lifetime"]:::part
-    I --> J["Read current roles,<br/>issue new tokens"]:::data
+    I --> J["Issue new tokens with<br/>the roles read above"]:::data
 
     classDef part fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#14171C
     classDef data fill:#DCFCE7,stroke:#15803D,stroke-width:2px,color:#14171C
@@ -331,7 +399,8 @@ flowchart TB
     classDef ask fill:#FFEDD5,stroke:#C2410C,stroke-width:2px,color:#14171C
 ```
 
-The OAuth token endpoint returns all of these errors as `invalid_grant`. When changing
+The OAuth token endpoint returns these errors as `invalid_grant`, except
+`token_too_large`, which it names. When changing
 this code, remember:
 
 - **These steps are not one database transaction.** If a later step fails, the old token
@@ -341,6 +410,9 @@ this code, remember:
   it is still used up. When the right app sends it later, Chabi sees it as reused and
   revokes the session.
 - **Each refresh extends the session,** so a session has no maximum age.
+- **A session that no longer meets its tenant's MFA rule** is refused before the token is
+  marked as used, and checked again after, for a rule changed in between. See
+  [tenant policy](#tenant-policy).
 
 ### 5.5 Lifecycles
 
@@ -350,7 +422,7 @@ this code, remember:
 stateDiagram-v2
     [*] --> Active: sign in
     Active --> Active: refresh extends expires_at
-    Active --> Revoked: sign-out, reuse detected, password reset or change,<br/>user disabled, failed code exchange or revoked by someone
+    Active --> Revoked: sign-out, token revoked, reuse detected, password reset or change,<br/>user disabled, failed code exchange or revoked by someone
     Active --> Expired: expires_at passes
     Expired --> [*]: removed after 24 hours or more
     Revoked --> [*]: removed 24 hours or more after expires_at
@@ -389,6 +461,13 @@ Only the right application can trigger reuse detection. Signing out or revoking 
 session does not change its tokens, but they stop working because the session is
 checked too. Tokens are deleted along with their session.
 
+Token revocation (`RevokeToken`: `POST /api/v1/oauth/revoke`, `revokeToken`,
+`OAuthService.Revoke`) has no state of its own for the same reason: it revokes the
+session that the refresh token's record or the access token's `sid` names, and only for
+the application the token was issued to. No single token is revoked, and a
+client-credentials token, which has no session, is refused with
+`unsupported_token_type`.
+
 **Account lock**
 
 ```mermaid
@@ -417,7 +496,9 @@ does not use it, so a slow mail server can keep a background task running for lo
 
 ### 5.7 OPAQUE sign-in (experimental)
 
-**Experimental, off by default, not independently reviewed; REST only.** The core
+**Experimental, off by default, not independently reviewed.** REST, GraphQL and gRPC call
+the same use cases. GraphQL takes protocol messages in REST's base64url form, decoded by the
+same function (`pake.DecodeText`); gRPC takes them as bytes. The core
 (`internal/service/opaque.go`) never imports the protocol: it calls the `pake.Server`
 interface in `internal/pake`, which the `src/opaque` module implements with an
 implementation of RFC 9807 that runs the RFC's test vectors. With no `CHABI_OPAQUE_KEY`,
@@ -738,13 +819,40 @@ sequenceDiagram
 | `jti` | ✓ | ✓ | Unique ID |
 | `sid` | Users only | ✓ | Session ID |
 | `tid`, `client_id` | ✓ | – | Tenant ID and client ID |
-| `roles`, `permissions` | Users only, if any | – | Their values when the token was issued |
+| `roles`, `permissions` | If any | – | Their values when the token was issued. A client-credentials token narrowed by `scope` has no `roles` |
+| `scope` | Client credentials only, if any | – | The names in `permissions`, joined by spaces |
 | `email` | Users only | With the `email` scope | Email address |
 | `email_verified` | – | With the `email` scope | Whether the email address is verified |
 | `name` | – | With the `profile` scope | Display name, if set |
-| `nonce`, `auth_time` | – | ✓ (`nonce` only if sent) | The request's nonce, and when the user signed in |
+| `nonce` | – | If sent | The request's nonce |
+| `auth_time` | Users only | ✓ | When the user signed in: the session's, or its shared sign-in's, auth time. A refresh does not change it |
+| `amr` | Users only, if any | If any | How the user signed in, mapped from the session's `auth_methods` when the token is minted (below) |
 | `at_hash` | – | ✓ | Left half of the access token's hash, using the ID token's algorithm |
 | `token_use` | `access` | `id` | Which kind of token it is |
+
+A session stores Chabi's own names for how it was opened (`auth_methods`), written once.
+`amrOf` maps them when a token is minted, so the mapping can change without a migration.
+Chabi puts these values in `amr`, in this order and without repeats:
+
+| Stored method | Meets the tenant's MFA rule | Adds to `amr` |
+|---|:-:|---|
+| `password` (checked by Chabi), `opaque` | – | `pwd` |
+| `external` (Google or GitHub) | – | nothing |
+| `totp` | ✓ | `otp`, `mfa` |
+| `recovery` | ✓ | `mfa` |
+| `webauthn` (security key) | ✓ | `user`, `mfa` |
+| `passkey` | ✓ | `user`, `mfa` |
+| `remembered` (MFA step skipped on a remembered device) | ✓ | nothing |
+
+An unknown name adds nothing. A session whose list maps to nothing, or that has no list,
+gives no `amr` claim. Introspection reads both values from the session.
+`claims_supported` in the discovery document lists `amr`.
+
+A client-credentials token (`Claims.IsMachine`: an access token with no `sid` whose `sub`,
+`client_id` and only `aud` are the same) gets its `roles` and `permissions` from the roles
+assigned to the application. `ClientCredentialsGrant` reads them from the database, never
+from the cache, and leaves out `chabi:` and `keyora:` permissions. Introspection reads them
+again and reports only what the token carries and the application still holds.
 
 ### Verifying tokens
 
@@ -836,6 +944,8 @@ erDiagram
     tenants ||--o{ legacy_credentials : ""
     tenants ||--o{ user_mfa : ""
     users ||--o{ user_roles : ""
+    applications ||--o{ application_roles : ""
+    roles ||--o{ application_roles : ""
     roles ||--o{ user_roles : ""
     roles ||--o{ role_permissions : ""
     permissions ||--o{ role_permissions : ""
@@ -899,6 +1009,11 @@ erDiagram
     }
     user_roles {
         text user_id PK, FK
+        text role_id PK, FK
+        bigint created_at
+    }
+    application_roles {
+        text application_id PK, FK
         text role_id PK, FK
         bigint created_at
     }
@@ -1064,15 +1179,39 @@ The rules (stage 2, `internal/service/sso*.go`):
 - **The caller's session is kept** by detaching it (`DetachSession`) before the end, with
   its shared sign-in checked before and after; if either check finds it ended, or the
   detach fails, the session is revoked instead.
-- **If an end fails,** the change is still made, the error is returned, and `sso.ended`
-  is audited with `incomplete=true`. The security stamp (user ID, password hash and
-  confirmed MFA record ID) still refuses the shared sign-in after a password or MFA
-  change. The administrator's call, or saving a disabled user again, finishes it.
+- **If an end fails,** the change is still made and `sso.ended` is audited with
+  `incomplete=true`. The error is returned, except when MFA is turned on: then the user gets the
+  recovery codes, and the failure is only logged and audited. The security stamp (user ID,
+  password hash and confirmed MFA record ID) still refuses the shared sign-in after a password or
+  MFA change. After a password change or reset, MFA turned on or a disabled user, the sessions
+  already opened from it are still revoked, in a separate step. After MFA turned off, they stay
+  open. The administrator's call, or saving a disabled user again, finishes it. Two events of the
+  tenant differ:
+  - Setting or clearing the sign-in app is audited as `tenant.sso_application.changed`, not as
+    `sso.ended`, and nothing marks it as incomplete. The caller gets the error and repeats the call.
+  - Deleting the sign-in app stops **before** the delete if the shared sign-ins cannot be ended. If
+    only the revoking fails, the application is gone, `sso.ended` has `incomplete=true`, and setting
+    or clearing the tenant's sign-in app finishes it.
 - **The checks after saving the session** (the shared sign-in, the tenant and its
   sign-in app, the user, then the target application) revoke the new session and return
-  no code if any fails. The shared sign-in is ended too only when a check shows it can no
-  longer be used. A read that fails, or a target application changed meanwhile (single
-  sign-on turned off, disabled, a redirect URI removed or not `https`), ends nothing else.
+  no code if any fails. If a check shows that the shared sign-in can no longer be used, it is
+  ended too (`sso.ended` with the reason `sign_in_check_failed`), after a sign-in and after a use.
+  Otherwise, after a **use** of an existing `sso_token`, nothing else ends: not after a read that
+  fails, nor after a change to the target application (single sign-on turned off, disabled, a
+  redirect URI removed or not `https`).
+- **A sign-in that cannot deliver its new `sso_token` ends the shared sign-in,** with every
+  session opened from it (`ssoUndelivered`; `sso.ended` with the reason `sign_in_not_finished`).
+  This is any failure after the shared sign-in was created or its token replaced. Nobody has the
+  new token, so no later logout could end it. If the failure is a check above that ends the shared
+  sign-in anyway, the reason is `sign_in_check_failed`.
+  - A renewal that answers with an error counts as a replaced token, because Chabi cannot know. The
+    exception is a conflict: then another request renewed or ended the shared sign-in first.
+  - The renewal and this ending go on if the caller has gone (`ssoFinish`). The store calls of each
+    have 10 seconds, and the audit event has its own limit. A request that is already cancelled
+    starts no renewal.
+  - If the ending fails, the caller gets that error, and `sso.ended` has `incomplete=true`.
+  - Some cases stay open, such as a crash or an answer lost on the network. They are in the
+    [threat model](sso-threat-model.md#a-new-token-that-is-lost).
 - **The service can tell** whether a session came from a shared sign-in
   (`Session.FromSharedSignIn`), never which one: `sso_session_id` and `auth_time` stay
   out of the JSON. The APIs show it as `from_shared_sign_in` (GraphQL `fromSharedSignIn`),
@@ -1081,10 +1220,10 @@ The rules (stage 2, `internal/service/sso*.go`):
   - Sessions opened through single sign-on ignore device tokens: they open on no device,
     and a remembered device never skips MFA on that path. The call comes from the sign-in
     app's server, so a relayed device token would prove nothing.
-  - Single sign-on accepts only email and password, or `mfa_token` and `mfa_code`, and
-    only an `mfa_token` from an email and password first step (not from a social or
-    OPAQUE sign-in at the sign-in app). A user whose only second step is a security key
-    cannot sign in through it.
+  - Single sign-on accepts only email and password, or `mfa_code` with an `mfa_token` or an
+    `enrollment_token`, and only a token from an email and password first step (not from a
+    social or OPAQUE sign-in at the sign-in app). A user whose only second step is a security
+    key cannot sign in through it.
   - Setting the tenant's sign-in app again to the same application ends every shared
     sign-in, but a sign-in that read the tenant before and stores its new shared sign-in
     after that end would not see it in the sign-in app. So a new shared sign-in also
@@ -1104,11 +1243,18 @@ in the URL:
   external, WebAuthn and device fields) plus `sso_token`; the body's `client_id` is the
   target application. It answers with `code`, `state`, `redirect_uri`, `redirect_to`,
   `expires_in`, `iss`, `auth_time`, `sso_expires_at` and, only after a sign-in,
-  `sso_token`. When MFA is needed it gives `mfa_required` with an `mfa_token`, as
+  `sso_token` and, after an enrolment, `recovery_codes`. When MFA is needed it gives
+  `mfa_required` with an `mfa_token`, or `mfa_enrollment_required` with an `enrollment_token`, as
   `/oauth/authorize` does. Errors keep the service's codes (`login_required`,
   `account_selection_required`, `consent_required`, `sso_not_allowed`,
   `origin_not_allowed`, `invalid_client`, `invalid_request`), the same in all three
-  transports.
+  transports. `login_required`, `account_selection_required` and `consent_required` also carry
+  `redirect_to` in their details (`ssoPromptError`): the redirect URI with `error`, `iss` and,
+  if there was one, `state`. It is added only after `ssoTarget` has accepted the application and
+  its redirect URI.
+- **`prompt` and `max_age`:** `prompt=none` with a usable `sso_token` returns a code. With a
+  sign-in it answers `login_required` before any password is checked. A shared sign-in older than
+  `max_age` answers `login_required`, also with `prompt=none`.
 - `POST /api/v1/sso/logout` ends one shared sign-in (204).
 - `PUT /api/v1/tenants/{tenant_id}/sso-application` (root key only) sets or clears the
   sign-in app. `PUT .../applications/{id}/sso` turns single sign-on on or off for an
@@ -1123,8 +1269,17 @@ in the URL:
   calls spend the same per-address budget as `/api/v1/auth/` and `/api/v1/oauth/`.
   Secrets and `sso_token` are never logged, audited or echoed back.
 
-**Still open (stages 4 and 5):** examples, two-server tests with Redis, real-device checks
-and an independent review. Until then single sign-on stays marked not ready.
+**The tenant's MFA rule.** `ssoUse` runs `checkSessionPolicy` before anything is opened. A shared
+sign-in without a second factor answers `login_required` while the rule covers its user, also with
+`prompt=none`, and does not end. The rule is checked again at every check of a session, so a code
+that was created while the rule was being turned on cannot be exchanged. A sign-in then asks for the
+second step or for [enrolment](#tenant-policy). Enrolment ends the old shared sign-in and starts a new
+one with a new `sso_token`.
+
+**Still open:** the independent review, mobile examples and checks on real devices. Until the owner
+decides after the review, single sign-on stays marked **not ready**. For the reviewer, the
+[threat model](sso-threat-model.md) lists the threats and what is accepted, and the
+[review checklist](sso-review-checklist.md) lists each rule with its test.
 
 **OPAQUE sign-in (experimental)** adds two tables (migration `0007_opaque` on PostgreSQL and
 SQLite, `0004_opaque` on MySQL). See [OPAQUE sign-in](#57-opaque-sign-in-experimental).
@@ -1334,6 +1489,7 @@ erDiagram
 |---|---|
 | `idx_users_tenant_created` | `users (tenant_id, created_at)` |
 | `idx_user_roles_role` | `user_roles (role_id)` |
+| `idx_application_roles_role` | `application_roles (role_id)` |
 | `idx_sessions_user`, `idx_sessions_expires` | `sessions (tenant_id, user_id)`, `(expires_at)` |
 | `idx_sessions_sso` | `sessions (sso_session_id)` |
 | `idx_sso_sessions_user`, `idx_sso_sessions_application`, `idx_sso_sessions_expires` | `sso_sessions (tenant_id, user_id)`, `(application_id)`, `(expires_at)` |
@@ -1350,6 +1506,26 @@ erDiagram
 | `idx_audit_tenant_created`, `idx_audit_tenant_type` | `audit_events (tenant_id, created_at)`, `(tenant_id, type)` |
 
 Primary keys and unique rules have indexes too.
+
+**Tenant policy** adds six columns, each with a default, so a server on the previous
+version keeps working against the new schema (migration `0014_tenant_policy` on
+PostgreSQL and SQLite, `0011_tenant_policy` on MySQL, one `ALTER TABLE` per column):
+`tenants.mfa_required` (`off`), `tenants.password_min_length`,
+`tenants.max_failed_logins` and `tenants.lockout_seconds` (0 follows the server), and
+`sessions.auth_methods` and `sso_sessions.auth_methods` (the methods, separated by spaces;
+empty for sessions saved before it). Stores read an empty `mfa_required` as `off`. On
+MongoDB the same fields are on the tenant, session and shared sign-in documents, with no
+index; documents written before them read as `off`, 0 and an empty list. A session opened
+from a shared sign-in copies its list, and renewing a shared sign-in replaces it with
+`auth_time`. The cached tenant record is kind `tenant:4`. An instance on the previous
+version ignores the columns and does not enforce the policy, so a tenant should turn a rule
+on only after every instance runs this version.
+
+**Roles for machine clients** add one table, `application_roles`, with the foreign keys and
+cascades of `user_roles` (migration `0015_application_roles` on PostgreSQL and SQLite,
+`0012_application_roles` on MySQL). On MongoDB each application document has a `roles` list
+of `{role_id, created_at}`, indexed by `roles.role_id`; a document written before has no
+list and reads as no roles. The cached application record does not hold roles.
 
 ### Atomic operations
 
@@ -1407,7 +1583,8 @@ update that changes nothing would look as if its row did not exist.
 `store/mongodb` is a module with its own store, because MongoDB does not work through
 `database/sql`. Each table becomes a collection, with three differences: each user
 contains their role assignments and MFA record, each role contains its permission IDs,
-and there is no `schema_migrations`. The schema is a list of indexes in `schema.go`.
+and there is no `schema_migrations`. An application with roles also contains its role
+assignments. The schema is a list of indexes in `schema.go`.
 
 MongoDB has no foreign keys, so **the order of the steps stops a record from outliving its
 parent**. A parent can be a user, application or session:
@@ -1499,7 +1676,7 @@ changes, but together they are not all or nothing.
 | Writes | Saved to the journal of most members (`w: majority`, `j: true`) |
 | Reads | From the primary, and only data that most members have. The second check is linearizable. Transactions use snapshots |
 | Retries | The driver retries reads and writes |
-| Time limits | 15 seconds for each operation, unless the DSN sets `timeoutMS` or the caller has its own limit. A delete or cleanup can take 5 minutes, and creating indexes an hour. With the cache on, deleting an application can take 10 seconds |
+| Time limits | 15 seconds for each operation, unless the DSN sets `timeoutMS` or the caller has its own limit. A delete or cleanup can take 5 minutes, and creating indexes an hour. With the Redis cache on, deleting an application can take 10 seconds |
 
 The DSN can change only the first of these time limits. **Text that is not valid UTF-8 is
 refused** with an error, not changed. See the
@@ -1511,6 +1688,24 @@ Implement every method in `store.Store`, then pass `storetest.Run`. **The operat
 above must stay atomic across instances**, records must not outlive their parents, and the
 tenant checks must remain. A store that needs a third-party driver belongs in its own
 module, and joins the server as an `Extension` with a `Database`.
+
+### Memory cache
+
+`cached.Memory` (`CHABI_MEMORY_CACHE_TTL`, off by default) serves the same two lookups
+from the memory of one instance, as encoded bytes, so each caller decodes its own copy.
+A write through it removes the copy when it ends, whatever its result, and raises a
+counter. A load during which the counter changed is not kept, so it cannot bring back an
+old record. There is one counter for all records, so a write to any application or tenant
+also discards the loads of other records that overlap it; the next lookup reads again.
+Instances do not tell each other about writes: a copy expires by itself. See
+[what this means](../deployment.md#memory-cache).
+
+A tenant's administrator decides how large an application is, so the cache is bounded in
+bytes as well as in records: at most 10,000 records and 64 MiB of encoded records and keys,
+and no record over 64 KiB. A key is a copy of the ID, because the caller's string can be a
+slice of a large request body.
+The entries are also listed by expiry time. Every lookup and fill first frees the expired
+ones, whatever their key, and a full cache then drops the one that expires soonest.
 
 ### Shared cache
 
@@ -1607,6 +1802,7 @@ Everything that Chabi keeps in memory:
 |---|---|---|---|---|
 | Rate limits | `ratelimit.Limiter`, and Redis if set up | Mutex, and one atomic script in Redis | Separate on each instance, unless Redis shares them. All three APIs on an instance share its limit | Local limits reset. Shared limits stay in Redis |
 | Redis status, and copies still to be removed | `cache.Guard`, `cached.Store` | Mutex | Separate on each instance | Lost. Copies expire by themselves |
+| Cached applications and tenants, if the memory cache is on | `cached.Memory` | Mutex. At most 10,000 records and 64 MiB | Separate: another instance's change is seen when the copy expires | Read again |
 | Allowed browser origins | `httpapi.originCache` | Mutex | Reloaded when needed: right after a change on this instance, or after 30 s | Reloaded |
 | Signing keys | `security.KeyRing` | Never changes after startup | **Must be the same everywhere** | Reloaded |
 | HTTP metrics | `httpapi.metrics` | Mutex | Separate, so collect from each one | Reset |
@@ -1644,6 +1840,8 @@ until it expires. The new refresh token does not work, because the session is re
 | Password length | 8 characters to 256 bytes (the minimum can be raised) |
 | Account lock | 15 min after 5 wrong passwords |
 | MFA lock | 15 min after 5 wrong codes, doubling after every 5 more, up to 24 h |
+| Tenant policy | Each tenant can be stricter: a minimum password of up to 128 characters, a lock after as few as 3 wrong passwords or codes, and a first lock of up to 24 h (or the server's value, where that is already stricter) |
+| `enrollment_token` lifetime | 10 min (fixed) |
 | `mfa_token` lifetime, and time to finish MFA setup | 5 min and 10 min (fixed) |
 | OPAQUE: time between the two sign-in requests, and the two registration requests | 2 min and 5 min (fixed) |
 | Security keys: challenge lifetime, and the `timeout` in the options | 5 min and 300,000 ms (fixed) |
@@ -1658,6 +1856,7 @@ until it expires. The new refresh token does not work, because the session is re
 | Remembering a device for MFA | Off; each tenant can set 1 to 30 days |
 | Rate limit for each address | 60 a minute, with bursts of up to 20 |
 | Cached copies, if Redis is on | `cache-aside`, used for up to 30 s (1 s to 5 min) |
+| Memory cache, if `CHABI_MEMORY_CACHE_TTL` is set | Off; 1 s to 1 min. At most 10,000 records and 64 MiB, and 64 KiB for each record (fixed) |
 | Redis calls | Up to 250 ms. After 3 failures in a row, checked every 2 s (fixed) |
 | Request size | 1 MiB for HTTP and gRPC; 64 KiB limit for HTTP and gRPC headers |
 | GraphQL | 16 KiB query, depth 16, 2,000 fields, 4 resolvers at once (fixed) |
@@ -1677,9 +1876,10 @@ until it expires. The new refresh token does not work, because the session is re
 | Passkeys | `user.passkey.added`, `user.passkey.removed`, `user.passkey.login_failed` (with a fixed `reason`), **`user.passkey.clone_suspected`** |
 | Devices | `user.device.new`, `user.device.evicted`, `user.device.remembered`, **`user.mfa.skipped`**, `user.devices.forgotten`, `user.device.renamed`, `user.device.removed` |
 | Social sign-in | `user.external.signed_up`, `user.external.linked`, `user.external.unlinked`, **`user.external.failed`** (with a `reason`), `identity_provider.updated`, `identity_provider.deleted` |
-| Tokens and sessions | `token.refreshed`, **`token.reuse_detected`**, `token.code_exchanged`, **`code.reuse_detected`**, `token.client_credentials`, `session.revoked` |
-| Roles and permissions | `role.created`, `role.updated`, `role.deleted`, `role.permissions_set`, `permission.created`, `permission.deleted`, `user.role.assigned`, `user.role.unassigned` |
-| Tenants and apps | `tenant.created`, `tenant.updated`, `application.created`, `application.updated`, `application.deleted`, `application.secret_rotated` |
+| Tokens and sessions | `token.refreshed`, **`token.reuse_detected`**, `token.code_exchanged`, **`code.reuse_detected`**, `token.client_credentials`, `token.refused` (a token would have been over 16 KiB; `reason` and `client_id` only), `session.revoked`, `token.revoked` (a token revocation ended a session; the actor is the application) |
+| Single sign-on (not ready to use) | `sso.started`, `sso.used`, `sso.renewed`, `sso.ended` (with a `reason`; `incomplete=true` if a step failed), `session.sso_detached`, `application.sso.updated`, `tenant.sso_application.changed`. They hold IDs, counts, fixed words and the `client_id`, never an `sso_token` |
+| Roles and permissions | `role.created`, `role.updated`, `role.deleted`, `role.permissions_set`, `permission.created`, `permission.deleted`, `user.role.assigned`, `user.role.unassigned`, `application.role.assigned`, `application.role.unassigned` |
+| Tenants and apps | `tenant.created`, `tenant.updated`, `tenant.policy.updated` (with the old values as `…_was`), `application.created`, `application.updated`, `application.deleted`, `application.secret_rotated` |
 
 **The bold events can mean that a token, code or password was stolen.** `user.mfa.locked`
 needs the right password first, so it can mean that someone else knows it.
@@ -1690,14 +1890,34 @@ wrong PKCE verifier does not.
 
 An event includes its time, tenant, type and caller. It can also include the affected
 item, IP address, user agent, request ID and extra details. Cancelling a request does
-not cancel its audit write. If the write fails, Chabi logs the error and continues.
+not cancel its audit write, but Chabi gives the write at most 20 seconds (`auditTimeout`). If it
+fails or runs out of time, Chabi logs the event's type, its tenant and the error, not the
+whole event, and continues.
+
+**Export** (new, not independently reviewed). `Service.ExportAuditEvents` reads the trail in
+the exact reverse of the list's order: `created_at` ascending, ties by ID descending. It
+does not count matches.
+
+- **The cursor** is the position of the last event returned, bound to the tenant and the
+  `type` and `actor_id` filters, but not to `from` and `to`. The stores use the later of
+  `from` and the cursor's time as the lower bound of the read, so with a cursor `from`
+  cannot go back before it.
+- **The settle window.** Events of the last 10 seconds are never returned, whatever `to`
+  says. Clock differences between instances and the time a write takes count together
+  against it. An event that arrives later than that, behind a cursor already passed, is
+  missed by that cursor.
+- **Known limit:** the MySQL index on `(tenant_id, created_at)` orders ties by ID ascending,
+  so MySQL sorts all the events left in the range on every page. An index with the ID
+  descending would avoid it; there is none today. The read needed no migration.
+- **One line format.** `NewAuditLine` is the only place that turns an event into a line of
+  the REST export. GraphQL and gRPC return their usual audit event type.
 
 ## 12. Tests
 
 | Test | What it covers |
 |---|---|
 | Unit and component | Packages, with the real service and memory store where possible |
-| `storetest` | The same storage rules for memory, SQLite, MySQL, MongoDB, PostgreSQL, and PostgreSQL through PgBouncer. Also for the memory store with the cache in both modes |
+| `storetest` | The same storage rules for memory, SQLite, MySQL, MongoDB, PostgreSQL, and PostgreSQL through PgBouncer. Also for the memory store with the Redis cache in both modes, and with the memory cache |
 | `cachetest` | The same cache and shared rate limit rules for Redis and the in-memory test cache |
 | Fuzz | The JWT parser and stored password hash parser |
 | OPAQUE module (`opaque`) | RFC 9807's test vectors for ristretto255-SHA512, the pinned suite, key derivation, fake records, malformed messages |

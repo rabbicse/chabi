@@ -26,13 +26,33 @@ and do not use the envelope.
 | Area | Base path | Caller |
 |---|---|---|
 | Sign-up, sign-in, tokens | `/api/v1/auth/*` | Application credentials |
-| OAuth 2.0: authorization code with PKCE, token endpoint | `/api/v1/oauth/authorize`, `/api/v1/oauth/token` | Application |
+| OAuth 2.0: authorization code with PKCE, token endpoint, token revocation, introspection without the envelope | `/api/v1/oauth/authorize`, `/api/v1/oauth/token`, `/api/v1/oauth/revoke`, `/api/v1/oauth/introspect` | Application (a confidential one for introspection) |
+| [Single sign-on](authentication.md#single-sign-on-not-ready) (**not ready to use**, not independently reviewed) | `/api/v1/sso/authorize`, `/api/v1/sso/logout` | The server of the tenant's sign-in app, with its client secret |
 | A user's own account, sessions and [devices](authentication.md#known-devices) | `/api/v1/users/me*` | User access token |
 | Security keys (WebAuthn, new, not independently reviewed) | `/api/v1/users/me/mfa/webauthn*` and `/api/v1/auth/login/mfa/webauthn` | User access token, and application credentials for the sign-in start. `404` while the server has no verifier. |
 | Passkey sign-in (new, not independently reviewed) | `/api/v1/auth/passkey/*`, `/api/v1/users/me/passkeys*`, `/api/v1/tenants/{tenant_id}/users/{id}/passkeys*` | Application credentials for sign-in, user access token, and tenant administrator. `404` while `CHABI_PASSKEYS` is unset. |
 | Sign in with Google or GitHub (new, not independently reviewed) | `/api/v1/auth/external/{provider}/*`, `/api/v1/users/me/external-identities*`, `/api/v1/tenants/{tenant_id}/identity-providers*` | Application credentials, user access token and tenant administrator. `404` while `CHABI_SOCIAL_KEY` is unset (administration answers `403 social_login_unavailable`). |
 | Tenants | `/api/v1/tenants` | Root admin key |
+| A tenant's [policy](authentication.md#tenant-policy) | `/api/v1/tenants/{tenant_id}/policy` | Root admin key or tenant administrator |
 | Applications, users and their devices, roles, permissions, sessions, audit | `/api/v1/tenants/{tenant_id}/*` | Root admin key or tenant administrator |
+| [Audit export](#audit-export) as JSON Lines (new, not independently reviewed) | `/api/v1/tenants/{tenant_id}/audit-events/export` | Root admin key or tenant administrator |
+
+### Machine clients
+
+A confidential application can hold roles of its tenant. These need the root admin key or an
+administrator of the tenant:
+
+| Route (under `/api/v1/tenants/{tenant_id}`) | Answer |
+|---|---|
+| `GET /applications/{id}/roles` | The application's roles |
+| `GET /applications/{id}/effective-permissions` | Each permission its tokens can carry, with the roles that grant it |
+| `PUT /applications/{id}/roles/{role_id}` | `204` |
+| `DELETE /applications/{id}/roles/{role_id}` | `204` |
+
+Their errors include `not_found`, `not_confidential` and `reserved`. At `/api/v1/oauth/token`, the
+`client_credentials` grant takes an optional `scope` in the body, permission names that
+narrow the token, and answers `400 invalid_scope` for a name the application does not hold.
+The rules are in [authorization.md](authorization.md#machine-clients).
 
 ## Requests
 
@@ -69,10 +89,28 @@ Failure:
 Operations with nothing to return answer `204 No Content` (or `202 Accepted` for the
 email-sending endpoints) with an empty body.
 
-The endpoints under `/api/v1/oauth/` are the exception to the envelope: they use the
-OAuth 2.0 wire formats (RFC 6749) so that standard OAuth clients work with them. The
-token endpoint answers `{"error": "invalid_grant", "error_description": "…"}`, and the
+Two groups of endpoints do not use the envelope. A successful
+[audit export](#audit-export) is JSON Lines; its errors are the envelope. The endpoints
+under `/api/v1/oauth/` use the OAuth 2.0 wire formats (RFC 6749) so that standard OAuth
+clients work with them. The token endpoint answers `{"error": "invalid_grant", "error_description": "…"}`, and the
 authorization endpoint serves HTML or redirects.
+
+Two more routes there take a form-encoded body and answer without the envelope:
+
+- `POST /api/v1/oauth/revoke` uses the request and answer formats of RFC 7009. Success
+  is `200` with an empty body.
+- `POST /api/v1/oauth/introspect` uses the request and answer formats of RFC 7662. The
+  answer is the same object that `POST /api/v1/auth/introspect` returns in `data`.
+
+Their errors are `{"error", "error_description"}` with `invalid_request` (`400`, no
+`token`), `invalid_client` (`401`, with `WWW-Authenticate: Basic realm="chabi"`) or, for
+revocation only, `unsupported_token_type` (`400`). Errors other than these three codes
+arrive in Chabi's usual envelope, as on the token endpoint: `429 rate_limited` for a
+request over the rate limit, `500 internal_error`, and the refusal of a header the route
+does not take. Both read the form from the body only, never from the query string. What
+they do, and how they differ from the RFCs, is in
+[authentication.md](authentication.md#revoking-a-token) and
+[security.md](security.md#token-revocation-and-introspection).
 
 ## Status codes
 
@@ -106,34 +144,43 @@ authorization endpoint serves HTML or redirects.
 | `invalid_json` | 400 | Not JSON, wrong types, unknown field, or more than one JSON value |
 | `unsupported_media_type` | 400 | `Content-Type` is not `application/json` |
 | `validation_failed` | 400 | A field is invalid; `details` maps field → reason |
-| `invalid_input` | 400 | The input contains characters the database cannot store |
+| `invalid_input` | 400 | The input contains characters the database cannot store, or an OPAQUE field is malformed or was sent with other credentials, such as an `enrollment_token` |
 | `invalid_verification_token` | 400 | Email-verification or reset token unknown, used or expired |
-| `not_confidential` | 400 | Secret rotation on a public application |
+| `not_confidential` | 400 | Secret rotation or role assignment on a public application |
+| `invalid_scope` | 400 | The client-credentials `scope` names a permission the application does not hold, or is malformed or over 4096 bytes. The token endpoint reports it as `error`, not `error.code`. |
+| `unsupported_token_type` | 400 | A client-credentials token was sent for revocation. It has no session and expires on its own. `POST /api/v1/oauth/revoke` reports it as `error`, not `error.code`. See [revoking a token](authentication.md#revoking-a-token). |
 | `invalid_webauthn_registration` | 400 | The security key's registration did not verify, or was used, expired or unknown. Start again. |
 | `invalid_passkey_registration` | 400 | The passkey's registration did not verify (or the authenticator did not verify the user), or was used, expired or unknown. Start again. See [passkey sign-in](authentication.md#passkey-sign-in). |
 | `passkey_not_discoverable` | 400 | The authenticator did not store a passkey it can offer at sign-in. Use another authenticator. |
 | `invalid_external_state` | 400 | The social sign-in or link state is unknown, expired, used, or was started for another application, provider, user or authorization request. Start again. |
 | `invalid_redirect_uri` | 400 | The `redirect_uri` is not one of the application's registered ones. At a social sign-in or link it is checked again at the finish, so one taken off the application in between is refused too. |
 | `precondition_not_supported` | 400 | `If-Match` or `If-None-Match` sent on a route under `/api/v1/` that does not take it. See [Conditional requests](#conditional-requests). |
+| `login_required` | 400 | The user must sign in, because of `prompt` or `max_age`, or because an `sso_token` is missing or cannot be used. At `/api/v1/oauth/authorize`, `prompt=none` always gets this. See [`redirect_to`](#redirect_to-in-single-sign-on-errors-not-ready). |
+| `account_selection_required` | 400 | [Single sign-on](authentication.md#single-sign-on-not-ready) (not ready to use): `prompt=select_account` with only an `sso_token`. Has `redirect_to` too. |
+| `consent_required` | 400 | `prompt=consent`: Chabi cannot ask for consent. Has `redirect_to` in single sign-on only. |
 | `payload_too_large` | 413 | Body over 1 MiB |
 | `unauthenticated` | 401 | No bearer token |
-| `invalid_token` | 401 | Access token invalid, expired, or its session was revoked |
+| `invalid_token` | 401 | Access token invalid, expired, or its session was revoked or no longer meets the tenant's [MFA rule](authentication.md#what-turning-a-rule-on-does) |
 | `invalid_client` | 401 | Application credentials missing or wrong, or application/tenant disabled |
 | `invalid_credentials` | 401 | Wrong email or password |
 | `mfa_required` | 401 | The password is right, but the user has MFA. `details` has an `mfa_token` and its lifetime in seconds (`expires_in`). See [signing in with MFA](authentication.md#signing-in). |
 | `invalid_mfa_token` | 401 | The `mfa_token` expired or cannot be used. Start again with the password. |
 | `invalid_mfa_code` | 401 | The MFA code is wrong or already used |
+| `mfa_enrollment_required` | 401 | The first step is right, but the tenant requires MFA of this user and the user has none. `details` has an `enrollment_token` and its lifetime in seconds (`expires_in`). See [enrolment at sign-in](authentication.md#enrolment-at-sign-in). |
+| `invalid_enrollment_token` | 401 | The `enrollment_token` is unknown, expired, another application's, for a user whose password changed or who is no longer active, or the user's MFA is on already. Sign in again. |
 | `invalid_webauthn_credential` | 401 | The security key's answer did not verify: wrong key or origin, an unknown key, a used or expired challenge, or a sign count that did not go up. It counts as a wrong code. See [security keys](authentication.md#security-keys-webauthn). |
 | `invalid_passkey` | 401 | The passkey's answer did not verify: wrong origin or relying party ID, an unknown passkey, a used, expired or unknown challenge, no user verification, or a sign count that did not go up. Every cause gives this one error and counts against no user. See [passkey sign-in](authentication.md#passkey-sign-in). |
 | `external_sign_in_failed` | 401 | Anything that went wrong at Google or GitHub: the code was refused, the ID token did not verify, the email is not verified, the domain is not allowed, the provider was unreachable. The reason is in the audit trail only. See [Sign in with Google or GitHub](authentication.md#sign-in-with-google-or-github). |
 | `invalid_refresh_token` | 401 | Refresh token unknown, expired, or from another application |
 | `refresh_token_reused` | 401 | Refresh token used twice; the session is now revoked |
 | `forbidden` | 403 | Caller lacks the right to do this |
-| `origin_not_allowed` | 403 | Public application called from an unregistered origin |
+| `origin_not_allowed` | 403 | Public application called from an unregistered origin, or a single sign-on call (not ready to use) with any `Origin` header |
+| `sso_not_allowed` | 403 | Single sign-on (not ready to use): the caller is not the tenant's sign-in app, or the application may not use single sign-on |
 | `account_disabled` | 403 | The user is disabled |
 | `email_not_verified` | 403 | Verification is required and not done |
-| `reserved` | 403 | Attempt to alter the built-in admin role or permission |
-| `mfa_unavailable` | 403 | Chabi has no `CHABI_MFA_KEY` |
+| `reserved` | 403 | Attempt to alter the built-in admin role or permission, or to assign that role to an application |
+| `mfa_unavailable` | 403 | Chabi has no `CHABI_MFA_KEY`. This also answers a policy change that requires MFA, and the sign-in of a user whom the tenant requires to set it up. |
+| `mfa_required_by_policy` | 403 | The tenant requires MFA of this user, so it cannot be turned off |
 | `social_login_unavailable` | 403 | Chabi has no `CHABI_SOCIAL_KEY`, and a tenant administrator tried to configure a provider. The user routes answer `404 not_found` instead. |
 | `external_account_not_linked` | 403 | The provider account is not linked to a user, and the tenant does not let it sign up or the email already has an account. See [no linking by email](authentication.md#sign-in-with-google-or-github). |
 | `not_found` | 404 | Resource does not exist in this tenant |
@@ -159,9 +206,20 @@ authorization endpoint serves HTML or redirects.
 | `idempotency_key_in_use` | 409 | A request with this `Idempotency-Key` is still running. Try again later. |
 | `precondition_failed` | 412 | The resource no longer matches the `If-Match` tag, `If-Match` was sent to set an identity provider that is not configured (412, not 404), or `If-None-Match: *` was sent to set an identity provider that exists |
 | `idempotency_key_reused` | 422 | This `Idempotency-Key` was used with a different request body |
+| `token_too_large` | 422 | The access token would be over 16 KiB, so none is issued. Reduce the user's or application's roles or permissions. The token endpoint answers 400 (RFC 6749 section 5.2) and reports it as `error`, not `error.code`. See [token size](authorization.md#token-size). |
 | `account_locked` | 423 | Too many wrong passwords or MFA codes |
 | `rate_limited` | 429 | Too many requests from this IP |
 | `internal_error` | 500 | Unexpected failure |
+
+### `redirect_to` in single sign-on errors (not ready)
+
+Single sign-on is not ready to use. When `POST /api/v1/sso/authorize` answers `login_required`,
+`account_selection_required` or `consent_required`, `error.details.redirect_to` is the
+application's redirect URI with `error`, `iss` and, if the request had one, `state`. Chabi
+redirects nobody: the sign-in app decides whether to send the browser there. Chabi adds it only
+after it has accepted the application and its redirect URI, and never to another error.
+GraphQL has it in `extensions.details.redirect_to`, and gRPC in the `ErrorInfo` metadata as
+`redirect_to`.
 
 ## Pagination and filtering
 
@@ -202,6 +260,44 @@ Filters are query parameters and are specific to each list:
 | Sessions | `user_id`, `active=true` |
 | Audit events | `type` (exact), `actor_id` |
 
+## Audit export
+
+New, not independently reviewed. `GET /api/v1/tenants/{tenant_id}/audit-events/export` reads
+the audit trail oldest first, for a system that pulls it regularly. A success has the
+content type `application/x-ndjson` and one event per line:
+
+```json
+{"id":"…","type":"user.login.failed","created_at":"2030-01-01T12:00:00.000Z","tenant_id":"…","actor_type":"anonymous","actor_id":"","target_id":"…","ip":"203.0.113.7","user_agent":"…","request_id":"…","metadata":{"reason":"locked"}}
+```
+
+Every key is always present. New keys may be added at the end. An error is the usual
+envelope.
+
+| Parameter | Meaning |
+|---|---|
+| `from`, `to` | RFC 3339 times. `from` is inclusive, `to` is exclusive and must be later than `from`. |
+| `type`, `actor_id` | Exact matches, as on the list. |
+| `limit` | Lines on a page, 1 to 1000; 500 when left out. |
+| `cursor` | The `Next-Cursor` header of an earlier page. |
+
+- **`Next-Cursor`** is the position after the last line. When there are no lines, it is the
+  cursor you sent. It is absent only when you sent none and nothing matched. It does not
+  mean that another page follows: a page with fewer lines than `limit` is the last one for
+  now, and the same cursor returns later what has been added since.
+- **Store the cursor only after you have stored every line** of its page.
+- **A cursor belongs to its tenant, `type` and `actor_id`.** `from` and `to` may change, but
+  with a cursor, `from` cannot go back before it. To read a window again, leave the cursor
+  out.
+- **Events of the last 10 seconds are held back.** See
+  [the audit trail](security.md#audit-trail) for how an event can still be missed.
+- An empty `from`, `to` or `cursor`, a cursor from elsewhere (one of the audit list
+  included) and a `limit` out of range answer `400 validation_failed`. Leave out what you do
+  not use.
+
+[Pulling the audit trail into a SIEM](integration.md#pulling-the-audit-trail-into-a-siem)
+has the loop to run. The same read exists as GraphQL `auditExport` and gRPC
+`AuditService.ExportAuditEvents`, which return typed events instead of lines.
+
 ## Request correlation
 
 Every response has an `X-Request-ID` header, repeated as `meta.request_id` and in
@@ -217,7 +313,8 @@ read, and skip a download it already has. The tag is a strong `ETag` such as
 changes.
 
 **Where the tag is.** `ETag` is on `GET` of one tenant, application, user or role, on
-`GET /api/v1/users/me`, on the `201` of the creates of tenants, applications, users and
+`GET /api/v1/users/me`, on `GET` and `PATCH` of a tenant's policy (which carry the
+tenant's own tag, so one value works for both), on the `201` of the creates of tenants, applications, users and
 roles, and on the `200` of their updates, of `PUT` on the permissions of a role and of
 `PUT` on an identity provider (which answers `200` whether it creates or replaces). Lists carry no
 `ETag` header, and the creation of a permission has no tag. An identity provider has no
@@ -226,9 +323,10 @@ carries its tag in an `etag` field, the same tag its `PUT` answers: an administr
 list the providers, then `PUT` one with `If-Match` set to that item's `etag`. No other
 list's items carry tags.
 
-**`If-Match` on updates.** These seven operations accept it:
+**`If-Match` on updates.** These eight operations accept it:
 
 - `PATCH` on a tenant, an application, a user or a role,
+- `PATCH /api/v1/tenants/{tenant_id}/policy`, with the tenant's tag,
 - `PUT /api/v1/tenants/{tenant_id}/roles/{id}/permissions`,
 - `PATCH /api/v1/users/me`,
 - `PUT /api/v1/tenants/{tenant_id}/identity-providers/{provider}`.
@@ -293,6 +391,9 @@ exposes `ETag` and `Idempotent-Replayed` to browser code. The same conditions ex
 - `PUT` and `DELETE` are idempotent by construction: assigning an assigned role, or
   setting the same permissions twice, changes nothing.
 - `POST /api/v1/auth/logout` with a refresh token always answers `204`.
+- `POST /api/v1/oauth/revoke` always answers `200` for a token it does not know, for an
+  expired access token, for a token that belongs to another application, and for a
+  session that is already revoked. Sending the same revocation twice is safe.
 - Creation with a natural key (tenant slug, user email, application/role/permission
   name) is safe to retry: the second attempt gets `409`, not a duplicate.
 - `POST /api/v1/auth/refresh` is deliberately **not** safe to retry with the same
@@ -330,7 +431,7 @@ curl -si -X POST "$CHABI/api/v1/tenants/$T/roles" -H "Authorization: Bearer $KEY
 
 ## Rate limits and CORS
 
-`/api/v1/auth/*`, `/api/v1/oauth/*`, `/api/v1/users/me/password`,
+`/api/v1/auth/*`, `/api/v1/oauth/*`, `/api/v1/sso/*` (single sign-on, not ready to use), `/api/v1/users/me/password`,
 `/api/v1/users/me/mfa/*`, `/api/v1/users/me/opaque/*`, `/api/v1/users/me/passkeys` (and below) and `/api/v1/users/me/external-identities/*` are limited per client IP; a `429` carries `Retry-After`.
 That includes the security-key routes, and the list of keys (`GET /api/v1/users/me/mfa/webauthn`).
 `GET /api/v1/users/me/mfa` and the list of linked accounts (`GET /api/v1/users/me/external-identities`) are not limited. If the legacy API is on, its endpoints are

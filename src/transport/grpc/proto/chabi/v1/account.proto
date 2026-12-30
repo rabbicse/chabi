@@ -17,7 +17,9 @@ option go_package = "github.com/rabbicse/chabi/src/transport/grpc/chabipb;chabip
 // BeginTOTP, ConfirmTOTP, RegenerateRecoveryCodes, DisableMFA and the four
 // security key RPCs take a password or a code, and so do StartExternalLink,
 // FinishExternalLink and UnlinkExternalIdentity, so they also count against
-// the per-address limit on credential requests.
+// the per-address limit on credential requests. So do StartOPAQUESwitch, with
+// which a caller can guess at a password, and FinishOPAQUESwitch
+// (experimental, off by default, not independently reviewed).
 service AccountService {
   // GetMe returns the caller's profile with their current roles and
   // permissions.
@@ -31,6 +33,21 @@ service AccountService {
   // revokes the caller's other sessions. The session of the access token
   // used for the call stays valid.
   rpc ChangePassword(ChangePasswordRequest) returns (ChangePasswordResponse);
+
+  // StartOPAQUESwitch starts registering a new OPAQUE record for the caller,
+  // in place of their password or earlier record. It needs a sign-in in the
+  // last 5 minutes (UNAUTHENTICATED, reason "recent_sign_in_required"). Finish
+  // with FinishOPAQUESwitch within expires_in seconds. Every start counts as
+  // a sign-in attempt, and a locked account fails as in Login (reason
+  // "account_locked"). Experimental, off by default, not independently
+  // reviewed; NOT_FOUND unless CHABI_OPAQUE_KEY is set.
+  rpc StartOPAQUESwitch(StartOPAQUESwitchRequest) returns (StartOPAQUESwitchResponse);
+
+  // FinishOPAQUESwitch stores the caller's new OPAQUE record and, as
+  // ChangePassword does, revokes the caller's other sessions. It needs a
+  // sign-in in the last 5 minutes. Experimental, off by default, not
+  // independently reviewed; NOT_FOUND unless CHABI_OPAQUE_KEY is set.
+  rpc FinishOPAQUESwitch(FinishOPAQUESwitchRequest) returns (FinishOPAQUESwitchResponse);
 
   // GetMyMFA reports whether the caller has multi-factor authentication (MFA)
   // turned on.
@@ -178,6 +195,38 @@ message ChangePasswordRequest {
 }
 
 message ChangePasswordResponse {}
+
+// Experimental, off by default, not independently reviewed; NOT_FOUND unless
+// CHABI_OPAQUE_KEY is set.
+message StartOPAQUESwitchRequest {
+  // The client's first registration message. The OPAQUE message, as bytes.
+  bytes registration_request = 1;
+}
+
+// Experimental, off by default, not independently reviewed; NOT_FOUND unless
+// CHABI_OPAQUE_KEY is set.
+message StartOPAQUESwitchResponse {
+  // Names this registration in FinishOPAQUESwitch.
+  string registration_id = 1;
+  // The server's answer for the client. The OPAQUE message, as bytes.
+  bytes registration_response = 2;
+  // Seconds left to finish.
+  int64 expires_in = 3;
+}
+
+// Experimental, off by default, not independently reviewed; NOT_FOUND unless
+// CHABI_OPAQUE_KEY is set.
+message FinishOPAQUESwitchRequest {
+  // From StartOPAQUESwitch.
+  string registration_id = 1;
+  // What the client made from registration_response. The OPAQUE message, as
+  // bytes.
+  bytes record = 2;
+}
+
+// Experimental, off by default, not independently reviewed; NOT_FOUND unless
+// CHABI_OPAQUE_KEY is set.
+message FinishOPAQUESwitchResponse {}
 
 message GetMyMFARequest {}
 

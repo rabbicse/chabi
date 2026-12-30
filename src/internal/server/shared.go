@@ -15,15 +15,15 @@ import (
 	"github.com/rabbicse/chabi/src/internal/store/cached"
 )
 
-// shared holds the parts that use Redis. Without it, they are the plain store
-// and the local limiter.
+// shared holds the parts that use a cache or Redis. Without either, they are the
+// plain store and the local limiter.
 type shared struct {
 	store   store.Store
 	lookup  store.Lookup
 	limiter access.Limiter
 	metrics func(io.Writer) // nil without Redis
 	guard   *cache.Guard
-	records *cached.Store // nil if nothing is cached
+	records *cached.Store // nil unless Redis caches records
 }
 
 func (s *shared) close() {
@@ -35,10 +35,17 @@ func (s *shared) close() {
 	}
 }
 
-// openShared adds the cache and the shared rate limit. Redis may be down:
+// openShared adds the cache and the shared rate limit. The cache is in this
+// instance's memory or in Redis; the configuration allows only one. Redis may be down:
 // Chabi starts without it and uses it once it answers.
 func openShared(ctx context.Context, cfg *config.Config, st store.Store, local *ratelimit.Limiter, log *slog.Logger, exts []Extension) (*shared, error) {
 	s := &shared{store: st, lookup: st, limiter: local}
+	if cfg.MemoryCacheTTL > 0 {
+		memory := cached.NewMemory(st, cached.MemoryOptions{TTL: cfg.MemoryCacheTTL})
+		s.store, s.lookup = memory, memory.Lookup()
+		log.Info("the memory cache is on: another instance's changes to applications and tenants apply here only when the copy expires",
+			"ttl", cfg.MemoryCacheTTL.String())
+	}
 	if cfg.RedisURL == "" {
 		return s, nil
 	}

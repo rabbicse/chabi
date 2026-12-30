@@ -13,7 +13,7 @@ import { expect, test, type Page } from "@playwright/test";
 // test registers its own users with random passwords, and does its own
 // sign-ins.
 //
-// Not ready: single sign-on is still being built and has not been
+// Not ready: single sign-on has not been
 // independently reviewed.
 
 const SIGNIN = "https://localhost:4000";
@@ -117,19 +117,16 @@ async function signInWithForm(page: Page, app: string, user: User) {
   await expect(page.getByText(`Signed in as ${user.email}`)).toBeVisible();
 }
 
-// Signs in on an app through the shared sign-in, and checks that no page of
-// the sign-in app was shown: only redirects passed through it.
-async function signInShared(page: Page, app: string, user: User) {
-  await page.goto(app + "/");
+// Runs steps, and checks that they led somewhere without a page of the
+// sign-in app being shown on the way: only redirects passed through it.
+async function withoutSignInPage(page: Page, steps: () => Promise<void>) {
   const visited: string[] = [];
   const record = (frame: { url(): string; parentFrame(): unknown }) => {
     if (!frame.parentFrame()) visited.push(frame.url());
   };
   page.on("framenavigated", record);
   try {
-    await page.getByRole("button", { name: "Sign in", exact: true }).click();
-    await expect(page).toHaveURL(app + "/");
-    await expect(page.getByText(`Signed in as ${user.email}`)).toBeVisible();
+    await steps();
   } finally {
     page.off("framenavigated", record);
   }
@@ -137,6 +134,17 @@ async function signInShared(page: Page, app: string, user: User) {
   const shown = visited.filter((u) => u.startsWith(SIGNIN));
   expect(shown, "no page of the sign-in app was shown").toEqual([]);
   await expect(page.getByLabel("Password")).toHaveCount(0);
+}
+
+// Signs in on an app through the shared sign-in, with no page of the sign-in
+// app on the way.
+async function signInShared(page: Page, app: string, user: User) {
+  await page.goto(app + "/");
+  await withoutSignInPage(page, async () => {
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(page).toHaveURL(app + "/");
+    await expect(page.getByText(`Signed in as ${user.email}`)).toBeVisible();
+  });
 }
 
 async function checkWithChabi(page: Page, app: string, message: string) {
@@ -213,10 +221,27 @@ test("sign out everywhere ends both apps", async ({ page }) => {
   }
 });
 
-test("prompt=none without a shared sign-in shows an error, not a form", async ({ page }) => {
-  await page.goto(APP_B + "/login?prompt=none");
-  await expect(page).toHaveURL(new RegExp("^" + SIGNIN + "/authorize\\?"));
-  await expect(page.getByRole("heading", { name: "Sign-in needed" })).toBeVisible();
-  await expect(page.locator("code")).toHaveText("login_required");
-  await expect(page.getByLabel("Password")).toHaveCount(0);
+test("prompt=none without a shared sign-in returns login_required to the app", async ({ page }) => {
+  await withoutSignInPage(page, async () => {
+    await page.goto(APP_B + "/login?prompt=none");
+    // App B shows the code only after it has checked the answer's state and iss.
+    await expect(page.getByRole("heading", { name: "Sign-in did not finish" })).toBeVisible();
+    await expect(page.locator("code")).toHaveText("login_required");
+    const at = new URL(page.url());
+    expect(at.origin + at.pathname).toBe(APP_B + "/callback");
+  });
+
+  await page.goto(APP_B + "/");
+  await expect(page.getByText("Signed out", { exact: true })).toBeVisible();
+});
+
+test("prompt=none with a shared sign-in opens the app silently", async ({ page }) => {
+  const u1 = await newUser();
+  await signInWithForm(page, APP_A, u1);
+
+  await withoutSignInPage(page, async () => {
+    await page.goto(APP_B + "/login?prompt=none");
+    await expect(page).toHaveURL(APP_B + "/");
+    await expect(page.getByText(`Signed in as ${u1.email}`)).toBeVisible();
+  });
 });

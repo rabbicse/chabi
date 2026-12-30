@@ -1,0 +1,57 @@
+{{define "content"}}<header class="page-head">
+  <h1>Notes</h1>
+  <p>Your notes, and what your account is allowed to do with them.</p>
+</header>
+<div class="dash">
+  <section class="panel stack" aria-labelledby="list-heading">
+    <div class="panel-head">
+      <h2 id="list-heading">Shared list</h2>
+      {{if .CanRead}}<span class="count">{{len .Notes}} {{if eq (len .Notes) 1}}note{{else}}notes{{end}}</span>{{end}}
+    </div>
+    {{if .CanWrite}}<form class="composer" method="post" action="/notes">
+      <label class="sr-only" for="note-text">New note</label>
+      <textarea id="note-text" name="text" rows="2" placeholder="Write a note…"></textarea>
+      <div class="composer-foot">
+        <span class="small muted">Up to 500 characters.</span>
+        <button type="submit" class="button button-small">Add note</button>
+      </div>
+    </form>{{end}}
+    {{if .CanRead}}<ul class="notes" aria-label="Notes">
+      {{range .Notes}}<li class="note">
+        <div>
+          <div class="note-meta">
+            <span class="note-author">{{.Author}}</span>
+            <time datetime="{{.CreatedAt}}">{{when .CreatedAt}}</time>
+          </div>
+          <p class="note-text">{{.Text}}</p>
+        </div>
+        {{if .CanDelete}}<form method="post" action="/notes/{{.ID}}/delete" class="inline-form"><button type="submit" class="text-button danger">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 7h16"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12"/><path d="M9 7V4h6v3"/></svg>Delete</button></form>{{end}}
+      </li>
+      {{end}}</ul>
+    {{if not .Notes}}<p class="empty">Nothing here yet.</p>{{end}}{{end}}
+  </section>
+
+  <aside class="panel access" aria-labelledby="access-heading">
+    <h2 id="access-heading">Your access</h2>
+    <dl class="facts">
+      <div><dt>Name</dt><dd>{{if .Viewer.Name}}{{.Viewer.Name}}{{else}}none{{end}}</dd></div>
+      <div><dt>Email</dt><dd>{{.Viewer.Email}}</dd></div>
+      <div>
+        <dt>Roles</dt>
+        <dd>
+          <ul class="pills" aria-label="Roles">{{range .Viewer.Roles}}<li class="pill">{{.}}</li>{{end}}</ul>
+          {{if not .Viewer.Roles}}<span class="muted">none yet</span>{{end}}
+        </dd>
+      </div>
+      <div>
+        <dt>Permissions</dt>
+        <dd>
+          <ul class="pills" aria-label="Permissions">{{range .Viewer.Permissions}}<li class="pill">{{.}}</li>{{end}}</ul>
+          {{if not .Viewer.Permissions}}<span class="muted">none yet</span>{{end}}
+        </dd>
+      </div>
+    </dl>
+  </aside>
+</div>
+{{end}}

@@ -294,7 +294,14 @@ func closeRecords(ctx context.Context, c *mongo.Collection, filter bson.D, opts 
 
 // ---- tenants ----
 
-func toTenant(d *tenantDoc) *domain.Tenant { return (*domain.Tenant)(d) }
+// toTenant reads a missing or empty mfa_required (a document saved before
+// tenant policies, or "") as off.
+func toTenant(d *tenantDoc) *domain.Tenant {
+	if d != nil && d.MFARequired == "" {
+		d.MFARequired = domain.MFARequiredOff
+	}
+	return (*domain.Tenant)(d)
+}
 
 func (s *Store) CreateTenant(ctx context.Context, t *domain.Tenant) error {
 	return insert(ctx, s.tenants, (*tenantDoc)(t))
@@ -312,6 +319,8 @@ func (s *Store) ListTenants(ctx context.Context, p store.Page) ([]*domain.Tenant
 func (s *Store) UpdateTenant(ctx context.Context, t *domain.Tenant, expect time.Time) error {
 	return updateCAS(ctx, s.tenants, bson.D{eq("_id", t.ID)}, set(
 		eq("slug", t.Slug), eq("name", t.Name), eq("status", t.Status), eq("mfa_remember_days", t.MFARememberDays),
+		eq("mfa_required", t.MFARequired), eq("password_min_length", t.PasswordMinLength),
+		eq("max_failed_logins", t.MaxFailedLogins), eq("lockout_seconds", t.LockoutSeconds),
 		eq("updated_at", t.UpdatedAt)), expect)
 }
 
@@ -646,6 +655,8 @@ func (s *Store) DeleteRole(ctx context.Context, tenantID, id string) error {
 	// As in DeletePermission, this only tidies up.
 	_, _ = s.users.UpdateMany(ctx, bson.D{eq("tenant_id", tenantID), eq("roles.role_id", id)},
 		bson.D{eq("$pull", bson.D{eq("roles", bson.D{eq("role_id", id)})})})
+	_, _ = s.applications.UpdateMany(ctx, bson.D{eq("tenant_id", tenantID), eq("roles.role_id", id)},
+		bson.D{eq("$pull", bson.D{eq("roles", bson.D{eq("role_id", id)})})})
 	return nil
 }
 
@@ -709,6 +720,50 @@ func (s *Store) ListUserRoles(ctx context.Context, tenantID, userID string) ([]*
 	}
 	var ids []string
 	for _, r := range user.Roles {
+		ids = append(ids, r.RoleID)
+	}
+	docs, err := findAll[roleDoc](ctx, s.roles, bson.D{eq("tenant_id", tenantID), eq("_id", bson.D{eq("$in", ids)})},
+		options.Find().SetSort(bson.D{eq("name", 1)}))
+	if err != nil {
+		return nil, err
+	}
+	return s.withPermissions(ctx, tenantID, docs)
+}
+
+func (s *Store) AssignApplicationRole(ctx context.Context, tenantID, applicationID, roleID string, at time.Time) error {
+	// As in AssignRole: an assignment left behind by a deleted role is ignored.
+	if err := exists(ctx, s.roles, owned(tenantID, roleID)); err != nil {
+		return err
+	}
+	unassigned := append(owned(tenantID, applicationID), eq("roles.role_id", bson.D{eq("$ne", roleID)}))
+	err := update(ctx, s.applications, unassigned, bson.D{eq("$push", bson.D{
+		eq("roles", bson.D{eq("role_id", roleID), eq("created_at", at)})})})
+	if errors.Is(err, domain.ErrNotFound) {
+		return exists(ctx, s.applications, owned(tenantID, applicationID)) // nil if already assigned
+	}
+	return err
+}
+
+func (s *Store) UnassignApplicationRole(ctx context.Context, tenantID, applicationID, roleID string) error {
+	return update(ctx, s.applications, append(owned(tenantID, applicationID), eq("roles.role_id", roleID)),
+		bson.D{eq("$pull", bson.D{eq("roles", bson.D{eq("role_id", roleID)})})})
+}
+
+func (s *Store) ListApplicationRoles(ctx context.Context, tenantID, applicationID string) ([]*domain.Role, error) {
+	type assignments struct {
+		Roles []struct {
+			RoleID string `bson:"role_id"`
+		} `bson:"roles"`
+	}
+	app, err := findOne[assignments](ctx, s.applications, owned(tenantID, applicationID))
+	if errors.Is(err, domain.ErrNotFound) || (err == nil && len(app.Roles) == 0) {
+		return []*domain.Role{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, r := range app.Roles {
 		ids = append(ids, r.RoleID)
 	}
 	docs, err := findAll[roleDoc](ctx, s.roles, bson.D{eq("tenant_id", tenantID), eq("_id", bson.D{eq("$in", ids)})},
@@ -950,7 +1005,8 @@ func (s *Store) AppendAuditEvent(ctx context.Context, e *domain.AuditEvent) erro
 	return s.insertOwned(ctx, s.auditEvents, e.TenantID, (*auditEventDoc)(e))
 }
 
-func (s *Store) ListAuditEvents(ctx context.Context, tenantID string, f store.AuditFilter, p store.Page) ([]*domain.AuditEvent, int, error) {
+// auditFilter is the condition that both reads of the audit trail share.
+func auditFilter(tenantID string, f store.AuditFilter) bson.D {
 	filter := bson.D{eq("tenant_id", tenantID)}
 	if f.Type != "" {
 		filter = append(filter, eq("type", f.Type))
@@ -958,7 +1014,50 @@ func (s *Store) ListAuditEvents(ctx context.Context, tenantID string, f store.Au
 	if f.ActorID != "" {
 		filter = append(filter, eq("actor_id", f.ActorID))
 	}
-	return list(ctx, s.auditEvents, filter, p, toAuditEvent)
+	var created bson.D
+	if !f.From.IsZero() {
+		created = append(created, eq("$gte", f.From))
+	}
+	if !f.Until.IsZero() {
+		created = append(created, eq("$lt", f.Until))
+	}
+	if created != nil {
+		filter = append(filter, eq("created_at", created))
+	}
+	return filter
+}
+
+func (s *Store) ListAuditEvents(ctx context.Context, tenantID string, f store.AuditFilter, p store.Page) ([]*domain.AuditEvent, int, error) {
+	return list(ctx, s.auditEvents, auditFilter(tenantID, f), p, toAuditEvent)
+}
+
+func (s *Store) ExportAuditEvents(ctx context.Context, tenantID string, f store.AuditFilter, after *store.Cursor, limit int) ([]*domain.AuditEvent, error) {
+	if after != nil && after.CreatedAt.After(f.From) {
+		// The $or below gives an index no lower bound; this does, so a poll near
+		// the end of a large trail does not read it from the start.
+		f.From = after.CreatedAt
+	}
+	filter := auditFilter(tenantID, f)
+	if after != nil {
+		filter = append(filter, eq("$or", bson.A{
+			bson.D{eq("created_at", bson.D{eq("$gt", after.CreatedAt)})},
+			bson.D{eq("created_at", after.CreatedAt), eq("_id", bson.D{eq("$lt", after.ID)})},
+		}))
+	}
+	// The index of the list, read backwards.
+	opts := options.Find().SetSort(bson.D{eq("created_at", 1), eq("_id", -1)})
+	if limit > 0 {
+		opts.SetLimit(int64(limit))
+	}
+	docs, err := findAll[auditEventDoc](ctx, s.auditEvents, filter, opts)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*domain.AuditEvent, len(docs))
+	for i := range docs {
+		out[i] = toAuditEvent(&docs[i])
+	}
+	return out, nil
 }
 
 func (s *Store) DeleteExpired(ctx context.Context, before time.Time) (int, error) {

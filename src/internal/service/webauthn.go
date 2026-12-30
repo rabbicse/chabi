@@ -360,7 +360,7 @@ func (s *Service) BeginWebAuthnLogin(ctx context.Context, app *domain.Applicatio
 	if s.webauthn == nil {
 		return nil, domain.ErrNotFound
 	}
-	u, rec, _, err := s.openMFAToken(ctx, app, mfaToken)
+	u, rec, _, err := s.openMFAToken(ctx, app, mfaToken, m)
 	if err != nil {
 		return nil, err
 	}
@@ -417,12 +417,13 @@ func (s *Service) completeWebAuthn(ctx context.Context, app *domain.Application,
 	if s.webauthn == nil {
 		return nil, m, domain.ErrNotFound
 	}
-	u, rec, token, err := s.openMFAToken(ctx, app, mfaToken)
+	u, rec, token, err := s.openMFAToken(ctx, app, mfaToken, m)
 	if err != nil {
 		return nil, m, err
 	}
 	first := token.firstFactor()
 	m.ActorType, m.ActorID = "user", u.ID
+	m.grants = token.grants
 
 	ch, err := s.store.ConsumeWebAuthnChallenge(ctx, security.HashToken(challengeID), s.now())
 	if errors.Is(err, domain.ErrNotFound) {
@@ -481,7 +482,7 @@ func (s *Service) completeWebAuthn(ctx context.Context, app *domain.Application,
 	case err != nil:
 		return nil, m, err
 	}
-	return s.secondStepDone(ctx, u, rec, m, first)
+	return s.secondStepDone(ctx, u, rec, m, first, domain.AuthWebAuthn)
 }
 
 // findLoginKey returns the key a response names, if it is one of the user's

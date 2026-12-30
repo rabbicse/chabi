@@ -145,6 +145,17 @@ public class RestClientTests
         }
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-5)]
+    public async Task TokensWithoutAPositiveLifetimeAreUpstreamError(long expiresIn)
+    {
+        var (client, fake) = Make();
+        fake.Answer = _ => Json(200, TokensJson.Replace("\"expires_in\":300", "\"expires_in\":" + expiresIn));
+        var e = await Assert.ThrowsAsync<ChabiError>(() => client.LoginAsync("a", "b", Meta, default));
+        Assert.Equal("upstream_error", e.PublicCode);
+    }
+
     [Fact]
     public async Task MfaRequiredKeepsItsDetails()
     {

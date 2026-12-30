@@ -64,7 +64,7 @@ func (h *harness) serve(mod func(*setup)) *httptest.Server {
 	if mod != nil {
 		mod(&s)
 	}
-	log := slog.New(slog.NewTextHandler(h.logs, nil))
+	log := slog.New(slog.NewJSONHandler(h.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	api := httpapi.New(h.env.Svc, s.API, log)
 	handler, err := graphqlapi.NewHandler(api.Gate(), log, s.GraphQL)
 	if err != nil {

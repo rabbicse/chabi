@@ -294,21 +294,37 @@ func list[T any](ctx context.Context, s *Store, cols, table, where string, args 
 
 // ---- tenants ----
 
-const tenantCols = "id, slug, name, status, created_at, updated_at, sso_application_id, mfa_remember_days"
+func mfaRequiredOrOff(v string) string {
+	if v == "" {
+		return domain.MFARequiredOff
+	}
+	return v
+}
+
+// joinMethods stores a session's sign-in methods as one string, joined with
+// single spaces; scans read them back with strings.Fields.
+func joinMethods(m []string) string { return strings.Join(m, " ") }
+
+const tenantCols = "id, slug, name, status, created_at, updated_at, sso_application_id, mfa_remember_days, mfa_required, password_min_length, max_failed_logins, lockout_seconds"
 
 func scanTenant(r scanner) (*domain.Tenant, error) {
 	var t domain.Tenant
 	var c, u int64
-	if err := r.Scan(&t.ID, &t.Slug, &t.Name, &t.Status, &c, &u, &t.SSOApplicationID, &t.MFARememberDays); err != nil {
+	if err := r.Scan(&t.ID, &t.Slug, &t.Name, &t.Status, &c, &u, &t.SSOApplicationID, &t.MFARememberDays,
+		&t.MFARequired, &t.PasswordMinLength, &t.MaxFailedLogins, &t.LockoutSeconds); err != nil {
 		return nil, mapErr(err)
 	}
 	t.CreatedAt, t.UpdatedAt = fromMs(c), fromMs(u)
+	if t.MFARequired == "" {
+		t.MFARequired = domain.MFARequiredOff
+	}
 	return &t, nil
 }
 
 func (s *Store) CreateTenant(ctx context.Context, t *domain.Tenant) error {
-	_, err := s.exec(ctx, "INSERT INTO tenants ("+tenantCols+") VALUES (?,?,?,?,?,?,?,?)",
-		t.ID, t.Slug, t.Name, t.Status, ms(t.CreatedAt), ms(t.UpdatedAt), t.SSOApplicationID, t.MFARememberDays)
+	_, err := s.exec(ctx, "INSERT INTO tenants ("+tenantCols+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+		t.ID, t.Slug, t.Name, t.Status, ms(t.CreatedAt), ms(t.UpdatedAt), t.SSOApplicationID, t.MFARememberDays,
+		mfaRequiredOrOff(t.MFARequired), t.PasswordMinLength, t.MaxFailedLogins, t.LockoutSeconds)
 	return err
 }
 
@@ -321,8 +337,8 @@ func (s *Store) ListTenants(ctx context.Context, p store.Page) ([]*domain.Tenant
 }
 
 func (s *Store) UpdateTenant(ctx context.Context, t *domain.Tenant, expect time.Time) error {
-	return s.execCAS(ctx, expect, "UPDATE tenants SET slug = ?, name = ?, status = ?, mfa_remember_days = ?, updated_at = ? WHERE id = ?",
-		[]any{t.Slug, t.Name, t.Status, t.MFARememberDays, ms(t.UpdatedAt), t.ID}, "tenants", "id = ?", t.ID)
+	return s.execCAS(ctx, expect, "UPDATE tenants SET slug = ?, name = ?, status = ?, mfa_remember_days = ?, mfa_required = ?, password_min_length = ?, max_failed_logins = ?, lockout_seconds = ?, updated_at = ? WHERE id = ?",
+		[]any{t.Slug, t.Name, t.Status, t.MFARememberDays, mfaRequiredOrOff(t.MFARequired), t.PasswordMinLength, t.MaxFailedLogins, t.LockoutSeconds, ms(t.UpdatedAt), t.ID}, "tenants", "id = ?", t.ID)
 }
 
 func (s *Store) SetTenantSSOApplication(ctx context.Context, tenantID, applicationID string, at time.Time) error {
@@ -732,19 +748,67 @@ func (s *Store) ListUserRoles(ctx context.Context, tenantID, userID string) ([]*
 	return roles, s.loadPermissions(ctx, roles)
 }
 
+func (s *Store) AssignApplicationRole(ctx context.Context, tenantID, applicationID, roleID string, at time.Time) error {
+	// As in AssignRole, both sides must belong to the tenant.
+	var n int
+	if err := s.db.QueryRowContext(ctx, s.q(`SELECT
+		(SELECT COUNT(*) FROM applications WHERE tenant_id = ? AND id = ?) +
+		(SELECT COUNT(*) FROM roles WHERE tenant_id = ? AND id = ?)`), tenantID, applicationID, tenantID, roleID).Scan(&n); err != nil {
+		return mapErr(err)
+	}
+	if n != 2 {
+		return domain.ErrNotFound
+	}
+	_, err := s.exec(ctx, "INSERT INTO application_roles (application_id, role_id, created_at) VALUES (?, ?, ?)", applicationID, roleID, ms(at))
+	if errors.Is(err, domain.ErrConflict) {
+		return nil // already assigned
+	}
+	return err
+}
+
+func (s *Store) UnassignApplicationRole(ctx context.Context, tenantID, applicationID, roleID string) error {
+	return s.execOne(ctx, `DELETE FROM application_roles WHERE application_id = ? AND role_id = ?
+		AND application_id IN (SELECT id FROM applications WHERE tenant_id = ?)`, applicationID, roleID, tenantID)
+}
+
+func (s *Store) ListApplicationRoles(ctx context.Context, tenantID, applicationID string) ([]*domain.Role, error) {
+	rows, err := s.db.QueryContext(ctx, s.q(`SELECT r.id, r.tenant_id, r.name, r.description, r.created_at, r.updated_at
+		FROM roles r JOIN application_roles ar ON ar.role_id = r.id
+		WHERE r.tenant_id = ? AND ar.application_id = ? ORDER BY r.name`), tenantID, applicationID)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+	roles := []*domain.Role{}
+	for rows.Next() {
+		r, err := scanRole(rows)
+		if err != nil {
+			return nil, err
+		}
+		roles = append(roles, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	return roles, s.loadPermissions(ctx, roles)
+}
+
 // ---- sessions ----
 
-const sessionCols = "id, tenant_id, user_id, application_id, ip, user_agent, created_at, last_used_at, expires_at, revoked_at, sso_session_id, auth_time, device_id"
+const sessionCols = "id, tenant_id, user_id, application_id, ip, user_agent, created_at, last_used_at, expires_at, revoked_at, sso_session_id, auth_time, device_id, auth_methods"
 
 func scanSession(r scanner) (*domain.Session, error) {
 	var x domain.Session
 	var c, l, e int64
 	var rev, authTime sql.NullInt64
+	var methods string
 	if err := r.Scan(&x.ID, &x.TenantID, &x.UserID, &x.ApplicationID, &x.IP, &x.UserAgent, &c, &l, &e, &rev,
-		&x.SSOSessionID, &authTime, &x.DeviceID); err != nil {
+		&x.SSOSessionID, &authTime, &x.DeviceID, &methods); err != nil {
 		return nil, mapErr(err)
 	}
 	x.CreatedAt, x.LastUsedAt, x.ExpiresAt, x.RevokedAt = fromMs(c), fromMs(l), fromMs(e), fromNullMs(rev)
+	x.AuthMethods = strings.Fields(methods)
 	x.AuthTime = x.CreatedAt
 	if authTime.Valid {
 		x.AuthTime = fromMs(authTime.Int64)
@@ -763,9 +827,9 @@ func (s *Store) CreateSession(ctx context.Context, x *domain.Session) error {
 			return err
 		}
 	}
-	_, err := s.exec(ctx, "INSERT INTO sessions ("+sessionCols+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+	_, err := s.exec(ctx, "INSERT INTO sessions ("+sessionCols+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		x.ID, x.TenantID, x.UserID, x.ApplicationID, x.IP, x.UserAgent, ms(x.CreatedAt), ms(x.LastUsedAt), ms(x.ExpiresAt), nullMs(x.RevokedAt),
-		x.SSOSessionID, authTime, x.DeviceID)
+		x.SSOSessionID, authTime, x.DeviceID, joinMethods(x.AuthMethods))
 	if err != nil || x.DeviceID == "" {
 		return err
 	}
@@ -1037,7 +1101,8 @@ func (s *Store) AppendAuditEvent(ctx context.Context, e *domain.AuditEvent) erro
 	return err
 }
 
-func (s *Store) ListAuditEvents(ctx context.Context, tenantID string, f store.AuditFilter, p store.Page) ([]*domain.AuditEvent, int, error) {
+// auditWhere is the condition that both reads of the audit trail share.
+func auditWhere(tenantID string, f store.AuditFilter) (string, []any) {
 	where, args := "tenant_id = ?", []any{tenantID}
 	if f.Type != "" {
 		where += " AND type = ?"
@@ -1047,7 +1112,52 @@ func (s *Store) ListAuditEvents(ctx context.Context, tenantID string, f store.Au
 		where += " AND actor_id = ?"
 		args = append(args, f.ActorID)
 	}
+	if !f.From.IsZero() {
+		where += " AND created_at >= ?"
+		args = append(args, ms(f.From))
+	}
+	if !f.Until.IsZero() {
+		where += " AND created_at < ?"
+		args = append(args, ms(f.Until))
+	}
+	return where, args
+}
+
+func (s *Store) ListAuditEvents(ctx context.Context, tenantID string, f store.AuditFilter, p store.Page) ([]*domain.AuditEvent, int, error) {
+	where, args := auditWhere(tenantID, f)
 	return list(ctx, s, auditCols, "audit_events", where, args, p, scanAudit)
+}
+
+func (s *Store) ExportAuditEvents(ctx context.Context, tenantID string, f store.AuditFilter, after *store.Cursor, limit int) ([]*domain.AuditEvent, error) {
+	if after != nil && after.CreatedAt.After(f.From) {
+		// The OR below gives an index no lower bound; this does, so a poll near
+		// the end of a large trail does not read it from the start.
+		f.From = after.CreatedAt
+	}
+	where, args := auditWhere(tenantID, f)
+	if after != nil {
+		at := ms(after.CreatedAt)
+		where += " AND (created_at > ? OR (created_at = ? AND id < ?))"
+		args = append(args, at, at, after.ID)
+	}
+	if limit <= 0 {
+		limit = 1 << 30
+	}
+	query := "SELECT " + auditCols + " FROM audit_events WHERE " + where + " ORDER BY created_at ASC, id DESC LIMIT ?"
+	rows, err := s.db.QueryContext(ctx, s.q(query), append(args, limit)...)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+	out := []*domain.AuditEvent{}
+	for rows.Next() {
+		e, err := scanAudit(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, mapErr(rows.Err())
 }
 
 func (s *Store) DeleteExpired(ctx context.Context, before time.Time) (int, error) {

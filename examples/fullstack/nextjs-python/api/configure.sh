@@ -10,6 +10,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=../../contract/lib.sh
 . "$here/../../contract/lib.sh"
+load_examples_env
 
 : "${CHABI_URL:?CHABI_URL is not set: run examples/setup.sh first}"
 : "${CHABI_CLIENT_ID:?CHABI_CLIENT_ID is not set: run examples/setup.sh first}"

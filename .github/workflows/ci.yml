@@ -4,6 +4,15 @@ on:
   push:
     branches: [master, main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      grid:
+        # sample: each full-stack example on one transport (the rotation in
+        # fullstack-plan); full: every example on every transport it supports.
+        description: Full-stack examples to run in the browser
+        type: choice
+        options: [sample, full]
+        default: sample
 
 permissions:
   contents: read
@@ -38,7 +47,10 @@ jobs:
       - name: Test (race detector, coverage)
         run: ../.github/scripts/go-test.sh -count=1 -race -coverpkg=./... -coverprofile=coverage.out ./...
       - name: Coverage summary
-        run: go tool cover -func=coverage.out | tail -n 1
+        # pipefail keeps a failing go tool cover from being hidden by tail.
+        run: |
+          set -o pipefail
+          go tool cover -func=coverage.out | tail -n 1
       - name: Fuzz security-sensitive parsers (short)
         run: |
           go test -run '^$' -fuzz FuzzVerify -fuzztime 20s ./jwt/
@@ -152,9 +164,10 @@ jobs:
           (cd src/webauthn && ../../.github/scripts/go-test.sh -count=1 -race -v ./...) | tee -a "$log"
           (cd src/tests && ../../.github/scripts/go-test.sh -count=1 -race -v -run '^Test(InstancesShareState(MySQL|MongoDB)?|RedisWithEachDatabase|RateLimitIsSharedThroughRedis|StartsWhileRedisIsDown)$' ./e2e/) | tee -a "$log"
           .github/scripts/require-passed.sh "$log" \
-            TestPostgresConformance TestPgBouncerConformance \
+            TestPostgresConformance TestPgBouncerConformance TestPostgresUserAgentNotUTF8 \
             TestAdminRenameMigration/postgres TestAdminRenameMigration/pgbouncer \
             TestInstancesShareState TestInstancesShareStateMySQL TestInstancesShareStateMongoDB \
+            TestInstancesShareState/SSO TestInstancesShareStateMySQL/SSO TestInstancesShareStateMongoDB/SSO \
             TestMySQLConformance TestMySQLConcurrentMigration TestMySQLMigrationResumes \
             TestMySQLSchema TestMySQLRejectsTextItCannotStore TestMySQLRetriesDeadlocks \
             TestMongoConformance TestMongoNothingOutlivesItsParent TestMongoDeletesAreAllOrNothing \
@@ -164,10 +177,14 @@ jobs:
             TestMongoChecksIndexes TestMongoRefusesChangedIndexes TestMongoRefusesCollectionCollation \
             TestMongoConcurrentMigration TestMongoText TestMongoSurvivesFailover \
             TestMongoSafetySettingsCannotBeChanged TestMongoMFAOnAUserBeingDeleted \
+            TestMongoConformance/ApplicationRoles TestMongoOldApplicationHasNoRoles TestMongoApplicationRolesStayInTheirTenant \
             TestPostgresOldSession TestMySQLOldSession TestPostgresSSOMigrationKeepsData TestMySQLSSOMigrationKeepsData \
             TestPostgresCleanupKeepsARenewedSignIn TestMySQLCleanupKeepsARenewedSignIn TestMySQLSSOMigrationResumes \
             TestMySQLSSOMigrationResumes/after_0_statements TestMySQLSSOMigrationResumes/after_1_statements TestMySQLSSOMigrationResumes/after_2_statements TestMySQLSSOMigrationResumes/after_3_statements \
             TestMySQLSSOMigrationResumes/after_4_statements TestMySQLSSOMigrationResumes/after_5_statements TestMySQLSSOMigrationResumes/after_6_statements \
+            TestPostgresSSORules TestPostgresSSORules/Flow TestPostgresSSORules/TimeLimitsAtTheEdge TestPostgresSSORules/LogoutDuringUse TestPostgresSSORules/LogoutDuringRenewal TestPostgresSSORules/LogoutDuringExchange TestPostgresSSORules/TwoRenewalsAtOnce TestPostgresSSORules/ManyRenewalsAtOnce TestPostgresSSORules/ChangeDuringSignIn TestPostgresSSORules/SecurityChangeDuringUse TestPostgresSSORules/LogoutAgainstManyUses TestPostgresSSORules/MFARule TestPostgresSSORules/MFARule/rule_on_before_code TestPostgresSSORules/UndeliveredToken TestPostgresSSORules/UndeliveredToken/renewal_answer_lost TestPostgresSSORules/UndeliveredToken/renewal_not_stored TestPostgresSSORules/UndeliveredToken/renewal_cancelled_while_storing TestPostgresSSORules/UndeliveredToken/renewal_request_cancelled_after_renew TestPostgresSSORules/UndeliveredToken/renewal_request_cancelled_before_code \
+            TestPgBouncerSSORules TestPgBouncerSSORules/Flow TestPgBouncerSSORules/TimeLimitsAtTheEdge TestPgBouncerSSORules/LogoutDuringUse TestPgBouncerSSORules/LogoutDuringRenewal TestPgBouncerSSORules/LogoutDuringExchange TestPgBouncerSSORules/TwoRenewalsAtOnce TestPgBouncerSSORules/ManyRenewalsAtOnce TestPgBouncerSSORules/ChangeDuringSignIn TestPgBouncerSSORules/SecurityChangeDuringUse TestPgBouncerSSORules/LogoutAgainstManyUses TestPgBouncerSSORules/MFARule TestPgBouncerSSORules/MFARule/rule_on_before_code TestPgBouncerSSORules/UndeliveredToken TestPgBouncerSSORules/UndeliveredToken/renewal_answer_lost TestPgBouncerSSORules/UndeliveredToken/renewal_not_stored TestPgBouncerSSORules/UndeliveredToken/renewal_cancelled_while_storing TestPgBouncerSSORules/UndeliveredToken/renewal_request_cancelled_after_renew TestPgBouncerSSORules/UndeliveredToken/renewal_request_cancelled_before_code \
+            TestMySQLSSORules TestMySQLSSORules/Flow TestMySQLSSORules/TimeLimitsAtTheEdge TestMySQLSSORules/LogoutDuringUse TestMySQLSSORules/LogoutDuringRenewal TestMySQLSSORules/LogoutDuringExchange TestMySQLSSORules/TwoRenewalsAtOnce TestMySQLSSORules/ManyRenewalsAtOnce TestMySQLSSORules/ChangeDuringSignIn TestMySQLSSORules/SecurityChangeDuringUse TestMySQLSSORules/LogoutAgainstManyUses TestMySQLSSORules/MFARule TestMySQLSSORules/MFARule/rule_on_before_code TestMySQLSSORules/UndeliveredToken TestMySQLSSORules/UndeliveredToken/renewal_answer_lost TestMySQLSSORules/UndeliveredToken/renewal_not_stored TestMySQLSSORules/UndeliveredToken/renewal_cancelled_while_storing TestMySQLSSORules/UndeliveredToken/renewal_request_cancelled_after_renew TestMySQLSSORules/UndeliveredToken/renewal_request_cancelled_before_code \
             TestMySQLOPAQUEMigrationResumes TestMySQLOPAQUEMigrationResumes/after_0_statements \
             TestMySQLOPAQUEMigrationResumes/after_1_statements TestMySQLOPAQUEMigrationResumes/after_2_statements \
             TestMySQLWebAuthnMigrationResumes TestMySQLWebAuthnMigrationResumes/after_0_statements TestMySQLWebAuthnMigrationResumes/after_1_statements TestMySQLWebAuthnMigrationResumes/after_2_statements TestMySQLWebAuthnMigrationResumes/after_3_statements TestMySQLWebAuthnMigrationResumes/after_4_statements TestMySQLWebAuthnMigrationResumes/after_5_statements \
@@ -186,6 +203,8 @@ jobs:
             TestMongoOldRecords TestMongoOPAQUERecordKeepsUserFields TestMongoSSOCheckIsLinearizable TestMongoEndsManySSOSessions \
             TestMongoSSOSessionOnAUserBeingDeleted/user TestMongoSSOSessionOnAUserBeingDeleted/application \
             TestMongoCleanupKeepsARenewedSignIn \
+            TestMongoSSORules TestMongoSSORules/Flow TestMongoSSORules/TimeLimitsAtTheEdge TestMongoSSORules/LogoutDuringUse TestMongoSSORules/LogoutDuringRenewal TestMongoSSORules/LogoutDuringExchange TestMongoSSORules/TwoRenewalsAtOnce TestMongoSSORules/ManyRenewalsAtOnce TestMongoSSORules/ChangeDuringSignIn TestMongoSSORules/SecurityChangeDuringUse TestMongoSSORules/LogoutAgainstManyUses TestMongoSSORules/MFARule TestMongoSSORules/MFARule/rule_on_before_code TestMongoSSORules/UndeliveredToken TestMongoSSORules/UndeliveredToken/renewal_answer_lost TestMongoSSORules/UndeliveredToken/renewal_not_stored TestMongoSSORules/UndeliveredToken/renewal_cancelled_while_storing TestMongoSSORules/UndeliveredToken/renewal_request_cancelled_after_renew TestMongoSSORules/UndeliveredToken/renewal_request_cancelled_before_code \
+            TestMongoSSOLogoutHoldsAcrossAStepDown \
             TestMongoWebAuthnKeyOnAMFABeingDeleted TestMongoOldApplicationHasNoRP TestMongoDeadKeyDoesNotBlockReRegistration \
             TestMongoConformance/WebAuthnApplicationFields TestMongoConformance/WebAuthnCredentials TestMongoConformance/WebAuthnCredentialIDsAreUnique TestMongoConformance/WebAuthnDeadKeys TestMongoConformance/WebAuthnUseRace TestMongoConformance/WebAuthnChallenges TestMongoConformance/WebAuthnChallengeRace TestMongoConformance/WebAuthnDeletes TestMongoConformance/Devices TestMongoConformance/DeviceSessions TestMongoConformance/DeviceRemovalRace TestMongoConformance/TenantMFARememberDays \
             TestMongoExternalIdentityOnAUserBeingDeleted TestMongoConformance/IdentityProviders TestMongoConformance/ExternalIdentities TestMongoConformance/ExternalIdentitiesAreUnique TestMongoConformance/ExternalIdentityRace TestMongoConformance/ExternalLogins TestMongoConformance/ExternalLoginRace TestMongoConformance/ExternalDeletes TestMongoConformance/UsersWithoutPassword \
@@ -208,10 +227,24 @@ jobs:
             TestPostgresConformance/MFASpentTokens TestPostgresConformance/MFASpendRace TestPgBouncerConformance/MFASpentTokens TestPgBouncerConformance/MFASpendRace \
             TestMySQLConformance/MFASpentTokens TestMySQLConformance/MFASpendRace TestMongoConformance/MFASpentTokens TestMongoConformance/MFASpendRace TestMongoOldMFARecordHasNothingSpent \
             TestMySQLMFATokensMigrationResumes TestMySQLMFATokensMigrationResumes/after_0_statements TestMySQLMFATokensMigrationResumes/after_1_statements \
+            TestPostgresConformance/AuditTimeFilter TestPostgresConformance/AuditExport TestPgBouncerConformance/AuditTimeFilter TestPgBouncerConformance/AuditExport TestMySQLConformance/AuditTimeFilter TestMySQLConformance/AuditExport \
+            TestMongoConformance/AuditTimeFilter TestMongoConformance/AuditExport \
+            TestPostgresConformance/TenantPolicy TestPostgresConformance/SessionAuthMethods TestPostgresConformance/SSOSessionAuthMethods \
+            TestPgBouncerConformance/TenantPolicy TestPgBouncerConformance/SessionAuthMethods TestPgBouncerConformance/SSOSessionAuthMethods \
+            TestMySQLConformance/TenantPolicy TestMySQLConformance/SessionAuthMethods TestMySQLConformance/SSOSessionAuthMethods \
+            TestMySQLTenantPolicyMigrationResumes TestMySQLTenantPolicyMigrationResumes/after_0_statements TestMySQLTenantPolicyMigrationResumes/after_1_statements TestMySQLTenantPolicyMigrationResumes/after_2_statements TestMySQLTenantPolicyMigrationResumes/after_3_statements TestMySQLTenantPolicyMigrationResumes/after_4_statements TestMySQLTenantPolicyMigrationResumes/after_5_statements TestMySQLTenantPolicyMigrationResumes/after_6_statements \
+            TestMongoConformance/TenantPolicy TestMongoConformance/SessionAuthMethods TestMongoConformance/SSOSessionAuthMethods TestMongoOldTenantHasNoPolicy TestMongoOldSessionHasNoAuthMethods \
+            TestPostgresConformance/ApplicationRoles TestPgBouncerConformance/ApplicationRoles TestMySQLConformance/ApplicationRoles \
             TestRedisConformance TestRedisKeysExpire TestRedisFrozenThenRecovers TestFullRedisStillClearsOldCopies \
             TestRedisWithEachDatabase/postgres/cache-aside TestRedisWithEachDatabase/postgres/write-through \
             TestRedisWithEachDatabase/mysql/cache-aside TestRedisWithEachDatabase/mysql/write-through \
             TestRedisWithEachDatabase/mongodb/cache-aside TestRedisWithEachDatabase/mongodb/write-through \
+            TestRedisWithEachDatabase/postgres/cache-aside/SSO TestRedisWithEachDatabase/postgres/cache-aside/SSOIgnoresAnOldCopy TestRedisWithEachDatabase/postgres/cache-aside/SSORedisOutage \
+            TestRedisWithEachDatabase/postgres/write-through/SSO TestRedisWithEachDatabase/postgres/write-through/SSOIgnoresAnOldCopy TestRedisWithEachDatabase/postgres/write-through/SSORedisOutage \
+            TestRedisWithEachDatabase/mysql/cache-aside/SSO TestRedisWithEachDatabase/mysql/cache-aside/SSOIgnoresAnOldCopy TestRedisWithEachDatabase/mysql/cache-aside/SSORedisOutage \
+            TestRedisWithEachDatabase/mysql/write-through/SSO TestRedisWithEachDatabase/mysql/write-through/SSOIgnoresAnOldCopy TestRedisWithEachDatabase/mysql/write-through/SSORedisOutage \
+            TestRedisWithEachDatabase/mongodb/cache-aside/SSO TestRedisWithEachDatabase/mongodb/cache-aside/SSOIgnoresAnOldCopy TestRedisWithEachDatabase/mongodb/cache-aside/SSORedisOutage \
+            TestRedisWithEachDatabase/mongodb/write-through/SSO TestRedisWithEachDatabase/mongodb/write-through/SSOIgnoresAnOldCopy TestRedisWithEachDatabase/mongodb/write-through/SSORedisOutage \
             TestRateLimitIsSharedThroughRedis TestStartsWhileRedisIsDown
       - name: Remove PgBouncer and MongoDB
         if: always()
@@ -305,6 +338,196 @@ jobs:
             TestOPAQUEInterop/wrong_password TestOPAQUEInterop/unknown_email TestOPAQUEInterop/replayed_ke3 \
             TestOPAQUEInterop/locked_account TestOPAQUEInterop/mfa_after_the_proof \
             TestOPAQUEInterop/authorization_code TestOPAQUEInterop/unicode_password
+
+  sdk-go:
+    # The Go SDK (new, not independently reviewed, not published): its unit
+    # tests, then the SDK against a real Chabi, by its own live tests and by the
+    # contract script that checks the examples, including real token expiry.
+    name: Go SDK (unit, live against Chabi, verify.py; not published)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CHABI_ADMIN_KEY: ci-admin-key-0123456789abcdef0123456789
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache-dependency-path: src/cmd/chabi/go.sum
+      - name: Format, vet and unit tests
+        run: make -C src test-sdk-go
+      - name: Start Chabi
+        # ID tokens use the access token algorithm here, so that only the
+        # token_use check can refuse one. The live tests need an MFA key (a
+        # throwaway value for this job) and sign in many times from one
+        # address. Chabi's log is discarded: its "log" mailer prints live tokens.
+        env:
+          CHABI_ID_TOKEN_ALG: RS512
+          CHABI_MFA_KEY: ci-mfa-key-0123456789abcdef0123456789abcdef
+          CHABI_RATE_LIMIT_PER_MINUTE: "100000"
+          CHABI_RATE_LIMIT_BURST: "10000"
+        run: |
+          make -C src build
+          CHABI_DB_DRIVER=memory CHABI_KEYS_DIR="$RUNNER_TEMP/keys" ./src/bin/chabi serve > /dev/null 2>&1 &
+          for _ in $(seq 1 60); do curl -fs localhost:8080/readyz >/dev/null && exit 0; sleep 1; done
+          echo "Chabi did not become ready (its log is not shown: the log mailer prints live tokens)"; exit 1
+      - name: Create the example tenant and application
+        run: ./examples/setup.sh
+      - name: Live tests
+        # A test that did not run is a failure too: all twelve names must pass.
+        run: |
+          set -eo pipefail
+          log="$RUNNER_TEMP/sdk-go-live.log"
+          (cd sdk/go && go test -count=1 -race -v -tags live -timeout 300s ./live) | tee "$log"
+          .github/scripts/require-passed.sh "$log" TestLiveRegisterAndSignIn \
+            TestLiveARealAccessTokenVerifies TestLiveATokenOfAnotherApplicationIsRefused \
+            TestLiveARealIDTokenIsRefused TestLiveTamperedTokensAreRefused \
+            TestLiveRefreshRotatesAndReuseEndsTheSession TestLiveIntrospectionSeesASignOut \
+            TestLiveClientCredentials TestLivePKCESignIn TestLiveFiftyGoroutinesCauseOneRefresh \
+            TestLiveTheMFAStepWithARecoveryCode TestLiveTheSetUpOfMFAThatATenantRequires
+      - name: Start the contract application
+        run: |
+          set -a; . examples/.env; set +a
+          (cd sdk/go && go build -o "$RUNNER_TEMP/contract" ./internal/contract)
+          PORT=9033 "$RUNNER_TEMP/contract" > "$RUNNER_TEMP/contract.log" 2>&1 &
+          for _ in $(seq 1 30); do curl -fs localhost:9033/public >/dev/null && exit 0; sleep 1; done
+          cat "$RUNNER_TEMP/contract.log"; exit 1
+      - name: Verify against the shared contract
+        run: python3 examples/verify.py http://localhost:9033
+      - name: Logs
+        if: failure()
+        # Only the application's log. Chabi's "log" mailer prints live verification tokens.
+        run: cat "$RUNNER_TEMP/contract.log" || true
+
+  sdk-typescript:
+    # The TypeScript SDK (new, not independently reviewed, not published):
+    # unit tests, types and the packed files, then the built package against a
+    # real Chabi, by its own live tests and by the contract script that checks
+    # the examples, including real token expiry.
+    name: TypeScript SDK (unit, live against Chabi, verify.py; not published)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CHABI_ADMIN_KEY: ci-admin-key-0123456789abcdef0123456789
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache-dependency-path: src/cmd/chabi/go.sum
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Unit tests, type checks, version and pack check
+        run: make -C src test-sdk-typescript
+      - name: Start Chabi
+        # ID tokens use the access token algorithm here, so that only the
+        # token_use check can refuse one. The live tests need an MFA key (a
+        # throwaway value for this job) and sign in many times from one
+        # address. Chabi's log is discarded: its "log" mailer prints live tokens.
+        env:
+          CHABI_ID_TOKEN_ALG: RS512
+          CHABI_MFA_KEY: ci-mfa-key-0123456789abcdef0123456789abcdef
+          CHABI_RATE_LIMIT_PER_MINUTE: "100000"
+          CHABI_RATE_LIMIT_BURST: "10000"
+        run: |
+          make -C src build
+          CHABI_DB_DRIVER=memory CHABI_KEYS_DIR="$RUNNER_TEMP/keys" ./src/bin/chabi serve > /dev/null 2>&1 &
+          for _ in $(seq 1 60); do curl -fs localhost:8080/readyz >/dev/null && exit 0; sleep 1; done
+          echo "Chabi did not become ready (its log is not shown: the log mailer prints live tokens)"; exit 1
+      - name: Create the example tenant and application
+        run: ./examples/setup.sh
+      - name: Live tests
+        # A skipped test, or a run without a server, is a failure (test/live/run.mjs).
+        working-directory: sdk/typescript/sdk
+        run: CHABI_SDK_LIVE=1 npm run test:live
+      - name: Start the contract application
+        working-directory: sdk/typescript/sdk
+        run: |
+          set -a; . "$GITHUB_WORKSPACE/examples/.env"; set +a
+          PORT=9031 npm run contract > "$RUNNER_TEMP/contract.log" 2>&1 &
+          for _ in $(seq 1 90); do curl -fs localhost:9031/public >/dev/null && exit 0; sleep 1; done
+          cat "$RUNNER_TEMP/contract.log"; exit 1
+      - name: Verify against the shared contract
+        run: python3 examples/verify.py http://localhost:9031
+      - name: Logs
+        if: failure()
+        # Only the application's log. Chabi's "log" mailer prints live verification tokens.
+        run: cat "$RUNNER_TEMP/contract.log" || true
+
+  sdk-python:
+    # The Python SDK (new, not independently reviewed, not published): its own
+    # tests, live tests against a real Chabi, and its contract application under
+    # examples/verify.py, including real token expiry.
+    name: Python SDK (unit, live against Chabi, verify.py; not published)
+    runs-on: ubuntu-latest
+    # A thread test that hangs must not hold the job for the default six hours.
+    timeout-minutes: 20
+    env:
+      CHABI_ADMIN_KEY: ci-admin-key-0123456789abcdef0123456789
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache-dependency-path: src/cmd/chabi/go.sum
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Unit tests, type check and wheel check
+        run: make -C src test-sdk-python
+      - name: Start Chabi
+        # ID tokens use the access token algorithm, so that only the SDK's
+        # token_use check can refuse one. The rate limits are raised: the tests
+        # and verify.py use this one server from one address. The MFA key is a
+        # throwaway value for this job.
+        env:
+          CHABI_ID_TOKEN_ALG: RS512
+          CHABI_MFA_KEY: ci-mfa-key-0123456789abcdef0123456789abcdef
+          CHABI_RATE_LIMIT_PER_MINUTE: "100000"
+          CHABI_RATE_LIMIT_BURST: "10000"
+        run: |
+          make -C src build
+          CHABI_DB_DRIVER=memory CHABI_KEYS_DIR="$RUNNER_TEMP/keys" ./src/bin/chabi serve > /dev/null 2>&1 &
+          for _ in $(seq 1 60); do curl -fs localhost:8080/readyz >/dev/null && exit 0; sleep 1; done
+          echo "Chabi did not become ready (its log is not shown: the log mailer prints live tokens)"; exit 1
+      - name: Create the example tenant and application
+        run: ./examples/setup.sh
+      - name: Live tests
+        working-directory: sdk/python/sdk
+        run: |
+          . .venv/bin/activate
+          CHABI_SDK_LIVE=1 PYTHONPATH=src python -m tests.live.run
+      - name: Start the contract application
+        working-directory: sdk/python/sdk
+        run: |
+          set -a; . "$GITHUB_WORKSPACE/examples/.env"; set +a
+          . .venv/bin/activate
+          PORT=9032 PYTHONPATH=src python contract/server.py > "$RUNNER_TEMP/contract.log" 2>&1 &
+          for _ in $(seq 1 90); do curl -fs localhost:9032/public >/dev/null && exit 0; sleep 1; done
+          cat "$RUNNER_TEMP/contract.log"; exit 1
+      - name: Verify against the shared contract
+        run: python3 examples/verify.py http://localhost:9032
+      # Last, because it changes which python3 the job has.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.10"
+      - name: Unit tests on the oldest supported versions
+        working-directory: sdk/python/sdk
+        run: |
+          python3 -m venv "$RUNNER_TEMP/floor"
+          . "$RUNNER_TEMP/floor/bin/activate"
+          pip install -q "PyJWT[crypto]==2.10.1" "httpx==0.27.0"
+          log="$RUNNER_TEMP/floor.log"
+          PYTHONPATH=src python -m unittest discover -s tests -t . > "$log" 2>&1 || { cat "$log"; exit 1; }
+          cat "$log"
+          # Python 3.10 exits 0 when it finds no test at all, and a skip fails nothing.
+          grep -Eq '^Ran [1-9][0-9]* tests' "$log" || { echo "no test ran"; exit 1; }
+          if grep -q 'skipped=' "$log"; then echo "a test was skipped"; exit 1; fi
+      - name: Logs
+        if: failure()
+        # Chabi's log is not printed: its "log" mailer prints live verification tokens.
+        run: cat "$RUNNER_TEMP/contract.log" || true
 
   security:
     name: Vulnerability scan
@@ -591,12 +814,14 @@ jobs:
         # The environment overrides web/.env, so OPAQUE_SIGN_IN=false and
         # PASSKEY_SIGN_IN=false win. A skipped test would look like a pass, so
         # the step fails unless both switched-off tests passed and nothing was
-        # skipped or failed.
+        # skipped or failed. pipefail keeps Playwright's own exit status, which
+        # tee would hide.
         working-directory: examples/fullstack/e2e
         env:
           E2E_OPAQUE: "off"
           E2E_PASSKEYS: "off"
         run: |
+          set -o pipefail
           npx playwright test -g "switched off" --reporter=list | tee "$RUNNER_TEMP/pw-off.txt"
           grep -Eq '^ *2 passed' "$RUNNER_TEMP/pw-off.txt" || { echo "the two switched-off tests did not both pass"; exit 1; }
           if grep -Eq '^ *[0-9]+ (skipped|failed|flaky|did not run)' "$RUNNER_TEMP/pw-off.txt"; then echo "a test was skipped or failed"; exit 1; fi
@@ -604,6 +829,327 @@ jobs:
         if: failure()
         # Chabi's log is not printed: its "log" mailer prints live verification tokens.
         run: cat "$RUNNER_TEMP/api.log" "$RUNNER_TEMP/web.log" "$RUNNER_TEMP/web-off.log" || true
+
+  fullstack-contract:
+    # What keeps the full-stack examples in step with each other and with
+    # Chabi: the copies that must stay identical, the scripts the matrix runs
+    # on, the committed Python gRPC code, and CONTRACT.md's documents.
+    name: fullstack-contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache-dependency-path: src/cmd/chabi/go.sum
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: The copies have not drifted
+        # Strict: a stack that is missing is a failure, not a skip.
+        env:
+          CHECK_COPIES_STRICT: "1"
+        run: examples/fullstack/contract/check-copies.sh
+      - name: Tests of the matrix scripts
+        run: python3 -m unittest discover -v -s examples/fullstack/contract -p 'test_*.py'
+      - name: The Python backend's gRPC code matches Chabi's protos
+        working-directory: examples/fullstack/nextjs-python/api
+        run: |
+          set -euo pipefail
+          python -m pip install -r requirements-dev.txt
+          scripts/gen-grpc.sh
+          git diff --exit-code -- app/gen
+          if [ -n "$(git status --porcelain -- app/gen)" ]; then
+            git status --porcelain -- app/gen; echo "::error::scripts/gen-grpc.sh made files that are not committed"; exit 1
+          fi
+      - name: CONTRACT.md's documents against a real Chabi
+        # run-stack.sh makes a random admin key and discards Chabi's log.
+        run: |
+          set -euo pipefail
+          export RUN_STACK_DIR="$RUNNER_TEMP/run-stack"
+          trap 'examples/fullstack/contract/run-stack.sh stop' EXIT
+          examples/fullstack/contract/run-stack.sh chabi-only
+          python3 -I examples/fullstack/contract/tools/check_documents.py http://127.0.0.1:8080
+
+  fullstack-plan:
+    # Reads examples/fullstack/contract/stacks.json and plans one job per
+    # example (except nextjs-go: that is the fullstack job above). On a push or
+    # pull request each example's browser suite runs on one transport, chosen
+    # so that every transport, backend language and frontend is covered; with
+    # the grid input "full" it runs on every transport the example supports.
+    # The live tests always run on every transport the example supports.
+    name: fullstack-plan
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: plan
+        env:
+          GRID: ${{ inputs.grid || 'sample' }}
+        run: |
+          python3 -I - examples/fullstack/contract/stacks.json <<'PY'
+          import json, os, sys
+          grid = os.environ["GRID"]
+          if grid not in ("sample", "full"):
+              sys.exit(f"grid must be sample or full, not {grid!r}")
+          # The transport of each example's browser suite on a push (design spec
+          # section 10). stacks.json is the source of truth: if it does not list
+          # the transport here for an example (or the example is not here), the
+          # plan fails, so the rotation never changes without this table changing.
+          prefer = {"nextjs-java": "grpc", "nextjs-dotnet": "graphql", "nextjs-python": "grpc",
+                    "vite-go": "graphql", "angular-go": "rest", "go-htmx": "grpc"}
+          covered = {"rest"}  # nextjs-go on REST, in the fullstack job
+          include = []
+          for s in json.load(open(sys.argv[1])):
+              name = s["name"]
+              if name == "nextjs-go":
+                  continue
+              transports = s.get("transports", ["rest", "graphql", "grpc"])
+              if grid == "full":
+                  browser = transports
+              else:
+                  t = prefer.get(name)
+                  if t not in transports:
+                      sys.exit(f"{name}: its rotation transport is {t}, but stacks.json lists only {transports}; "
+                               "change the table in fullstack-plan or stacks.json")
+                  browser = [t]
+              covered.update(browser)
+              api = s["start"]["api"]
+              api_dir = api[3:api.index(" && ")] if api.startswith("cd ") else "."
+              include.append({
+                  "stack": name, "lang": s["backend_lang"], "frontend": s["frontend"],
+                  "api_dir": api_dir, "live": " ".join(transports), "browser": " ".join(browser),
+                  "origin": s["origin"], "base": s["health"].removesuffix("/bff/info"),
+              })
+          missing = {"rest", "graphql", "grpc"} - covered
+          if missing:
+              sys.exit(f"no example runs its browser suite on {sorted(missing)}")
+          for e in include:
+              print(f"{e['stack']}: browser on {e['browser']}, live tests on {e['live']}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write("matrix=" + json.dumps({"include": include}) + "\n")
+          PY
+
+  fullstack-stack:
+    # One full-stack example: its backend's unit and fake-transport tests, its
+    # live tests against a real Chabi on every transport it supports, then the
+    # example started by contract/run-stack.sh behind the witness, checked by
+    # contract/verify.py --witness and the shared browser suite
+    # (e2e/contract.spec.ts). A live test or browser test that skips fails.
+    # run-stack.sh discards Chabi's log (its log mailer prints live tokens);
+    # the admin key is random and masked, and so is every secret in
+    # examples/.env and the example's own .env files (session secrets), as soon
+    # as run-stack.sh, which writes them, returns. The check name has no
+    # transport in it, so it stays the same when the rotation changes.
+    name: fullstack-${{ matrix.stack }}
+    needs: fullstack-plan
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.grid == 'full' && 120 || 60 }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.fullstack-plan.outputs.matrix) }}
+    env:
+      STACK: ${{ matrix.stack }}
+      BACKEND_LANG: ${{ matrix.lang }}
+      FRONTEND: ${{ matrix.frontend }}
+      API_DIR: examples/fullstack/${{ matrix.stack }}/${{ matrix.api_dir }}
+      LIVE: ${{ matrix.live }}
+      BROWSER: ${{ matrix.browser }}
+      ORIGIN: ${{ matrix.origin }}
+      BASE: ${{ matrix.base }}
+      DOTNET_NOLOGO: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache-dependency-path: |
+            src/cmd/chabi/go.sum
+            examples/fullstack/**/go.sum
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - if: matrix.lang == 'java'
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - if: matrix.lang == 'dotnet'
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - name: Build Chabi
+        # A random admin key for this job, masked; run-stack.sh uses it.
+        run: |
+          CHABI_ADMIN_KEY="$(openssl rand -hex 32)"
+          echo "::add-mask::$CHABI_ADMIN_KEY"
+          echo "CHABI_ADMIN_KEY=$CHABI_ADMIN_KEY" >> "$GITHUB_ENV"
+          echo "RUN_STACK_DIR=$RUNNER_TEMP/run-stack" >> "$GITHUB_ENV"
+          make -C src build
+      - name: Backend unit and fake-transport tests
+        working-directory: ${{ env.API_DIR }}
+        run: |
+          set -euo pipefail
+          case "$BACKEND_LANG" in
+            go) go vet ./... && go test -race -count=1 ./... ;;
+            java) ./mvnw -B test ;;
+            dotnet) dotnet build -c Release -warnaserror && (cd tests/ChabiFullstack.Tests && dotnet test) ;;
+            python) python -m pip install -r requirements-dev.txt && python -m pytest ;;
+            *) echo "::error::no unit test command for backend language $BACKEND_LANG"; exit 1 ;;
+          esac
+      - name: Build the web app
+        run: |
+          set -euo pipefail
+          case "$FRONTEND" in
+            nextjs|vite|angular)
+              cd "examples/fullstack/$STACK/web"
+              npm ci
+              npm run build
+              npm run typecheck ;;
+            htmx) echo "$STACK renders its pages in its Go backend: nothing to build" ;;
+            *) echo "::error::no build command for frontend $FRONTEND"; exit 1 ;;
+          esac
+      - name: Live tests against a real Chabi (${{ matrix.live }})
+        # CHABI_EXAMPLE_REQUIRE_LIVE=1 makes a live test that cannot reach
+        # Chabi fail instead of skip; each language's check below also fails
+        # unless the live tests ran and passed.
+        run: |
+          set -euo pipefail
+          trap 'examples/fullstack/contract/run-stack.sh stop' EXIT
+          examples/fullstack/contract/run-stack.sh chabi-only
+          .github/scripts/mask-env.sh examples/.env
+          set -a; . examples/.env; set +a
+          export CHABI_EXAMPLE_REQUIRE_LIVE=1 CHABI_GRPC_TARGET=127.0.0.1:9090
+          log="$RUNNER_TEMP/live.log"
+          case "$BACKEND_LANG" in
+            go)
+              (cd "$API_DIR" && CHABI_EXAMPLE_LIVE_URL=http://127.0.0.1:8080 CHABI_EXAMPLE_LIVE_GRPC_TARGET=127.0.0.1:9090 \
+                go test -count=1 -v -run '^TestLive$' .) | tee "$log"
+              # Every subtest by full name: TestLive/<transport>/<flow>.
+              names=(TestLive)
+              for t in $LIVE; do
+                names+=("TestLive/$t")
+                for flow in SignUpSignIn MFA RefreshRotation Sessions Logout; do names+=("TestLive/$t/$flow"); done
+              done
+              .github/scripts/require-passed.sh "$log" "${names[@]}" ;;
+            java)
+              (cd "$API_DIR" && ./mvnw -B verify)
+              python3 -I - "$API_DIR/target/failsafe-reports/TEST-com.example.chabi.fullstack.chabi.LiveIT.xml" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          # Each test by name. Failsafe names a parameterized case by its index:
+          # [1] rest, [2] graphql, [3] grpc (the @ValueSource order in LiveIT.java).
+          required = [f"signUpSignInRefreshAndOut(String)[{i}]" for i in (1, 2, 3)]
+          passed, other = set(), []
+          for c in ET.parse(sys.argv[1]).getroot().iter("testcase"):
+              bad = [x.tag for x in c if x.tag in ("skipped", "failure", "error", "rerunFailure", "flakyFailure")]
+              if bad:
+                  other.append(f"{c.get('name')}: {bad}")
+              else:
+                  passed.add(c.get("name"))
+          missing = [n for n in required if n not in passed]
+          for n in required:
+              print(("PASS " if n in passed else "MISSING ") + "LiveIT." + n)
+          if missing or other:
+              sys.exit(f"LiveIT: not passed: {missing}; skipped or failed: {other}")
+          PY
+              ;;
+            dotnet)
+              (cd "$API_DIR/tests/ChabiFullstack.Tests" && dotnet test --filter "FullyQualifiedName~ChabiFullstack.Tests.LiveTests" \
+                --logger "trx;LogFileName=live.trx" --results-directory "$RUNNER_TEMP/live")
+              python3 -I - "$RUNNER_TEMP/live/live.trx" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          ns = {"t": "http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}
+          root = ET.parse(sys.argv[1]).getroot()
+          # Each test by name: two theories on every transport, and the fact that
+          # a live Chabi is required. Any result that is not Passed fails.
+          c = "ChabiFullstack.Tests.LiveTests."
+          required = [f'{c}{m}(transport: "{t}")' for m in ("SignUpSignInProfileSessionsRefreshAndReuse",
+                      "TwoStepSignInSendsAnMfaTokenAndTotpTurnsOn") for t in ("rest", "graphql", "grpc")]
+          required.append(c + "LiveChabiIsRequiredWhenAskedFor")
+          results = [(r.get("testName"), r.get("outcome")) for r in root.iterfind(".//t:UnitTestResult", ns)]
+          passed = {n for n, o in results if o == "Passed"}
+          other = [f"{n}: {o}" for n, o in results if o != "Passed"]
+          missing = [n for n in required if n not in passed]
+          for n in required:
+              print(("PASS " if n in passed else "MISSING ") + n)
+          if missing or other:
+              sys.exit(f"LiveTests: not passed: {missing}; not Passed: {other}")
+          PY
+              ;;
+            python)
+              (cd "$API_DIR" && CHABI_EXAMPLE_LIVE_URL=http://127.0.0.1:8080 CHABI_EXAMPLE_LIVE_GRPC_TARGET=127.0.0.1:9090 \
+                python -m pytest -v tests/test_live.py --junitxml="$RUNNER_TEMP/live-junit.xml")
+              python3 -I - "$RUNNER_TEMP/live-junit.xml" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          # Every test by node ID, each passed: none skipped, failed or missing.
+          tests = ("sign_up_sign_in", "mfa", "refresh_rotation", "sessions", "logout")
+          required = [f"tests/test_live.py::test_live_{n}[{t}]" for n in tests for t in ("rest", "graphql", "grpc")]
+          passed, other = set(), []
+          for c in ET.parse(sys.argv[1]).getroot().iter("testcase"):
+              node = c.get("classname", "").replace(".", "/") + ".py::" + c.get("name", "")
+              bad = [x.tag for x in c if x.tag in ("skipped", "failure", "error")]
+              if bad:
+                  other.append(f"{node}: {bad}")
+              else:
+                  passed.add(node)
+          missing = [n for n in required if n not in passed]
+          for n in required:
+              print(("PASS " if n in passed else "MISSING ") + n)
+          if missing or other:
+              sys.exit(f"Python live tests: not passed: {missing}; skipped or failed: {other}")
+          PY
+              ;;
+            *) echo "::error::no live test command for backend language $BACKEND_LANG"; exit 1 ;;
+          esac
+      - name: Install the browser tests' packages and Chromium
+        working-directory: examples/fullstack/e2e
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Shared checks and browser suite (${{ matrix.browser }})
+        # A skipped, flaky or failed browser test fails the step.
+        run: |
+          set -uo pipefail
+          failed=0
+          for t in $BROWSER; do
+            echo "::group::$STACK on $t"
+            started=0
+            examples/fullstack/contract/run-stack.sh "$STACK" "$t" && started=1
+            # Mask what run-stack.sh and the example's configure.sh just wrote
+            # (client secrets, session secrets), whether or not it started.
+            mapfile -t envs < <(find "examples/fullstack/$STACK" -name .env -not -path '*/node_modules/*')
+            .github/scripts/mask-env.sh examples/.env ${envs[@]+"${envs[@]}"}
+            if [ "$started" = 1 ]; then
+              python3 -I examples/fullstack/contract/verify.py --base "$BASE" --stack "$STACK" --transport "$t" \
+                --origin "$ORIGIN" --witness http://127.0.0.1:8090 || { echo "::error::verify.py failed for $STACK on $t"; failed=1; }
+              out="$RUNNER_TEMP/browser-$t.txt"
+              (cd examples/fullstack/e2e && E2E_SPEC=contract.spec.ts E2E_STACK="$STACK" E2E_BASE_URL="$ORIGIN" E2E_TRANSPORT="$t" \
+                npx playwright test --reporter=list) | tee "$out"
+              if [ "${PIPESTATUS[0]}" -ne 0 ] || ! grep -Eq '^ *[0-9]+ passed' "$out" \
+                 || grep -Eq '^ *[0-9]+ (skipped|failed|flaky|did not run)' "$out"; then
+                echo "::error::the browser suite did not pass in full for $STACK on $t"; failed=1
+              fi
+            else
+              echo "::error::$STACK did not start on $t"; failed=1
+            fi
+            for f in api web; do [ ! -f "$RUN_STACK_DIR/$f.log" ] || cp "$RUN_STACK_DIR/$f.log" "$RUNNER_TEMP/$f-$t.log"; done
+            examples/fullstack/contract/run-stack.sh stop
+            echo "::endgroup::"
+          done
+          exit "$failed"
+      - name: Logs
+        if: failure()
+        # The example's own logs only: run-stack.sh never keeps Chabi's.
+        run: |
+          for f in "$RUNNER_TEMP"/api-*.log "$RUNNER_TEMP"/web-*.log; do
+            [ -f "$f" ] || continue; echo "== $f"; cat "$f"
+          done
 
   admin-console:
     # The admin console example (an example, not a released product) end to
@@ -676,9 +1222,8 @@ jobs:
         run: grep -v -E 'password|TOTP|otpauth' "$RUNNER_TEMP/console-setup.txt" || true
 
   sso-example:
-    # The single sign-on example (not ready: still being built and not
-    # independently reviewed): the sign-in app and two web apps against a real
-    # Chabi, driven by Playwright.
+    # The single sign-on example (not ready: not independently reviewed): the
+    # sign-in app and two web apps against a real Chabi, driven by Playwright.
     name: Example single sign-on (Go + browser)
     runs-on: ubuntu-latest
     env:
@@ -708,6 +1253,11 @@ jobs:
           echo "Chabi did not become ready (its log is not shown: the log mailer prints live tokens)"; exit 1
       - name: Configure
         run: ./examples/setup.sh && ./examples/sso/configure.sh
+      - name: API walk-through (REST and GraphQL)
+        # Prints step names, statuses and error codes only.
+        run: |
+          python3 examples/sso/api/walkthrough.py
+          python3 examples/sso/api/walkthrough.py --transport graphql
       - name: Vet and test the Go programs
         working-directory: examples/sso
         run: go vet ./... && go test -race -count=1 ./...
@@ -726,12 +1276,15 @@ jobs:
           npm ci
           npx playwright install --with-deps chromium
       - name: Browser tests
-        # A skipped test would look like a pass, so the step fails unless all
-        # six passed and nothing was skipped, failed or flaky.
+        # Playwright's own exit status counts (pipefail). A skipped test would
+        # look like a pass, so the step also fails unless all seven passed and
+        # nothing was skipped, failed or flaky.
         working-directory: examples/sso/e2e
+        shell: bash
         run: |
+          set -o pipefail
           npx playwright test --reporter=list | tee "$RUNNER_TEMP/pw.txt"
-          grep -Eq '^ *6 passed' "$RUNNER_TEMP/pw.txt" || { echo "the six browser tests did not all pass"; exit 1; }
+          grep -Eq '^ *7 passed' "$RUNNER_TEMP/pw.txt" || { echo "the seven browser tests did not all pass"; exit 1; }
           if grep -Eq '^ *[0-9]+ (skipped|failed|flaky|did not run)' "$RUNNER_TEMP/pw.txt"; then echo "a test was skipped or failed"; exit 1; fi
       - name: Logs
         if: failure()

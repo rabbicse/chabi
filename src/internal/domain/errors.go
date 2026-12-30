@@ -71,6 +71,9 @@ var (
 	ErrMFANotEnabled               = E(KindConflict, "mfa_not_enabled", "multi-factor authentication is not on")
 	ErrMFANotStarted               = E(KindConflict, "mfa_not_started", "setup was not started or has expired; start again")
 	ErrMFABusy                     = E(KindConflict, "mfa_busy", "another request changed the MFA settings; try again")
+	ErrMFAEnrollmentRequired       = E(KindUnauthenticated, "mfa_enrollment_required", "this tenant requires a second step; set one up with the enrollment_token")
+	ErrInvalidEnrollmentToken      = E(KindUnauthenticated, "invalid_enrollment_token", "the enrollment_token is invalid or expired; sign in again")
+	ErrMFARequiredByPolicy         = E(KindForbidden, "mfa_required_by_policy", "this tenant requires two-step sign-in, so it cannot be turned off")
 	ErrWebAuthnNotConfigured       = E(KindConflict, "webauthn_not_configured", "this application has no WebAuthn relying party")
 	ErrWebAuthnNotAvailable        = E(KindConflict, "webauthn_not_available", "the user has no security key for this application")
 	ErrInvalidWebAuthnCredential   = E(KindUnauthenticated, "invalid_webauthn_credential", "the security key response is invalid or expired")
@@ -93,7 +96,10 @@ var (
 	ErrRateLimited                 = E(KindRateLimited, "rate_limited", "too many requests")
 	ErrUnstorable                  = E(KindInvalid, "invalid_input", "input contains characters that cannot be stored")
 	ErrInvalidGrant                = E(KindInvalid, "invalid_grant", "authorization code is invalid, expired, already used, or does not match this request")
+	ErrInvalidScope                = E(KindInvalid, "invalid_scope", "the application does not hold every requested scope")
+	ErrUnsupportedTokenType        = E(KindInvalid, "unsupported_token_type", "a client-credentials token cannot be revoked; it expires on its own")
 	ErrInvalidRedirectURI          = E(KindInvalid, "invalid_redirect_uri", "redirect_uri is not registered for this application")
+	ErrTokenTooLarge               = E(KindUnprocessable, "token_too_large", "the token would be too large to be accepted; reduce the roles or permissions")
 	ErrInvalidVerification         = E(KindInvalid, "invalid_verification_token", "verification token is invalid or expired")
 
 	// The OpenID Connect prompt answers (Core section 3.1.2.6), with the same

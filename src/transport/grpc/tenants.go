@@ -7,7 +7,8 @@ import (
 	"github.com/rabbicse/chabi/src/transport/grpc/chabipb"
 )
 
-// TenantService: root only, except reading your own tenant.
+// TenantService: root only, except reading your own tenant and its policy,
+// and changing that policy.
 
 func (a *api) CreateTenant(ctx context.Context, req *chabipb.CreateTenantRequest) (*chabipb.CreateTenantResponse, error) {
 	m, err := a.root(ctx)
@@ -70,4 +71,43 @@ func (a *api) UpdateTenant(ctx context.Context, req *chabipb.UpdateTenantRequest
 		return nil, err
 	}
 	return &chabipb.UpdateTenantResponse{Tenant: tenantMsg(t)}, nil
+}
+
+// GetTenantPolicy and UpdateTenantPolicy go through tenantAdmin: unlike the
+// tenant itself, the policy is its administrators' to change too.
+func (a *api) GetTenantPolicy(ctx context.Context, req *chabipb.GetTenantPolicyRequest) (*chabipb.GetTenantPolicyResponse, error) {
+	if _, err := a.tenantAdmin(ctx, req.GetTenantId()); err != nil {
+		return nil, err
+	}
+	p, err := a.svc.GetTenantPolicy(ctx, req.GetTenantId())
+	if err != nil {
+		return nil, err
+	}
+	return &chabipb.GetTenantPolicyResponse{Policy: tenantPolicyMsg(p)}, nil
+}
+
+func (a *api) UpdateTenantPolicy(ctx context.Context, req *chabipb.UpdateTenantPolicyRequest) (*chabipb.UpdateTenantPolicyResponse, error) {
+	m, err := a.tenantAdmin(ctx, req.GetTenantId())
+	if err != nil {
+		return nil, err
+	}
+	if _, err := ifMatch(req.IfMatch).apply(&m); err != nil {
+		return nil, err
+	}
+	p, err := a.svc.UpdateTenantPolicy(ctx, req.GetTenantId(), service.TenantPolicyInput{MFARequired: req.MfaRequired,
+		PasswordMinLength: widen(req.PasswordMinLength), MaxFailedLogins: widen(req.MaxFailedLogins),
+		LockoutSeconds: widen(req.LockoutSeconds)}, m)
+	if err != nil {
+		return nil, err
+	}
+	return &chabipb.UpdateTenantPolicyResponse{Policy: tenantPolicyMsg(p)}, nil
+}
+
+// widen converts an optional int32 field to the service's int.
+func widen(n *int32) *int {
+	if n == nil {
+		return nil
+	}
+	v := int(*n)
+	return &v
 }

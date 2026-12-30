@@ -9,6 +9,7 @@
 package jwt
 
 import (
+	"crypto"
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
@@ -17,7 +18,8 @@ import (
 	"time"
 )
 
-// MaxTokenBytes bounds the size of a token Verify will look at.
+// MaxTokenBytes bounds the size of a token: Sign makes no longer one and
+// Verify looks at none.
 const MaxTokenBytes = 16 * 1024
 
 var (
@@ -29,6 +31,7 @@ var (
 	ErrNotYetValid = errors.New("jwt: token not yet valid")
 	ErrIssuer      = errors.New("jwt: unexpected issuer")
 	ErrAudience    = errors.New("jwt: unexpected audience")
+	ErrTooLarge    = errors.New("jwt: token would be larger than MaxTokenBytes")
 )
 
 // Audience is the "aud" claim, which RFC 7519 allows to be a string or an array.
@@ -81,6 +84,9 @@ type Claims struct {
 	Email       string   `json:"email,omitempty"`
 	Roles       []string `json:"roles,omitempty"`
 	Permissions []string `json:"permissions,omitempty"`
+	// Scope is set on a client-credentials token that carries permissions:
+	// the names in Permissions, joined with spaces.
+	Scope string `json:"scope,omitempty"`
 
 	// TokenUse is "access" for access tokens and "id" for OpenID Connect ID
 	// tokens. Both are signed by the same keys for the same audience, so an
@@ -90,6 +96,9 @@ type Claims struct {
 	EmailVerified *bool  `json:"email_verified,omitempty"`
 	Nonce         string `json:"nonce,omitempty"`
 	AuthTime      int64  `json:"auth_time,omitempty"`
+	// AMR lists how the user signed in, as the values Chabi puts in amr:
+	// "pwd", "otp", "user" and "mfa". It is left out when empty.
+	AMR []string `json:"amr,omitempty"`
 	// AccessTokenHash ties an ID token to the access token issued with it. It
 	// is the access token's HalfHash, using the ID token's algorithm.
 	AccessTokenHash string `json:"at_hash,omitempty"`
@@ -103,6 +112,14 @@ const (
 
 // IsIDToken reports whether the claims belong to an OpenID Connect ID token.
 func (c *Claims) IsIDToken() bool { return c.TokenUse == UseID }
+
+// IsMachine reports whether the claims belong to a client-credentials token:
+// an access token with no session whose subject, client and only audience are
+// the same application.
+func (c *Claims) IsMachine() bool {
+	return c.TokenUse == UseAccess && c.SessionID == "" && c.Subject != "" && c.Subject == c.ClientID &&
+		len(c.Audience) == 1 && c.Audience[0] == c.ClientID
+}
 
 // HasPermission reports whether the token carries the permission.
 func (c *Claims) HasPermission(p string) bool { return contains(c.Permissions, p) }
@@ -136,10 +153,32 @@ type Signer struct {
 
 var b64 = base64.RawURLEncoding
 
-// Sign returns the compact serialization of the claims.
+// Sign returns the compact serialization of the claims. It returns
+// ErrTooLarge for claims whose token Verify would refuse as too long.
 func (s Signer) Sign(c Claims) (string, error) {
+	input, hash, err := s.signingInput(c)
+	if err != nil {
+		return "", err
+	}
+	sig, err := rsa.SignPKCS1v15(nil, s.Key, hash, digest(hash, input))
+	if err != nil {
+		return "", err
+	}
+	return input + "." + b64.EncodeToString(sig), nil
+}
+
+// Check returns the error Sign would give for the claims, without signing
+// them. A caller can use it to refuse claims before it changes anything.
+func (s Signer) Check(c Claims) error {
+	_, _, err := s.signingInput(c)
+	return err
+}
+
+// signingInput returns the header and payload of the token, joined, and the
+// hash to sign them with, once the whole token is known to fit.
+func (s Signer) signingInput(c Claims) (string, crypto.Hash, error) {
 	if s.Key == nil || s.KeyID == "" {
-		return "", errors.New("jwt: signer needs a key and key id")
+		return "", 0, errors.New("jwt: signer needs a key and key id")
 	}
 	alg := s.Algorithm
 	if alg == "" {
@@ -147,22 +186,22 @@ func (s Signer) Sign(c Claims) (string, error) {
 	}
 	hash, ok := alg.hash()
 	if !ok {
-		return "", ErrAlgorithm
+		return "", 0, ErrAlgorithm
 	}
 	h, err := json.Marshal(header{Alg: string(alg), Typ: "JWT", Kid: s.KeyID})
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	p, err := json.Marshal(c)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	input := b64.EncodeToString(h) + "." + b64.EncodeToString(p)
-	sig, err := rsa.SignPKCS1v15(nil, s.Key, hash, digest(hash, input))
-	if err != nil {
-		return "", err
+	// An RSA signature is exactly as long as the key's modulus.
+	if len(input)+1+b64.EncodedLen(s.Key.Size()) > MaxTokenBytes {
+		return "", 0, ErrTooLarge
 	}
-	return input + "." + b64.EncodeToString(sig), nil
+	return input, hash, nil
 }
 
 // KeyFunc resolves a key ID to the public key that may verify alg. It must
@@ -197,7 +236,9 @@ func (v Validation) allows(alg Algorithm) bool {
 
 // Verify checks the signature first and only then trusts and validates the claims.
 func Verify(token string, keys KeyFunc, v Validation) (*Claims, error) {
-	if len(token) > MaxTokenBytes {
+	// Go's base64 decoder skips CR and LF, even in strict mode: refuse them,
+	// so that a signed token has only one accepted text.
+	if len(token) > MaxTokenBytes || strings.ContainsAny(token, "\r\n") {
 		return nil, ErrMalformed
 	}
 	parts := strings.Split(token, ".")

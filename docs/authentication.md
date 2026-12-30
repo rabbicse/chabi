@@ -52,6 +52,7 @@ Possible outcomes:
 | 200 | — | Signed in. |
 | 401 | `invalid_credentials` | Unknown email **or** wrong password. Deliberately indistinguishable. |
 | 401 | `mfa_required` | The password is right, but the user has [multi-factor authentication](#multi-factor-authentication). No session is opened yet. |
+| 401 | `mfa_enrollment_required` | The password is right, but the tenant requires MFA and the user has none. No session is opened. See [enrolment at sign-in](#enrolment-at-sign-in). |
 | 401 | `invalid_client` | The application's own credentials are wrong. |
 | 403 | `account_disabled` | Only reported when the password was correct. |
 | 403 | `email_not_verified` | Only when `CHABI_REQUIRE_EMAIL_VERIFICATION=true`. |
@@ -72,7 +73,9 @@ Possible outcomes:
   "client_id": "app_b9988140e4a0445aac735d14a89333f0",
   "email": "ada@example.com",
   "roles": ["editor"],
-  "permissions": ["orders:read", "orders:write"]
+  "permissions": ["orders:read", "orders:write"],
+  "auth_time": 1795444980,
+  "amr": ["pwd", "otp", "mfa"]
 }
 ```
 
@@ -85,6 +88,7 @@ Possible outcomes:
 | `sid` | Session ID. |
 | `tid` | Tenant ID. |
 | `roles`, `permissions` | A snapshot taken when the token was issued. |
+| `auth_time`, `amr` | When and how the user signed in. A refresh does not change them. `amr` is absent when Chabi has nothing to say, for example for a Google or GitHub sign-in without a second step, or a session opened before this was recorded. See [`amr` and `auth_time`](#how-the-user-signed-in-amr-and-auth_time). |
 
 The header carries `alg` (`RS512` unless
 [`CHABI_ACCESS_TOKEN_ALG`](configuration.md#signing-algorithms) says otherwise) and a
@@ -138,6 +142,56 @@ application credentials, or with just a bearer access token. After that:
   self-contained tokens; it is why access tokens are short-lived. Where that window
   is unacceptable, use introspection (below).
 
+### Revoking a token
+
+`POST /api/v1/oauth/revoke` is a second way to end a session, for OAuth client libraries
+that read `revocation_endpoint` from the metadata. It uses the request and answer formats
+of RFC 7009: a form-encoded body, `200` with an empty body on success, and errors as
+`{"error", "error_description"}` instead of Chabi's envelope. The same operation is
+`revokeToken` in [GraphQL](graphql.md) and `OAuthService.Revoke` in [gRPC](grpc.md).
+
+```sh
+curl -X POST https://id.example.com/api/v1/oauth/revoke \
+  -u "$CLIENT_ID:$CLIENT_SECRET" \
+  -d "token=$REFRESH_TOKEN" -d "token_type_hint=refresh_token"
+```
+
+A confidential application sends its secret (HTTP Basic, or `client_id` and
+`client_secret` in the form); a public application sends `client_id` only. An application
+that cannot be identified gets `401 invalid_client`, whatever the reason. The form is read
+from the body only, never from the query string.
+
+What it does, and what it does not:
+
+- **Revoking a refresh token or an unexpired access token ends the whole session**,
+  refresh token and all. It does not revoke one access token and leave the session
+  alive. What follows is the list above: Chabi's API and introspection refuse the
+  session's access tokens at once, and offline verification accepts them until `exp`.
+- **An expired access token revokes nothing**, and the answer is still `200`. To sign out
+  reliably, revoke the refresh token. A used or expired refresh token of the session still
+  ends it, as with `logout`.
+- **A session that the tenant's [MFA rule](#what-turning-a-rule-on-does) stopped can still
+  be revoked**, with its refresh token or an unexpired access token. It then stays ended when
+  the rule is turned off.
+- **Only that application's session ends, as with `logout`.** If it came from a shared sign-in
+  ([single sign-on](#single-sign-on-not-ready), not ready to use), the shared sign-in and the
+  other applications' sessions go on, and the application can be opened again without a password.
+- **An `sso_token` sent here ends nothing.** It is answered like any unknown token, with `200`.
+  To end a shared sign-in, use `POST /api/v1/sso/logout`.
+- **A token of another application is answered with `200` and left alone**, like a token
+  Chabi does not know. RFC 7009 describes refusing that request; Chabi does not, so that
+  the route cannot be used to find out which tokens exist. So `200` means "nothing more to
+  do", not "a session was ended".
+- **A client-credentials token cannot be revoked.** It has no session. The application it
+  was issued to gets `400 unsupported_token_type`; the token expires on its own.
+- `token_type_hint` only orders the lookup: `access_token` looks for an access token
+  first, and every other value is ignored. A wrong hint never changes the outcome.
+- A request over the rate limit gets Chabi's envelope with `429`, not the error object
+  above.
+
+A revocation that ends a session is audited as `token.revoked`, with the application as
+the actor.
+
 Other things that revoke sessions: password reset (all of them), password change (all
 but the current one), disabling a user (all), an administrator revoking one,
 refresh-token reuse (that one) and [removing a device](#known-devices) (all on that
@@ -154,8 +208,54 @@ key rotation looks like — but not more than once every 30 seconds or so.
 
 **By introspection.** `POST /api/v1/auth/introspect` with a confidential application's
 credentials returns the token's state *now*: `active: false` if the session was revoked,
-the user disabled, or the tenant suspended, and the user's current roles and
-permissions otherwise.
+the user disabled, the tenant suspended, or the session no longer meets the tenant's
+[MFA rule](#what-turning-a-rule-on-does), and otherwise the user's current roles and
+permissions, with the session's `amr` and `auth_time`. For a client-credentials token it
+reports the roles and permissions that the token carries and the application still holds,
+and `scope`, those permissions joined by spaces (absent when there are none). See
+[machine clients](authorization.md#machine-clients).
+
+The same check is served twice in REST, with the same answer:
+
+| Route | Request | Answer |
+|---|---|---|
+| `POST /api/v1/auth/introspect` | JSON | Chabi's envelope, the object in `data` |
+| `POST /api/v1/oauth/introspect` | Form-encoded, `token` in the body | The object itself, no envelope |
+
+The second uses the request and answer formats of RFC 7662, for resource-server
+libraries that read `introspection_endpoint` from the metadata:
+
+```sh
+curl -X POST https://id.example.com/api/v1/oauth/introspect \
+  -u "$CLIENT_ID:$CLIENT_SECRET" -d "token=$ACCESS_TOKEN"
+```
+
+```json
+{"active":true,"sub":"…","tid":"…","client_id":"…","sid":"…","email":"…",
+ "roles":["…"],"permissions":["…"],"iss":"…","exp":1767000000,"iat":1766999100,
+ "aud":["…"],"nbf":1766999100,"jti":"…","token_type":"Bearer",
+ "amr":["pwd"],"auth_time":1766999100}
+```
+
+An active answer now also carries `aud` (always an array), `nbf`, `jti` and `token_type`
+(`Bearer`), and for a user's token [`amr` and `auth_time`](#how-the-user-signed-in-amr-and-auth_time),
+on both routes and in GraphQL and gRPC. Anything that is not an active access token is
+answered with exactly `{"active":false}`.
+
+Limits of the plain route:
+
+- **Access tokens only.** A refresh token is answered with `{"active":false}`; asking
+  about one does not spend it.
+- **A `scope` member only for a client-credentials token** that still has permissions.
+  User tokens have no `scope` member. There is no `username`. `tid`,
+  `sid`, `email`, `roles` and `permissions` are Chabi's own members.
+- **Application credentials only.** The caller is a confidential application, for tokens
+  of its own tenant; a bearer token is not accepted to authorize the call. A public
+  application, a wrong secret or no credentials is `401 invalid_client`.
+- `token_type_hint` is accepted and ignored.
+- Both routes share the per-address rate limit of the sign-in routes, and a request over
+  it gets Chabi's envelope with `429`. A resource server that introspects every request
+  from one address will reach that limit.
 
 | | Local | Introspection |
 |---|---|---|
@@ -204,13 +304,16 @@ it and try again.
 
 Two independent layers:
 
-- **Per IP:** a token bucket on all `/api/v1/auth/*` and `/api/v1/oauth/*` requests,
+- **Per IP:** a token bucket on all `/api/v1/auth/*`, `/api/v1/oauth/*` and `/api/v1/sso/*`
+  (single sign-on, not ready to use) requests,
   and on `/api/v1/users/me/password`, `/api/v1/users/me/mfa/*`,
-  `/api/v1/users/me/opaque/*` and `/api/v1/users/me/external-identities/*`, where users change
+  `/api/v1/users/me/opaque/*`, `/api/v1/users/me/passkeys` (and below) and
+  `/api/v1/users/me/external-identities/*`, where users change
   their password and MFA settings or link accounts (`CHABI_RATE_LIMIT_PER_MINUTE`,
   `CHABI_RATE_LIMIT_BURST`). Stops one source from trying many accounts.
 - **Per account:** after `CHABI_MAX_FAILED_LOGINS` consecutive wrong passwords the
-  account is locked for `CHABI_LOCKOUT_DURATION`. Stops many sources from trying one
+  account is locked for `CHABI_LOCKOUT_DURATION`, or sooner and for longer if the
+  tenant's [policy](#tenant-policy) says so. Stops many sources from trying one
   account. Wrong passwords count when signing in, changing the password and changing
   MFA settings. The right password or an administrator's unlock resets the count. With
   [OPAQUE sign-in](#opaque-sign-in-experimental), every sign-in start, reset start and
@@ -229,7 +332,8 @@ one of their recovery codes. **Chabi opens no session, and issues no token or
 authorization code, until the second step succeeds.**
 
 It needs [`CHABI_MFA_KEY`](configuration.md#multi-factor-authentication). Each user
-chooses whether to use it. Tenants cannot require it yet.
+chooses whether to use it, unless their tenant requires it: see
+[tenant policy](#tenant-policy), where users without MFA set it up at sign-in.
 
 ### Turning it on
 
@@ -323,7 +427,8 @@ example on another device that is waiting at the code step.
 - **Recovery codes** are 16 characters. Case, spaces and dashes do not matter, and each
   works once.
 
-Refreshing a session does not ask for another code.
+Refreshing a session does not ask for another code. If the tenant
+[requires MFA](#tenant-policy), refresh refuses a session that was opened without it.
 
 ### Wrong codes
 
@@ -333,7 +438,8 @@ separate from the one for wrong passwords.
 
 - After every `CHABI_MAX_FAILED_LOGINS` wrong codes, MFA is locked for that user. The
   first lock lasts `CHABI_LOCKOUT_DURATION`. Each one after that lasts twice as long, up
-  to 24 hours (or `CHABI_LOCKOUT_DURATION`, if that is longer).
+  to 24 hours (or `CHABI_LOCKOUT_DURATION`, if that is longer). A tenant's
+  [policy](#tenant-policy) can make the threshold lower and the lock longer.
 - The count does not reset when a lock ends. A right code or an administrator's unlock
   clears it. The password and a password reset do not.
 
@@ -341,6 +447,9 @@ separate from the one for wrong passwords.
 
 An administrator can turn the user's MFA off. **Check who is asking first:** until the
 user turns it on again, only the password is needed to sign in. Open sessions stay open.
+If the tenant [requires MFA](#tenant-policy) of the user, the next sign-in asks for a new
+set-up ([enrolment at sign-in](#enrolment-at-sign-in)), which whoever knows the password
+can complete.
 
 ```sh
 curl -s -X DELETE $CHABI/api/v1/tenants/$TENANT_ID/users/$USER_ID/mfa \
@@ -352,6 +461,201 @@ administrators. A password reset does not turn MFA off.
 
 The [security model](security.md#multi-factor-authentication) lists what MFA protects
 against, and its limits.
+
+## Tenant policy
+
+A tenant can make sign-in stricter for its own users than the server's settings: require a
+second step (MFA), ask for longer passwords, and lock accounts sooner or for longer. Root
+and the tenant's administrators read and change it over REST, GraphQL and gRPC:
+
+```sh
+curl -s $CHABI/api/v1/tenants/$TENANT_ID/policy -H "Authorization: Bearer $ADMIN_TOKEN"
+# {"data":{"mfa_required":"off","password_min_length":0,"max_failed_logins":0,"lockout_seconds":0,
+#          "effective":{"mfa_required":"off","password_min_length":8,"max_failed_logins":5,"lockout_seconds":900},
+#          "limits":{"password_min_length":{"min":8,"max":128},"max_failed_logins":{"min":3,"max":5},
+#                    "lockout_seconds":{"min":900,"max":86400}}}, …}
+
+curl -s -X PATCH $CHABI/api/v1/tenants/$TENANT_ID/policy -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"mfa_required":"all","password_min_length":12}'
+```
+
+| Setting | Values | Default | Meaning |
+|---|---|---|---|
+| `mfa_required` | `off`, `admins`, `all` | `off` | Who must sign in with a second step. `admins` means the users who hold `chabi:admin` at the time of each check. |
+| `password_min_length` | 0, or from `CHABI_PASSWORD_MIN_LENGTH` to 128 | 0 | The shortest password the tenant's users can set. |
+| `max_failed_logins` | 0, or from 3 to `CHABI_MAX_FAILED_LOGINS` | 0 | Wrong passwords in a row before the account is locked, and wrong MFA codes before MFA is locked. |
+| `lockout_seconds` | 0, or from `CHABI_LOCKOUT_DURATION` (in seconds) to 86400 | 0 | How long an account lock lasts, and the first MFA lock (each MFA lock after it lasts twice as long, up to 24 hours or this value, if that is longer). |
+
+**A tenant can be stricter than the server, never looser.** 0 means "follow the server".
+A value outside its range answers `400 validation_failed`, naming the field. If the server
+setting is itself outside the fixed bound (a server minimum above 128, a threshold below 3,
+a lockout above 24 hours), the range follows the server. The answer has the stored values,
+the `effective` ones and the `limits`. If the operator later makes the server stricter than
+a stored value, the effective value follows the server, and the stored value is not
+rewritten.
+
+- **Only the fields you send change.** `If-Match` takes the tenant's own `ETag`: a
+  policy carries its tenant's tag. Every change is audited as `tenant.policy.updated`, with
+  the old and new values (`mfa_required_was` and so on).
+- **`mfa_required` needs [`CHABI_MFA_KEY`](configuration.md#multi-factor-authentication).**
+  Without it, `admins` and `all` answer `403 mfa_unavailable`, since nobody could set MFA
+  up.
+- **The tenant itself stays root only.** A tenant administrator can change the policy but
+  cannot rename or suspend the tenant. `PATCH /api/v1/tenants/{tenant_id}` and
+  `POST /api/v1/tenants` do not take the policy fields.
+- **Chabi reads the policy from the main database** at each check, never from the
+  [shared cache](configuration.md#redis), so a change applies at once on every instance.
+- **The password minimum** applies to every password set from then on: registration, a
+  user created by an administrator, a password change and a reset. A reset that is too
+  short keeps its token, so the user can try again. Existing passwords keep working,
+  because Chabi stores only hashes. The fixed checks (the email address, one repeated
+  character, the breached-password list) do not change. OPAQUE passwords are not checked:
+  the server never sees them.
+- **The lockout values** apply from the next wrong attempt, to wrong passwords and wrong
+  MFA codes, on every sign-in path. A lock that is already running keeps its end time, so
+  making the values stricter never unlocks anyone.
+
+**Turn a rule on only after every instance runs this version.** An instance on an earlier
+version ignores the policy, so while one still serves requests, users can sign in there
+without it.
+
+### Enrolment at sign-in
+
+When `mfa_required` covers a user who has not set MFA up, the right password opens no
+session. Chabi answers `401 mfa_enrollment_required` instead, and the user sets up an
+authenticator app before signing in. Account status and email verification are checked
+first, as for any sign-in.
+
+```mermaid
+%%{init: {'themeVariables': {'actorBkg': '#DBEAFE', 'actorBorder': '#2563EB', 'actorTextColor': '#14171C', 'noteBkgColor': '#EDE9FE', 'noteBorderColor': '#7C3AED', 'noteTextColor': '#14171C', 'activationBkgColor': '#CCFBF1', 'activationBorderColor': '#0F766E'}}}%%
+sequenceDiagram
+    participant U as User
+    participant A as Your application
+    participant K as Chabi
+    U->>A: email + password
+    A->>K: POST /api/v1/auth/login
+    K-->>A: 401 mfa_enrollment_required (enrollment_token, expires_in)
+    A->>K: POST /api/v1/auth/login/mfa/enroll (enrollment_token)
+    K-->>A: secret, otpauth_uri, expires_in
+    A->>U: show the QR code, ask for the first code
+    U->>A: code
+    A->>K: POST /api/v1/auth/login/mfa (enrollment_token, mfa_code)
+    K->>K: check the token and the code · turn MFA on<br/>end the user's other sessions · open the session
+    K-->>A: access_token, refresh_token, user, recovery_codes
+```
+
+```sh
+# 1. The first step answers 401, with the token in error.details:
+# {"error":{"code":"mfa_enrollment_required","message":"…",
+#           "details":{"enrollment_token":"…","expires_in":"600"}}}
+
+# 2. With the same application's credentials, start setting up the authenticator app.
+#    No user token is needed. Show otpauth_uri as a QR code.
+curl -s -u "$CLIENT_ID:$CLIENT_SECRET" -X POST $CHABI/api/v1/auth/login/mfa/enroll \
+  -H 'Content-Type: application/json' -d '{"enrollment_token":"…"}'
+# {"data":{"secret":"JBSW…","otpauth_uri":"otpauth://totp/…","expires_in":600}, …}
+
+# 3. Send the app's first code with the same token. MFA is now on, and the user is signed in.
+curl -s -u "$CLIENT_ID:$CLIENT_SECRET" -X POST $CHABI/api/v1/auth/login/mfa \
+  -H 'Content-Type: application/json' -d '{"enrollment_token":"…","mfa_code":"123456"}'
+# {"data":{"access_token":"…","refresh_token":"…", …, "recovery_codes":["ABCD-EFGH-IJKL-MNOP", … ten in all]}, …}
+```
+
+**Show the recovery codes to the user once and ask them to save them.** They are in this
+answer only. In the [authorization code flow](#authorization-code-flow-with-pkce), send the
+authorization request again with `enrollment_token` and `mfa_code` in place of `email` and
+`password`; the answer carries the `recovery_codes` next to the code.
+
+- **Every first step can end this way:** a password,
+  [OPAQUE](#opaque-sign-in-experimental) (experimental) and
+  [Google or GitHub](#sign-in-with-google-or-github) (new, not independently reviewed). A
+  [passkey](#passkey-sign-in) sign-in (new, not independently reviewed) meets the rule,
+  and so does a [remembered device](#remembering-a-device-for-mfa) for a user who has MFA.
+- **The `enrollment_token` lasts 10 minutes** and belongs to the application that got it.
+  Chabi does not store it. Keep it private and do not store it either: whoever holds it can
+  set up the user's authenticator. It stops working once the user's MFA is on (so it works
+  once), and when the password changes or the user is disabled. It still works if the
+  tenant turns the rule off in the meantime.
+- **Calling `/login/mfa/enroll` again** replaces the secret that is waiting.
+- **A wrong code** answers `401 invalid_mfa_code` and does not count towards a lock; the
+  rate limit still applies. Try again with the same token.
+- **Turning MFA on here does what [turning it on](#turning-it-on) does:** it ends the user's
+  other sessions and shared sign-ins, and the user gets an email.
+- **Single sign-on** (not ready) accepts an `enrollment_token` only after a password.
+- **The tutorial-compatibility sign-in** has no second step, so it refuses users the rule
+  covers, as it refuses users who have MFA (`invalid_credentials`).
+
+| Status | Code | What to do |
+|---|---|---|
+| 401 | `invalid_enrollment_token` | Sign in again. The token expired, belongs to another application, the password changed, the user is no longer active, or MFA is on already. |
+| 401 | `invalid_mfa_code` | Ask for another code. The same token still works until it expires. |
+| 401 | `invalid_mfa_token` | An `enrollment_token` was sent as `mfa_token`. |
+| 400 | `invalid_request` | Both tokens, or the `enrollment_token` with a security-key field, were sent. |
+| 400 | `invalid_input` | The `enrollment_token` was sent with an OPAQUE field in an authorization request. |
+| 409 | `mfa_not_started` | No setup is waiting, or it is older than 10 minutes. Call `/login/mfa/enroll` again. |
+| 409 | `mfa_busy` | Another request with the same token turned MFA on or changed the setup first. |
+| 403 | `mfa_unavailable` | Chabi has no `CHABI_MFA_KEY`. A user the rule covers cannot sign in. |
+
+**The first set-up is trust on first use.** Until a covered user has set MFA up, whoever
+knows their password (or controls their Google or GitHub account) can set up their own
+authenticator. The same holds after an administrator [turns a user's MFA
+off](#if-a-user-loses-their-codes). The user is told by email. Turning on
+`CHABI_REQUIRE_EMAIL_VERIFICATION` at least means the address was verified first.
+
+### What turning a rule on does
+
+| Change | Users and sessions |
+|---|---|
+| `mfa_required` to `all` | A session opened with a second step, a passkey or a remembered device keeps working. Every other session of the tenant stops at its next check by Chabi: refresh (`invalid_refresh_token`), code exchange (`invalid_grant`), Chabi's own API (`invalid_token`) and introspection (`active: false`). A user without MFA is asked to set it up at the next sign-in. |
+| Sessions opened before this version | They recorded no sign-in method, so they count as "no second step" and stop, even for users who did use MFA. The cost is one more sign-in. |
+| `mfa_required` to `admins` | The same, for the users who hold `chabi:admin`. A user given the admin role later loses their sessions without a second step at their next check. |
+| `mfa_required` back to `off` | Nothing ends. Users keep the MFA they set up. |
+| A longer `password_min_length` | Applies to passwords set from now on. |
+| A lower `max_failed_logins` or a longer `lockout_seconds` | Applies to the next wrong attempt. A user already at or over the new threshold is locked by their next wrong attempt. A running lock keeps its end time. |
+
+**Nothing is revoked by the change itself;** the checks refuse the sessions. Turning the
+rule off again brings back sessions that have not expired or been revoked, with the same
+refresh tokens.
+A shared sign-in ([single sign-on](configuration.md#single-sign-on-not-ready), not
+ready) opened without a second step is not used either: opening an application from it
+answers `login_required`, with no session and no code, and the sign-in that follows asks
+for the second step or for enrolment. It does not end, so turning the rule off brings it
+back too.
+**Access tokens that your applications verify themselves** stay valid until they expire,
+as with any revocation; use [introspection](#verifying-tokens-in-your-application) where
+that matters.
+
+While the rule covers a user, the user cannot turn MFA off (`403 mfa_required_by_policy`).
+An administrator still can, for a user who lost their authenticator; the user then sets it
+up again at the next sign-in. Sessions opened with a second step before that keep working.
+
+### How the user signed in: `amr` and `auth_time`
+
+Access tokens, ID tokens and [introspection](#verifying-tokens-in-your-application) say how
+and when the user signed in, so your APIs can check for a second step themselves. **Chabi
+puts these values in `amr`:**
+
+| The user signed in with | `amr` |
+|---|---|
+| A password (checked by Chabi, or with OPAQUE) | `["pwd"]` |
+| A password and an authenticator app code | `["pwd", "otp", "mfa"]` |
+| A password and a recovery code | `["pwd", "mfa"]` |
+| A password and a security key | `["pwd", "user", "mfa"]` |
+| A passkey | `["user", "mfa"]` |
+| A password on a remembered device | `["pwd"]` |
+| Google or GitHub | no `amr` (with a code after it: `["otp", "mfa"]`) |
+
+`mfa` means a second step was checked in that sign-in, or a passkey stood in for both. A
+remembered device meets the tenant's rule but adds no `mfa`: the tenant allows that with
+`mfa_remember_days`. Chabi does not check attestation, so `user` does not say what kind of
+authenticator it was. Sessions opened before this version have no `amr`. A refresh keeps
+the session's `amr` and `auth_time`. Client-credentials tokens carry neither. Introspection
+reads both from the session, not the token. In Go, `jwt.Claims.AMR` and `AuthTime` hold
+them.
+
+`auth_time` is when the user signed in, in seconds since the Unix epoch (after the second
+step, when there was one). A session opened from a shared sign-in has the shared sign-in's
+time.
 
 ## Security keys (WebAuthn)
 
@@ -1219,11 +1523,11 @@ cannot do.
 
 ## OPAQUE sign-in (experimental)
 
-**Experimental, off by default, not independently reviewed; REST only.** With OPAQUE
+**Experimental, off by default, not independently reviewed.** With OPAQUE
 (RFC 9807), your app proves that the user knows the password without sending it, even at
 sign-up. Chabi stores a record that is not the password. It is off unless
 [`CHABI_OPAQUE_KEY`](configuration.md#opaque-sign-in-experimental) is set; until then its
-routes answer `404 not_found`. GraphQL and gRPC do not have it yet.
+routes answer `404 not_found`. It is served over REST, GraphQL and gRPC.
 
 Your app needs an OPAQUE client set up exactly as Chabi is: ristretto255 for the OPRF and
 the key exchange, SHA-512 for the hash, KDF and MAC, an empty context, no client or
@@ -1261,7 +1565,34 @@ t=3, m=65536 KiB and p=4. Binary fields are base64url without padding.
 - **Chabi cannot check the new password,** so your app must refuse weak and breached
   passwords itself.
 
-The OPAQUE routes are described in the [OpenAPI document](../src/api/openapi.yaml), and
+### Over GraphQL and gRPC
+
+The same operations are served over GraphQL and gRPC (experimental, off by default, not
+independently reviewed). The rules, the error codes and the rate limit are those of REST,
+and MFA follows the proof, with a tenant's [MFA rule](#tenant-policy) applied as after a
+password. While `CHABI_OPAQUE_KEY` is unset, each fails with `not_found`.
+Single sign-on (not ready to use) does not take OPAQUE, nor an `mfa_token` or `enrollment_token`
+that followed an OPAQUE proof. The tests of the two transports use a stand-in
+protocol; one end-to-end test, `TestOPAQUEOverGraphQLAndGRPC`, uses the OPAQUE library's
+own client.
+
+| REST | GraphQL mutation | gRPC |
+|---|---|---|
+| `/auth/opaque/login/start` | `startOpaqueLogin` | `AuthService.StartOPAQUELogin` |
+| `/auth/opaque/login/finish` | `finishOpaqueLogin` | `AuthService.FinishOPAQUELogin` |
+| `/auth/opaque/register/start` | `startOpaqueRegister` | `AuthService.StartOPAQUERegister` |
+| `/auth/opaque/register/finish` | `finishOpaqueRegister` | `AuthService.FinishOPAQUERegister` |
+| `/auth/opaque/reset/start` | `startOpaqueReset` | `AuthService.StartOPAQUEReset` |
+| `/auth/opaque/reset/finish` | `finishOpaqueReset` | `AuthService.FinishOPAQUEReset` |
+| `/users/me/opaque/start` | `startOpaqueSwitch` | `AccountService.StartOPAQUESwitch` |
+| `/users/me/opaque/finish` | `finishOpaqueSwitch` | `AccountService.FinishOPAQUESwitch` |
+| `opaque_login_id`, `ke3` of `/oauth/authorize` | `opaqueLoginId`, `ke3` of `authorize` | `opaque_login_id` (field 24), `ke3` (field 25) of `OAuthService.Authorize` |
+
+The protocol messages and records are base64url strings in GraphQL, as in REST, and raw
+`bytes` in gRPC. See [GraphQL](graphql.md#opaque-sign-in-experimental) and
+[gRPC](grpc.md#opaque-sign-in-experimental).
+
+The REST routes are described in the [OpenAPI document](../src/api/openapi.yaml), and
 their limits in the [security model](security.md#opaque-sign-in-experimental).
 
 ## Authorization code flow with PKCE
@@ -1340,13 +1671,14 @@ statement, for the client, of who signed in.
 
 | Scope | Adds to the ID token |
 |---|---|
-| `openid` | `sub`, `iss`, `aud`, `exp`, `iat`, `auth_time`, `at_hash`, `sid`, and `nonce` if you sent one |
+| `openid` | `sub`, `iss`, `aud`, `exp`, `iat`, `auth_time`, `at_hash`, `sid`, `amr` (see [below](#how-the-user-signed-in-amr-and-auth_time); absent when empty), and `nonce` if you sent one |
 | `email` | `email`, `email_verified` |
 | `profile` | `name` |
 
 Send a random `nonce` with the authorization request and check that the ID token
-carries the same value. `GET /api/v1/oauth/userinfo` returns the same claims for an
-access token, and `GET /.well-known/openid-configuration` describes the provider.
+carries the same value. `GET /api/v1/oauth/userinfo` returns `sub` and the same `email`
+and `profile` claims (`email`, `email_verified`, `name`) for an access token, and
+`GET /.well-known/openid-configuration` describes the provider.
 
 `at_hash` ties the ID token to the access token that came with it. To check it, hash the
 access token with the hash from the **ID token's** algorithm (SHA-256 for RS256). Then
@@ -1356,7 +1688,8 @@ with a refreshed access token.
 
 The authorization request also accepts `prompt` and `max_age`. Chabi keeps no browser
 session, so every request signs the user in again, and it checks both **before** it
-checks the password:
+checks the password. (The [single sign-on](#single-sign-on-not-ready) request, which is not
+ready to use, treats them differently.)
 
 | Parameter | Result |
 |---|---|
@@ -1394,6 +1727,89 @@ What this flow does not do: there is no consent step, and Chabi keeps no browser
 session (it sets no cookies at all), so a second application asks for the password
 again. A complete client is in [`examples/golang/pkce`](../examples/golang/pkce).
 
+## Single sign-on (not ready)
+
+**Single sign-on is not ready to use and has not been independently reviewed.** This section
+is for people who review it or try it. Do not build a product on it yet.
+
+A user signs in once, at the tenant's **sign-in app**, and can then open the tenant's other
+applications without a password. The sign-in app is one of your own applications. Its
+**server** keeps an `sso_token` for each browser, which names a **shared sign-in** in Chabi.
+Chabi still serves no page, sets no cookie and redirects nobody.
+
+**To set it up,** the root administrator chooses the sign-in app, a confidential application
+(`PUT /api/v1/tenants/{tenant_id}/sso-application`). An administrator then allows each
+application (`PUT /api/v1/tenants/{tenant_id}/applications/{id}/sso`). All of an application's
+redirect URIs must be `https`. There is no consent page, so allow only applications that belong
+to you.
+
+**The sign-in app's server makes two calls,** with its own client ID and secret (HTTP Basic, or
+`sign_in_client_id` and `sign_in_client_secret` in the body). A request with an `Origin` header
+is refused, because these calls must not come from a browser.
+
+| Call | What it does |
+|---|---|
+| `POST /api/v1/sso/authorize` | Returns an authorization code for the application that `client_id` names. That application exchanges it with its PKCE verifier, as [above](#authorization-code-flow-with-pkce) |
+| `POST /api/v1/sso/logout` | The shared logout. Ends the shared sign-in and every session opened from it |
+
+What to send to `/sso/authorize`, besides the application's own request:
+
+| Send | Answer |
+|---|---|
+| `email` and `password` (then `mfa_token` and `mfa_code`, if the user has MFA) | A code and a new `sso_token`, shown only this once. If the browser already has an `sso_token`, send it too: the same user's shared sign-in is renewed, and another user's is ended |
+| `enrollment_token` and `mfa_code`, if the tenant [requires MFA](#enrolment-at-sign-in) and the user has none | The same, and the user's `recovery_codes`, shown only this once. The user's older shared sign-ins end |
+| `sso_token` alone | A code, without a password, and no new `sso_token`. If the token cannot be used, or the tenant requires MFA of the user and the shared sign-in had no second step: `login_required` |
+
+`prompt` and `max_age` work as OpenID Connect Core section 3.1.2.1 describes:
+
+| Parameter | With `sso_token` alone | With a sign-in |
+|---|---|---|
+| `prompt=none` | A code, or `login_required` | `login_required`. The password is not checked |
+| `prompt=login` | `login_required` | Accepted |
+| `prompt=select_account` | `account_selection_required` | Accepted |
+| `prompt=consent` | `consent_required` | `consent_required` |
+| `max_age` | `login_required` if the user signed in more than `max_age` seconds ago, or if it is 0. Also with `prompt=none` | Accepted, because the sign-in is new |
+
+`none` together with another value answers `invalid_request`.
+
+**Where to send an error.** `login_required`, `account_selection_required` and
+`consent_required` carry `redirect_to` in the error's details. It is the application's redirect
+URI with `error`, `iss` and, if there was one, `state`: where the application expects the error,
+as OpenID Connect Core section 3.1.2.6 describes. With `prompt=none`, send the browser there.
+Without it, you can show your sign-in form for the first two instead. No other error has
+`redirect_to`, so show your own page for those.
+
+**What ends a shared sign-in,** with every session opened from it:
+
+- a shared logout, or an administrator (`DELETE /api/v1/tenants/{tenant_id}/users/{id}/sso-sessions`)
+- a password change or reset, or MFA turned on or off. The session that made the change stays open
+- a disabled user
+- a sign-in app that is set again, cleared, disabled or deleted, or a suspended tenant
+- another user who signs in with the old `sso_token`
+- a sign-in that failed after Chabi created or replaced the `sso_token`, because nobody received
+  the new one. The user signs in again. If the sign-in **succeeded** but Chabi's answer, with the new
+  `sso_token`, is lost on the network, Chabi cannot know, and the shared sign-in stays.
+
+A tenant that starts to [require MFA](#what-turning-a-rule-on-does) ends no shared sign-in. One without
+a second step opens nothing while the rule covers its user, and works again if the rule is turned off.
+
+It also stops working after its [time limits](configuration.md#single-sign-on-not-ready). Sessions
+that are already open then keep working. An application's own [sign-out](#sign-out), or its
+[token revocation](#revoking-a-token), ends only that application's session.
+
+**The sign-in app must** keep every `sso_token` on its server, encrypted, and never put one in a
+URL, a log or a page. It must give the browser only a random session ID and change it at every
+sign-in, protect its forms against forged requests, refuse to be framed, and redirect only to a
+`redirect_to` that Chabi returned. The [threat model](design/sso-threat-model.md#8-what-the-sign-in-app-must-do)
+has the full list.
+
+GraphQL has the same calls as `ssoAuthorize` and `ssoLogout`, and gRPC as `SSOService`. To see it
+work, use the [example](../examples/sso/README.md) with a browser, or the
+[API walk-through](../examples/sso/api/README.md) without one. Reviewers start with the
+[threat model](design/sso-threat-model.md) and the
+[review checklist](design/sso-review-checklist.md). Chabi makes no claim of OpenID Connect
+certification or conformance.
+
 ## Service-to-service tokens
 
 A confidential application can get a token for *itself* with the OAuth 2.0 client
@@ -1405,8 +1821,14 @@ curl -u "$CLIENT_ID:$CLIENT_SECRET" -d grant_type=client_credentials \
 # {"access_token":"eyJ…","token_type":"Bearer","expires_in":900}
 ```
 
-The token has `sub` = `client_id`, no `sid`, and no roles. This endpoint follows
-RFC 6749's wire format rather than the Chabi envelope.
+The token has `sub` = `client_id` and no `sid`. If a tenant administrator gave the
+application roles, it also carries `roles`, `permissions` and `scope`, and the answer has a
+`scope` member; the `scope` parameter narrows them. Roles that hold no permission an
+application can be given (none at all, or only reserved ones) put `roles` in the token and no
+`permissions` or `scope`. Without roles it carries none of the
+three. See [machine clients](authorization.md#machine-clients) for the rules, how to verify
+such a token and its limits. This endpoint follows RFC 6749's wire format rather than the
+Chabi envelope.
 
 ## Signing keys
 

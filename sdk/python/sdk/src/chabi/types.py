@@ -1,0 +1,120 @@
+"""What the SDK returns. Each result keeps Chabi's answer as received in ``raw``.
+
+``repr()`` of a result that holds a token, a code or a device token does not show it.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Mapping
+
+
+@dataclass(frozen=True)
+class User:
+    id: str
+    email: str
+    name: str
+    email_verified: bool
+    raw: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class Profile(User):
+    roles: tuple[str, ...]
+    permissions: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class DeviceGrant:
+    id: str
+    # A remembered-device token stands in for the MFA step: kept out of repr().
+    token: str | None = field(repr=False)
+
+
+@dataclass(frozen=True, repr=False)
+class Tokens:
+    access_token: str
+    token_type: str
+    expires_in: int
+    expires_at: float
+    refresh_token: str | None
+    refresh_expires_in: int | None
+    session_id: str | None
+    scope: str | None
+    id_token: str | None
+    device: DeviceGrant | None
+    user: User | None
+    raw: Mapping[str, Any]
+
+    recovery_codes: tuple[str, ...] = ()
+    """Set only by a sign-in that finished setting up MFA. Chabi shows them this once."""
+
+    def __repr__(self) -> str:
+        return f"Tokens(session_id={self.session_id!r}, expires_in={self.expires_in!r})"
+
+
+@dataclass(frozen=True, repr=False)
+class Authorization:
+    code: str
+    state: str
+    redirect_uri: str
+    redirect_to: str
+    expires_in: int
+    iss: str
+    device: DeviceGrant | None
+    raw: Mapping[str, Any]
+
+    recovery_codes: tuple[str, ...] = ()
+    """Set only by a sign-in that finished setting up MFA. Chabi shows them this once."""
+
+    def __repr__(self) -> str:
+        return (
+            f"Authorization(redirect_uri={self.redirect_uri!r}, expires_in={self.expires_in!r})"
+        )
+
+
+@dataclass(frozen=True)
+class TotpSetup:
+    """A new authenticator secret that waits for its first code. ``repr()`` shows neither."""
+
+    secret: str = field(repr=False)
+    otpauth_uri: str = field(repr=False)
+    """Show it to the user as a QR code."""
+    expires_in: int
+    raw: Mapping[str, Any] = field(repr=False)
+
+
+@dataclass(frozen=True)
+class Introspection:
+    active: bool
+    sub: str | None
+    tid: str | None
+    client_id: str | None
+    sid: str | None
+    email: str | None
+    roles: tuple[str, ...]
+    permissions: tuple[str, ...]
+    iss: str | None
+    exp: int | None
+    iat: int | None
+    raw: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class Forwarded:
+    """The user a call is made for, as the application's own server saw them.
+
+    Chabi keeps both with the session and in its audit log, and limits sign-ins per address.
+
+    ``ip`` is one IPv4 or IPv6 address, with no port and no zone. Chabi uses it only with
+    ``CHABI_TRUST_PROXY_HEADERS=true``, and sees this server's address otherwise. Take it
+    from the connection or from a proxy you run: what a user can write into a header is not
+    an address to pass on. This server has to reach Chabi directly, or through a proxy
+    that leaves ``X-Forwarded-For`` as it is: Chabi takes the last address in it, so behind a
+    proxy that adds the one it sees, that is this server's, and ``ip`` is ignored without a
+    word. ``user_agent`` is the user's ``User-Agent`` header; it is cut to
+    512 characters.
+    """
+
+    ip: str | None = None
+    user_agent: str | None = None

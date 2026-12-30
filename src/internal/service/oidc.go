@@ -30,17 +30,12 @@ func (s *Service) issueIDToken(app *domain.Application, u *domain.User, sess *do
 	if !ok {
 		return "", jwt.ErrAlgorithm
 	}
-	// auth_time is when the user last signed in: the shared sign-in's time
-	// for a session opened from one, otherwise when the session was opened.
-	authTime := sess.AuthTime
-	if authTime.IsZero() {
-		authTime = sess.CreatedAt
-	}
+	// auth_time and amr are those of the stored session (authTimeOf, amrOf).
 	c := jwt.Claims{
 		Issuer: s.opt.Issuer, Subject: u.ID, Audience: jwt.Audience{app.ClientID},
 		ExpiresAt: now.Add(time.Duration(app.AccessTokenTTL) * time.Second).Unix(), IssuedAt: now.Unix(),
 		ID: security.NewID(), SessionID: sess.ID, TokenUse: jwt.UseID,
-		Nonce: ac.Nonce, AuthTime: authTime.Unix(), AccessTokenHash: atHash,
+		Nonce: ac.Nonce, AuthTime: authTimeOf(sess).Unix(), AMR: amrOf(sess.AuthMethods), AccessTokenHash: atHash,
 	}
 	if hasScope(ac.Scope, "email") {
 		verified := u.EmailVerified
@@ -49,7 +44,7 @@ func (s *Service) issueIDToken(app *domain.Application, u *domain.User, sess *do
 	if hasScope(ac.Scope, "profile") {
 		c.Name = u.Name
 	}
-	return signer.Sign(c)
+	return s.signToken(signer, c)
 }
 
 // IDTokenAlg is the algorithm that signs ID tokens.

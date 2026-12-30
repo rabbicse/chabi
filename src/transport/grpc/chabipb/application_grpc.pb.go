@@ -33,13 +33,28 @@ type ApplicationServiceClient interface {
 	DeleteApplication(ctx context.Context, in *DeleteApplicationRequest, opts ...grpc.CallOption) (*DeleteApplicationResponse, error)
 	// RotateApplicationSecret replaces the client secret of a confidential
 	// application and returns the new one. The old secret stops working at
-	// once. A public application has no secret: INVALID_ARGUMENT with the
-	// reason "not_confidential".
+	// once. With the memory cache (CHABI_MEMORY_CACHE_TTL, off by default), other
+	// instances may accept the old secret until their copy expires. A public
+	// application has no secret: INVALID_ARGUMENT with the reason
+	// "not_confidential".
 	RotateApplicationSecret(ctx context.Context, in *RotateApplicationSecretRequest, opts ...grpc.CallOption) (*RotateApplicationSecretResponse, error)
 	// SetApplicationSSO turns single sign-on (not ready to use; not
 	// independently reviewed) on or off for an application. A tenant
 	// administrator may call it.
 	SetApplicationSSO(ctx context.Context, in *SetApplicationSSORequest, opts ...grpc.CallOption) (*SetApplicationSSOResponse, error)
+	// ListApplicationRoles lists the roles assigned to an application.
+	ListApplicationRoles(ctx context.Context, in *ListApplicationRolesRequest, opts ...grpc.CallOption) (*ListApplicationRolesResponse, error)
+	// ListApplicationEffectivePermissions lists the permissions the roles of an
+	// application give it, each with the roles it comes from.
+	ListApplicationEffectivePermissions(ctx context.Context, in *ListApplicationEffectivePermissionsRequest, opts ...grpc.CallOption) (*ListApplicationEffectivePermissionsResponse, error)
+	// AssignApplicationRole gives a confidential application a role of the same
+	// tenant. Assigning a role it already has succeeds. INVALID_ARGUMENT with
+	// the reason "not_confidential" for a public application; PERMISSION_DENIED
+	// with the reason "reserved" for the built-in admin role.
+	AssignApplicationRole(ctx context.Context, in *AssignApplicationRoleRequest, opts ...grpc.CallOption) (*AssignApplicationRoleResponse, error)
+	// UnassignApplicationRole takes a role away from an application. NOT_FOUND
+	// when the application does not have it.
+	UnassignApplicationRole(ctx context.Context, in *UnassignApplicationRoleRequest, opts ...grpc.CallOption) (*UnassignApplicationRoleResponse, error)
 }
 
 type applicationServiceClient struct {
@@ -113,6 +128,42 @@ func (c *applicationServiceClient) SetApplicationSSO(ctx context.Context, in *Se
 	return out, nil
 }
 
+func (c *applicationServiceClient) ListApplicationRoles(ctx context.Context, in *ListApplicationRolesRequest, opts ...grpc.CallOption) (*ListApplicationRolesResponse, error) {
+	out := new(ListApplicationRolesResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.ApplicationService/ListApplicationRoles", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *applicationServiceClient) ListApplicationEffectivePermissions(ctx context.Context, in *ListApplicationEffectivePermissionsRequest, opts ...grpc.CallOption) (*ListApplicationEffectivePermissionsResponse, error) {
+	out := new(ListApplicationEffectivePermissionsResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.ApplicationService/ListApplicationEffectivePermissions", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *applicationServiceClient) AssignApplicationRole(ctx context.Context, in *AssignApplicationRoleRequest, opts ...grpc.CallOption) (*AssignApplicationRoleResponse, error) {
+	out := new(AssignApplicationRoleResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.ApplicationService/AssignApplicationRole", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *applicationServiceClient) UnassignApplicationRole(ctx context.Context, in *UnassignApplicationRoleRequest, opts ...grpc.CallOption) (*UnassignApplicationRoleResponse, error) {
+	out := new(UnassignApplicationRoleResponse)
+	err := c.cc.Invoke(ctx, "/chabi.v1.ApplicationService/UnassignApplicationRole", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ApplicationServiceServer is the server API for ApplicationService service.
 // All implementations should embed UnimplementedApplicationServiceServer
 // for forward compatibility
@@ -132,13 +183,28 @@ type ApplicationServiceServer interface {
 	DeleteApplication(context.Context, *DeleteApplicationRequest) (*DeleteApplicationResponse, error)
 	// RotateApplicationSecret replaces the client secret of a confidential
 	// application and returns the new one. The old secret stops working at
-	// once. A public application has no secret: INVALID_ARGUMENT with the
-	// reason "not_confidential".
+	// once. With the memory cache (CHABI_MEMORY_CACHE_TTL, off by default), other
+	// instances may accept the old secret until their copy expires. A public
+	// application has no secret: INVALID_ARGUMENT with the reason
+	// "not_confidential".
 	RotateApplicationSecret(context.Context, *RotateApplicationSecretRequest) (*RotateApplicationSecretResponse, error)
 	// SetApplicationSSO turns single sign-on (not ready to use; not
 	// independently reviewed) on or off for an application. A tenant
 	// administrator may call it.
 	SetApplicationSSO(context.Context, *SetApplicationSSORequest) (*SetApplicationSSOResponse, error)
+	// ListApplicationRoles lists the roles assigned to an application.
+	ListApplicationRoles(context.Context, *ListApplicationRolesRequest) (*ListApplicationRolesResponse, error)
+	// ListApplicationEffectivePermissions lists the permissions the roles of an
+	// application give it, each with the roles it comes from.
+	ListApplicationEffectivePermissions(context.Context, *ListApplicationEffectivePermissionsRequest) (*ListApplicationEffectivePermissionsResponse, error)
+	// AssignApplicationRole gives a confidential application a role of the same
+	// tenant. Assigning a role it already has succeeds. INVALID_ARGUMENT with
+	// the reason "not_confidential" for a public application; PERMISSION_DENIED
+	// with the reason "reserved" for the built-in admin role.
+	AssignApplicationRole(context.Context, *AssignApplicationRoleRequest) (*AssignApplicationRoleResponse, error)
+	// UnassignApplicationRole takes a role away from an application. NOT_FOUND
+	// when the application does not have it.
+	UnassignApplicationRole(context.Context, *UnassignApplicationRoleRequest) (*UnassignApplicationRoleResponse, error)
 }
 
 // UnimplementedApplicationServiceServer should be embedded to have forward compatible implementations.
@@ -165,6 +231,18 @@ func (UnimplementedApplicationServiceServer) RotateApplicationSecret(context.Con
 }
 func (UnimplementedApplicationServiceServer) SetApplicationSSO(context.Context, *SetApplicationSSORequest) (*SetApplicationSSOResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method SetApplicationSSO not implemented")
+}
+func (UnimplementedApplicationServiceServer) ListApplicationRoles(context.Context, *ListApplicationRolesRequest) (*ListApplicationRolesResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListApplicationRoles not implemented")
+}
+func (UnimplementedApplicationServiceServer) ListApplicationEffectivePermissions(context.Context, *ListApplicationEffectivePermissionsRequest) (*ListApplicationEffectivePermissionsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListApplicationEffectivePermissions not implemented")
+}
+func (UnimplementedApplicationServiceServer) AssignApplicationRole(context.Context, *AssignApplicationRoleRequest) (*AssignApplicationRoleResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method AssignApplicationRole not implemented")
+}
+func (UnimplementedApplicationServiceServer) UnassignApplicationRole(context.Context, *UnassignApplicationRoleRequest) (*UnassignApplicationRoleResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method UnassignApplicationRole not implemented")
 }
 
 // UnsafeApplicationServiceServer may be embedded to opt out of forward compatibility for this service.
@@ -304,6 +382,78 @@ func _ApplicationService_SetApplicationSSO_Handler(srv interface{}, ctx context.
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ApplicationService_ListApplicationRoles_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListApplicationRolesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ApplicationServiceServer).ListApplicationRoles(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.ApplicationService/ListApplicationRoles",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ApplicationServiceServer).ListApplicationRoles(ctx, req.(*ListApplicationRolesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ApplicationService_ListApplicationEffectivePermissions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListApplicationEffectivePermissionsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ApplicationServiceServer).ListApplicationEffectivePermissions(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.ApplicationService/ListApplicationEffectivePermissions",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ApplicationServiceServer).ListApplicationEffectivePermissions(ctx, req.(*ListApplicationEffectivePermissionsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ApplicationService_AssignApplicationRole_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AssignApplicationRoleRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ApplicationServiceServer).AssignApplicationRole(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.ApplicationService/AssignApplicationRole",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ApplicationServiceServer).AssignApplicationRole(ctx, req.(*AssignApplicationRoleRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ApplicationService_UnassignApplicationRole_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UnassignApplicationRoleRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ApplicationServiceServer).UnassignApplicationRole(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/chabi.v1.ApplicationService/UnassignApplicationRole",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ApplicationServiceServer).UnassignApplicationRole(ctx, req.(*UnassignApplicationRoleRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // ApplicationService_ServiceDesc is the grpc.ServiceDesc for ApplicationService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -338,6 +488,22 @@ var ApplicationService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SetApplicationSSO",
 			Handler:    _ApplicationService_SetApplicationSSO_Handler,
+		},
+		{
+			MethodName: "ListApplicationRoles",
+			Handler:    _ApplicationService_ListApplicationRoles_Handler,
+		},
+		{
+			MethodName: "ListApplicationEffectivePermissions",
+			Handler:    _ApplicationService_ListApplicationEffectivePermissions_Handler,
+		},
+		{
+			MethodName: "AssignApplicationRole",
+			Handler:    _ApplicationService_AssignApplicationRole_Handler,
+		},
+		{
+			MethodName: "UnassignApplicationRole",
+			Handler:    _ApplicationService_UnassignApplicationRole_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

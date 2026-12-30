@@ -41,6 +41,7 @@ func (a *API) ssoAuthorize(w http.ResponseWriter, r *http.Request) error {
 		Password            string `json:"password"`
 		MFAToken            string `json:"mfa_token"`
 		MFACode             string `json:"mfa_code"`
+		EnrollmentToken     string `json:"enrollment_token"`
 		SSOToken            string `json:"sso_token"`
 		SignInClientID      string `json:"sign_in_client_id"`
 		SignInClientSecret  string `json:"sign_in_client_secret"`
@@ -57,7 +58,8 @@ func (a *API) ssoAuthorize(w http.ResponseWriter, r *http.Request) error {
 		State: req.State, Scope: req.Scope, Nonce: req.Nonce, Prompt: req.Prompt, MaxAge: req.MaxAge,
 		CodeChallenge: req.CodeChallenge, CodeChallengeMethod: req.CodeChallengeMethod,
 	}, service.SSOInput{SSOToken: req.SSOToken, SignIn: service.SignInInput{
-		Email: req.Email, Password: req.Password, MFAToken: req.MFAToken, MFACode: req.MFACode}},
+		Email: req.Email, Password: req.Password, MFAToken: req.MFAToken, MFACode: req.MFACode,
+		EnrollmentToken: req.EnrollmentToken}},
 		r.Header.Get("Origin"), signInMeta(r, deviceFields{}))
 	if err != nil {
 		return err

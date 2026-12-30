@@ -33,6 +33,60 @@ message Tenant {
   // ID of the application that signs users in for single sign-on (not ready to
   // use), or empty. Set by SetTenantSSOApplication.
   string sso_application_id = 9;
+  // The tenant's policy as stored: "off", "admins" or "all", and numbers
+  // where 0 follows the server. Changed with
+  // TenantService.UpdateTenantPolicy; see TenantPolicy.
+  string mfa_required = 10;
+  int32 password_min_length = 11;
+  int32 max_failed_logins = 12;
+  int32 lockout_seconds = 13;
+}
+
+// TenantPolicy is a tenant's policy: the values as stored (0 follows the
+// server's CHABI_PASSWORD_MIN_LENGTH, CHABI_MAX_FAILED_LOGINS or
+// CHABI_LOCKOUT_DURATION), the effective values (never weaker than the
+// server's, even if the server was made stricter after a value was stored),
+// and the limits a stored number other than 0 must stay in.
+message TenantPolicy {
+  // Who must sign in with a second factor: nobody besides the users who
+  // turned MFA on ("off", the default), the users who hold chabi:admin
+  // ("admins"), or everyone ("all"). A passkey and a device remembered at the
+  // MFA step meet the rule.
+  string mfa_required = 1;
+  // The shortest password the tenant's users can set.
+  int32 password_min_length = 2;
+  // Wrong passwords (or codes) in a row before a lock.
+  int32 max_failed_logins = 3;
+  // How long a lock lasts, in seconds.
+  int32 lockout_seconds = 4;
+  // The values enforced.
+  TenantPolicyValues effective = 5;
+  TenantPolicyLimits limits = 6;
+  // The tenant's entity tag: pass it as if_match to UpdateTenantPolicy or
+  // UpdateTenant.
+  string etag = 7;
+}
+
+// TenantPolicyValues are a tenant's policy values, as TenantPolicy
+// describes them.
+message TenantPolicyValues {
+  string mfa_required = 1;
+  int32 password_min_length = 2;
+  int32 max_failed_logins = 3;
+  int32 lockout_seconds = 4;
+}
+
+// TenantPolicyLimits are the ranges this server accepts for a tenant's
+// numbers, besides 0.
+message TenantPolicyLimits {
+  PolicyRange password_min_length = 1;
+  PolicyRange max_failed_logins = 2;
+  PolicyRange lockout_seconds = 3;
+}
+
+message PolicyRange {
+  int32 min = 1;
+  int32 max = 2;
 }
 
 // Application is a registered client of a tenant. Any application of a tenant

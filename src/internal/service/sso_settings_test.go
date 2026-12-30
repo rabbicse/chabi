@@ -314,7 +314,13 @@ func newSSOWorld(t *testing.T) *ssoWorld { return newSSOWorldWith(t, nil) }
 // newSSOWorldWith is newSSOWorld with options changed by mod.
 func newSSOWorldWith(t *testing.T, mod func(*service.Options)) *ssoWorld {
 	t.Helper()
-	st := &ssoStore{Store: memory.New()}
+	return newSSOWorldOn(t, memory.New(), mod)
+}
+
+// newSSOWorldOn is newSSOWorldWith on base.
+func newSSOWorldOn(t *testing.T, base store.Store, mod func(*service.Options)) *ssoWorld {
+	t.Helper()
+	st := &ssoStore{Store: base}
 	w := &ssoWorld{world: &world{Env: testutil.NewEnv(t, st, mod), t: t}, st: st}
 	w.tenant, w.app, w.secret = w.newTenant("acme")
 	var err error

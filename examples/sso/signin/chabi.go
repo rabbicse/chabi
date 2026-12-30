@@ -57,11 +57,14 @@ type Authorization struct {
 
 // ChabiError is an answer other than success, or no answer at all (Status 0).
 // Code is Chabi's error code, or one of this app's own: chabi_unreachable,
-// unexpected_response.
+// unexpected_response. RedirectTo is the app's address for the error, which
+// Chabi gives with login_required, account_selection_required and
+// consent_required; it is checked before anyone is sent there.
 type ChabiError struct {
-	Status   int
-	Code     string
-	MFAToken string
+	Status     int
+	Code       string
+	MFAToken   string
+	RedirectTo string
 }
 
 func (e *ChabiError) Error() string { return fmt.Sprintf("chabi: %d %s", e.Status, e.Code) }
@@ -147,5 +150,6 @@ func (c *Chabi) call(ctx context.Context, path string, body any, want int, out a
 	if json.Unmarshal(raw, &e) != nil || !codeRE.MatchString(e.Error.Code) {
 		return &ChabiError{Status: res.StatusCode, Code: "unexpected_response"}
 	}
-	return &ChabiError{Status: res.StatusCode, Code: e.Error.Code, MFAToken: e.Error.Details["mfa_token"]}
+	return &ChabiError{Status: res.StatusCode, Code: e.Error.Code,
+		MFAToken: e.Error.Details["mfa_token"], RedirectTo: e.Error.Details["redirect_to"]}
 }

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -82,6 +83,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"UserIDsAreUnique":                  testUserIDsAreUnique,
 		"LoginCounters":                     testLoginCounters,
 		"RolesAndPermissions":               testRoles,
+		"ApplicationRoles":                  testApplicationRoles,
 		"Sessions":                          testSessions,
 		"RefreshTokens":                     testRefreshTokens,
 		"RefreshTokenRace":                  testRefreshRace,
@@ -90,6 +92,8 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"AuthorizationCodes":                testAuthorizationCodes,
 		"LegacyCredentials":                 testLegacyCredentials,
 		"Audit":                             testAudit,
+		"AuditTimeFilter":                   testAuditTimeFilter,
+		"AuditExport":                       testAuditExport,
 		"TenantIsolation":                   testIsolation,
 		"CascadeAndExpiry":                  testCascade,
 		"HostileInputIsStored":              testHostileInput,
@@ -116,6 +120,9 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"DeviceSessions":                    testDeviceSessions,
 		"DeviceRemovalRace":                 testDeviceRemovalRace,
 		"TenantMFARememberDays":             testTenantMFARememberDays,
+		"TenantPolicy":                      testTenantPolicy,
+		"SessionAuthMethods":                testSessionAuthMethods,
+		"SSOSessionAuthMethods":             testSSOSessionAuthMethods,
 		"WebAuthnApplicationFields":         testWebAuthnApplicationFields,
 		"WebAuthnCredentials":               testWebAuthnCredentials,
 		"WebAuthnCredentialIDsAreUnique":    testWebAuthnCredentialIDsAreUnique,
@@ -694,12 +701,185 @@ func testAudit(t *testing.T, f fixture) {
 	}
 }
 
+// auditIDs is the IDs of events, in order.
+func auditIDs(events []*domain.AuditEvent) []string {
+	ids := make([]string, len(events))
+	for i, e := range events {
+		ids[i] = e.ID
+	}
+	return ids
+}
+
+func testAuditTimeFilter(t *testing.T, f fixture) {
+	tn := f.tenant("acme")
+	var ids []string // oldest first
+	for i := 0; i < 5; i++ {
+		typ := "a.b"
+		if i%2 == 1 {
+			typ = "c.d"
+		}
+		e := &domain.AuditEvent{ID: security.NewID(), TenantID: tn.ID, Type: typ, ActorType: "user", ActorID: "u1",
+			CreatedAt: ts(time.Duration(i) * time.Minute)}
+		must(t, f.st.AppendAuditEvent(ctx, e))
+		ids = append(ids, e.ID)
+	}
+	at := func(m int) time.Time { return ts(time.Duration(m) * time.Minute) }
+	for _, c := range []struct {
+		name   string
+		filter store.AuditFilter
+		want   []string // newest first
+	}{
+		{"from and until", store.AuditFilter{From: at(1), Until: at(3)}, []string{ids[2], ids[1]}},
+		{"from only", store.AuditFilter{From: at(3)}, []string{ids[4], ids[3]}},
+		{"until only", store.AuditFilter{Until: at(1)}, []string{ids[0]}},
+		{"type and time", store.AuditFilter{Type: "c.d", From: at(2), Until: at(5)}, []string{ids[3]}},
+	} {
+		list, total, err := f.st.ListAuditEvents(ctx, tn.ID, c.filter, store.Page{Limit: 10})
+		must(t, err)
+		if got := auditIDs(list); total != len(c.want) || !slices.Equal(got, c.want) {
+			t.Fatalf("%s: total=%d got %v, want %v", c.name, total, got, c.want)
+		}
+	}
+
+	// The bounds hold on every page, and the total covers all of them.
+	window := store.AuditFilter{From: at(1), Until: at(4)}
+	list, total, err := f.st.ListAuditEvents(ctx, tn.ID, window, store.Page{Limit: 10, After: &store.Cursor{CreatedAt: at(3), ID: ids[3]}})
+	must(t, err)
+	if got, want := auditIDs(list), []string{ids[2], ids[1]}; total != 3 || !slices.Equal(got, want) {
+		t.Fatalf("a window after a cursor: total=%d got %v, want 3 and %v", total, got, want)
+	}
+}
+
+// testAuditExport walks the trail oldest first. It must be the exact reverse
+// of the list, so that nothing is skipped or repeated at a page boundary.
+func testAuditExport(t *testing.T, f fixture) {
+	tn := f.tenant("acme")
+	other := f.tenant("beta")
+	// Three events share one created_at, so the ID decides their order. They
+	// are not appended in time order.
+	seconds := []int{3, 2, 0, 2, 4, 1, 2}
+	for i, sec := range seconds {
+		typ, actor := "a.b", "u1"
+		if i%2 == 1 {
+			typ = "c.d"
+		}
+		if i%3 == 0 {
+			actor = "u2"
+		}
+		must(t, f.st.AppendAuditEvent(ctx, &domain.AuditEvent{ID: security.NewID(), TenantID: tn.ID, Type: typ, ActorType: "user",
+			ActorID: actor, Metadata: map[string]string{"k": "v"}, CreatedAt: ts(time.Duration(sec) * time.Second)}))
+	}
+	foreign := &domain.AuditEvent{ID: security.NewID(), TenantID: other.ID, Type: "a.b", ActorType: "user", ActorID: "u1", CreatedAt: ts(2 * time.Second)}
+	must(t, f.st.AppendAuditEvent(ctx, foreign))
+
+	export := func(tenantID string, filter store.AuditFilter, after *store.Cursor, limit int) []*domain.AuditEvent {
+		t.Helper()
+		events, err := f.st.ExportAuditEvents(ctx, tenantID, filter, after, limit)
+		must(t, err)
+		for _, e := range events {
+			if e.TenantID != tenantID {
+				t.Fatalf("export of %s returned an event of %s", tenantID, e.TenantID)
+			}
+		}
+		return events
+	}
+	after := func(e *domain.AuditEvent) *store.Cursor { return &store.Cursor{CreatedAt: e.CreatedAt, ID: e.ID} }
+
+	all := export(tn.ID, store.AuditFilter{}, nil, 0)
+	listed, _, err := f.st.ListAuditEvents(ctx, tn.ID, store.AuditFilter{}, store.Page{Limit: 100})
+	must(t, err)
+	want := auditIDs(listed)
+	slices.Reverse(want)
+	if len(all) != 7 || !slices.Equal(auditIDs(all), want) {
+		t.Fatalf("export %v, want the reverse of the list %v", auditIDs(all), want)
+	}
+	if all[0].Metadata["k"] != "v" || !all[0].CreatedAt.Equal(ts(0)) || all[0].ActorType != "user" {
+		t.Fatalf("event not read back: %+v", all[0])
+	}
+
+	for _, limit := range []int{1, 2, 3} {
+		var walked []*domain.AuditEvent
+		var at *store.Cursor
+		for i := 0; i < 10; i++ {
+			events := export(tn.ID, store.AuditFilter{}, at, limit)
+			if len(events) > limit {
+				t.Fatalf("limit %d returned %d events", limit, len(events))
+			}
+			if len(events) == 0 {
+				break
+			}
+			walked = append(walked, events...)
+			at = after(events[len(events)-1])
+		}
+		if !slices.Equal(auditIDs(walked), want) {
+			t.Fatalf("limit %d walked %v, want %v", limit, auditIDs(walked), want)
+		}
+	}
+
+	matching := func(events []*domain.AuditEvent, keep func(*domain.AuditEvent) bool) []string {
+		var out []*domain.AuditEvent
+		for _, e := range events {
+			if keep(e) {
+				out = append(out, e)
+			}
+		}
+		return auditIDs(out)
+	}
+	for _, c := range []struct {
+		name   string
+		filter store.AuditFilter
+		keep   func(*domain.AuditEvent) bool
+	}{
+		{"type", store.AuditFilter{Type: "a.b"}, func(e *domain.AuditEvent) bool { return e.Type == "a.b" }},
+		{"actor", store.AuditFilter{ActorID: "u2"}, func(e *domain.AuditEvent) bool { return e.ActorID == "u2" }},
+		{"time", store.AuditFilter{From: ts(2 * time.Second), Until: ts(4 * time.Second)}, func(e *domain.AuditEvent) bool {
+			return !e.CreatedAt.Before(ts(2*time.Second)) && e.CreatedAt.Before(ts(4*time.Second))
+		}},
+	} {
+		got, wantAll := auditIDs(export(tn.ID, c.filter, nil, 0)), matching(all, c.keep)
+		if len(wantAll) == 0 || !slices.Equal(got, wantAll) {
+			t.Fatalf("%s filter: got %v, want %v", c.name, got, wantAll)
+		}
+		got, wantRest := auditIDs(export(tn.ID, c.filter, after(all[2]), 0)), matching(all[3:], c.keep)
+		if !slices.Equal(got, wantRest) {
+			t.Fatalf("%s filter after a cursor: got %v, want %v", c.name, got, wantRest)
+		}
+	}
+
+	// Both lower bounds hold, whichever is later. all[2] to all[4] are tied.
+	for _, c := range []struct {
+		name string
+		from time.Duration
+		at   int // the cursor is after all[at]
+		want []string
+	}{
+		{"from before the cursor", time.Second, 2, want[3:]},
+		{"from at the cursor's time", 2 * time.Second, 3, want[4:]},
+		{"from after the cursor", 3 * time.Second, 2, want[5:]},
+	} {
+		if got := auditIDs(export(tn.ID, store.AuditFilter{From: ts(c.from)}, after(all[c.at]), 0)); !slices.Equal(got, c.want) {
+			t.Fatalf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+
+	// The cursor names a position, not an event: all[2] is the first of the
+	// three tied events, and every ID sorts before "zzzz".
+	got := auditIDs(export(tn.ID, store.AuditFilter{}, &store.Cursor{CreatedAt: ts(2 * time.Second), ID: "zzzz"}, 0))
+	if !slices.Equal(got, want[2:]) {
+		t.Fatalf("after a position with no event: got %v, want %v", got, want[2:])
+	}
+
+	if none := export(security.NewID(), store.AuditFilter{}, nil, 0); none == nil || len(none) != 0 {
+		t.Fatalf("unknown tenant: got %#v, want an empty slice", none)
+	}
+}
+
 // testIsolation proves that an ID from one tenant is useless under another.
 func testIsolation(t *testing.T, f fixture) {
 	a, b := f.tenant("acme"), f.tenant("beta")
 	ua, ub := f.user(a.ID, "same@example.com"), f.user(b.ID, "same@example.com") // same email, different tenants
 	appA := f.app(a.ID, "web")
-	f.app(b.ID, "web") // same name allowed across tenants
+	appB := f.app(b.ID, "web") // same name allowed across tenants
 	roleA := &domain.Role{ID: security.NewID(), TenantID: a.ID, Name: "admin", CreatedAt: ts(0), UpdatedAt: ts(0)}
 	must(t, f.st.CreateRole(ctx, roleA))
 	permA := &domain.Permission{ID: security.NewID(), TenantID: a.ID, Name: "secret:read", CreatedAt: ts(0)}
@@ -735,6 +915,20 @@ func testIsolation(t *testing.T, f fixture) {
 	if roles, _ := f.st.ListUserRoles(ctx, b.ID, ua.ID); len(roles) != 0 {
 		t.Fatal("roles leaked across tenants")
 	}
+	// An application and its role must be of the tenant in the request.
+	wantErr(t, f.st.AssignApplicationRole(ctx, a.ID, appA.ID, roleB.ID, ts(0)), domain.ErrNotFound)
+	wantErr(t, f.st.AssignApplicationRole(ctx, b.ID, appA.ID, roleB.ID, ts(0)), domain.ErrNotFound)
+	wantErr(t, f.st.AssignApplicationRole(ctx, a.ID, appB.ID, roleA.ID, ts(0)), domain.ErrNotFound)
+	wantErr(t, f.st.AssignApplicationRole(ctx, b.ID, appB.ID, roleA.ID, ts(0)), domain.ErrNotFound)
+	must(t, f.st.AssignApplicationRole(ctx, a.ID, appA.ID, roleA.ID, ts(0)))
+	if roles, err := f.st.ListApplicationRoles(ctx, b.ID, appA.ID); err != nil || len(roles) != 0 {
+		t.Fatalf("application roles leaked across tenants: %+v, %v", roles, err)
+	}
+	wantErr(t, f.st.UnassignApplicationRole(ctx, b.ID, appA.ID, roleA.ID), domain.ErrNotFound)
+	if roles, err := f.st.ListApplicationRoles(ctx, a.ID, appA.ID); err != nil || len(roles) != 1 {
+		t.Fatalf("the assignment did not survive another tenant: %+v, %v", roles, err)
+	}
+
 	f.session(ua, appA)
 	for name, total := range map[string]func() int{
 		"users": func() int { _, n, _ := f.st.ListUsers(ctx, b.ID, store.UserFilter{}, store.Page{Limit: 10}); return n },
@@ -781,6 +975,19 @@ func testCascade(t *testing.T, f fixture) {
 	if _, err := f.st.GetSession(ctx, keep.ID); err != nil {
 		t.Fatal("live session was purged")
 	}
+
+	// An application with a role can be deleted, and the role stays.
+	role := &domain.Role{ID: security.NewID(), TenantID: tn.ID, Name: "worker", CreatedAt: ts(0), UpdatedAt: ts(0)}
+	must(t, f.st.CreateRole(ctx, role))
+	worker := f.app(tn.ID, "worker")
+	must(t, f.st.AssignApplicationRole(ctx, tn.ID, worker.ID, role.ID, ts(0)))
+	must(t, f.st.DeleteApplication(ctx, tn.ID, worker.ID))
+	if roles, err := f.st.ListApplicationRoles(ctx, tn.ID, worker.ID); err != nil || len(roles) != 0 {
+		t.Fatalf("a deleted application kept roles: %+v, %v", roles, err)
+	}
+	wantErr(t, f.st.UnassignApplicationRole(ctx, tn.ID, worker.ID, role.ID), domain.ErrNotFound)
+	_, err = f.st.GetRole(ctx, tn.ID, role.ID)
+	must(t, err)
 }
 
 // testHostileInput stores classic injection payloads and reads them back

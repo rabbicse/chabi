@@ -1,7 +1,12 @@
 package httpapi
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http"
+	"net/url"
+	"strconv"
+	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/service"
@@ -81,6 +86,47 @@ func (a *API) updateTenant(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	respondTagged(w, r, http.StatusOK, t, service.ETag(t))
+	return nil
+}
+
+// ---- tenant policy (root, or the tenant's administrators) ----
+
+// tenantPolicyRequest changes the fields it names. A tenant's policy has its
+// own routes: createTenant and updateTenant refuse these fields.
+type tenantPolicyRequest struct {
+	MFARequired       *string `json:"mfa_required"`
+	PasswordMinLength *int    `json:"password_min_length"`
+	MaxFailedLogins   *int    `json:"max_failed_logins"`
+	LockoutSeconds    *int    `json:"lockout_seconds"`
+}
+
+func (a *API) getTenantPolicy(w http.ResponseWriter, r *http.Request) error {
+	tenantID, _, err := a.tenantAdmin(r)
+	if err != nil {
+		return err
+	}
+	p, err := a.svc.GetTenantPolicy(r.Context(), tenantID)
+	if err != nil {
+		return err
+	}
+	return readTagged(w, r, p, p.ETag)
+}
+
+func (a *API) updateTenantPolicy(w http.ResponseWriter, r *http.Request) error {
+	tenantID, m, err := a.tenantAdmin(r)
+	if err != nil {
+		return err
+	}
+	var req tenantPolicyRequest
+	if err := decode(w, r, &req); err != nil {
+		return err
+	}
+	p, err := a.svc.UpdateTenantPolicy(r.Context(), tenantID, service.TenantPolicyInput{MFARequired: req.MFARequired,
+		PasswordMinLength: req.PasswordMinLength, MaxFailedLogins: req.MaxFailedLogins, LockoutSeconds: req.LockoutSeconds}, m)
+	if err != nil {
+		return err
+	}
+	respondTagged(w, r, http.StatusOK, p, p.ETag)
 	return nil
 }
 
@@ -197,6 +243,56 @@ func (a *API) rotateSecret(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	respond(w, r, http.StatusOK, applicationWithSecret{Application: app, ClientSecret: secret})
+	return nil
+}
+
+func (a *API) listApplicationRoles(w http.ResponseWriter, r *http.Request) error {
+	tenantID, _, err := a.tenantAdmin(r)
+	if err != nil {
+		return err
+	}
+	roles, err := a.svc.ListApplicationRoles(r.Context(), tenantID, r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	respond(w, r, http.StatusOK, roles)
+	return nil
+}
+
+func (a *API) listApplicationEffectivePermissions(w http.ResponseWriter, r *http.Request) error {
+	tenantID, _, err := a.tenantAdmin(r)
+	if err != nil {
+		return err
+	}
+	perms, err := a.svc.ApplicationEffectivePermissions(r.Context(), tenantID, r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	respond(w, r, http.StatusOK, perms)
+	return nil
+}
+
+func (a *API) assignApplicationRole(w http.ResponseWriter, r *http.Request) error {
+	tenantID, m, err := a.tenantAdmin(r)
+	if err != nil {
+		return err
+	}
+	if err := a.svc.AssignApplicationRole(r.Context(), tenantID, r.PathValue("id"), r.PathValue("role_id"), m); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func (a *API) unassignApplicationRole(w http.ResponseWriter, r *http.Request) error {
+	tenantID, m, err := a.tenantAdmin(r)
+	if err != nil {
+		return err
+	}
+	if err := a.svc.UnassignApplicationRole(r.Context(), tenantID, r.PathValue("id"), r.PathValue("role_id"), m); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
 
@@ -560,4 +656,74 @@ func (a *API) listAuditEvents(w http.ResponseWriter, r *http.Request) error {
 	}
 	respondPage(w, r, list, pg, info)
 	return nil
+}
+
+// exportAuditEvents answers JSON Lines, not the envelope. The whole page is
+// read before the first byte is written, so an error is always the envelope.
+func (a *API) exportAuditEvents(w http.ResponseWriter, r *http.Request) error {
+	tenantID, _, err := a.tenantAdmin(r)
+	if err != nil {
+		return err
+	}
+	q := r.URL.Query()
+	f := store.AuditFilter{Type: q.Get("type"), ActorID: q.Get("actor_id")}
+	if f.From, err = timeParam(q, "from"); err != nil {
+		return err
+	}
+	if f.Until, err = timeParam(q, "to"); err != nil {
+		return err
+	}
+	limit := 0 // the default
+	if v := q.Get("limit"); v != "" {
+		if limit, err = strconv.Atoi(v); err != nil || limit < 1 {
+			return domain.Invalid("limit", "must be an integer between 1 and 1000")
+		}
+	}
+	cursor := q.Get("cursor")
+	if q.Has("cursor") && cursor == "" {
+		return domain.Invalid("cursor", "must not be empty")
+	}
+	x, err := a.svc.ExportAuditEvents(r.Context(), tenantID, f, cursor, limit)
+	if err != nil {
+		return err
+	}
+	var body bytes.Buffer
+	for _, line := range x.Lines() {
+		raw, err := json.Marshal(line)
+		if err != nil {
+			return err
+		}
+		body.Write(raw)
+		body.WriteByte('\n')
+	}
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	// A body cut short on the way must not pass for a shorter page.
+	w.Header().Set("Content-Length", strconv.Itoa(body.Len()))
+	if x.NextCursor != "" {
+		w.Header().Set("Next-Cursor", x.NextCursor)
+	}
+	_, _ = w.Write(body.Bytes())
+	return nil
+}
+
+// timeParam reads an optional time from the query. Zero means it was not sent;
+// a parameter sent empty is refused, as an empty cursor is.
+func timeParam(q url.Values, name string) (time.Time, error) {
+	if !q.Has(name) {
+		return time.Time{}, nil
+	}
+	return ParseTime(name, q.Get(name))
+}
+
+// ParseTime reads the RFC 3339 time v of the field name. GraphQL reads its
+// times with it too, so both answer the same.
+func ParseTime(name, v string) (time.Time, error) {
+	if v == "" {
+		return time.Time{}, domain.Invalid(name, "must not be empty")
+	}
+	t, err := time.Parse(time.RFC3339Nano, v)
+	if err != nil {
+		return time.Time{}, domain.Invalid(name, "must be an RFC 3339 time")
+	}
+	return t, nil
 }

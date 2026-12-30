@@ -5,6 +5,8 @@ import (
 
 	graphql "github.com/graph-gophers/graphql-go"
 
+	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/httpapi"
 	"github.com/rabbicse/chabi/src/internal/service"
 	"github.com/rabbicse/chabi/src/internal/store"
 )
@@ -84,6 +86,57 @@ func (r *resolver) UpdateTenant(ctx context.Context, args struct {
 		return nil, err
 	}
 	return newTenant(t), nil
+}
+
+// ---- tenant policy (root, or the tenant's administrators) ----
+
+type tenantPolicyInput struct {
+	MfaRequired                                        *string
+	PasswordMinLength, MaxFailedLogins, LockoutSeconds *int32
+}
+
+// TenantPolicy and UpdateTenantPolicy go through tenantAdmin: unlike the
+// tenant itself, the policy is its administrators' to change too.
+func (r *resolver) TenantPolicy(ctx context.Context, args struct{ TenantID graphql.ID }) (*tenantPolicy, error) {
+	tenantID, _, err := r.tenantAdmin(ctx, args.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	p, err := r.svc.GetTenantPolicy(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return newTenantPolicy(p), nil
+}
+
+func (r *resolver) UpdateTenantPolicy(ctx context.Context, args struct {
+	TenantID graphql.ID
+	Input    tenantPolicyInput
+	IfMatch  *string
+}) (*tenantPolicy, error) {
+	tenantID, m, err := r.tenantAdmin(ctx, args.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := (condition{IfMatch: args.IfMatch}).apply(&m); err != nil {
+		return nil, err
+	}
+	in := args.Input
+	p, err := r.svc.UpdateTenantPolicy(ctx, tenantID, service.TenantPolicyInput{MFARequired: in.MfaRequired,
+		PasswordMinLength: narrow(in.PasswordMinLength), MaxFailedLogins: narrow(in.MaxFailedLogins), LockoutSeconds: narrow(in.LockoutSeconds)}, m)
+	if err != nil {
+		return nil, err
+	}
+	return newTenantPolicy(p), nil
+}
+
+// narrow converts an optional GraphQL Int to the service's int.
+func narrow(n *int32) *int {
+	if n == nil {
+		return nil
+	}
+	v := int(*n)
+	return &v
 }
 
 // ---- applications ----
@@ -203,6 +256,51 @@ func (r *resolver) RotateApplicationSecret(ctx context.Context, args struct{ Ten
 		return nil, err
 	}
 	return &applicationWithSecret{Application: newApplication(app), ClientSecret: optional(secret)}, nil
+}
+
+func (r *resolver) ApplicationRoles(ctx context.Context, args struct{ TenantID, ApplicationID graphql.ID }) (*[]*role, error) {
+	tenantID, _, err := r.tenantAdmin(ctx, args.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	roles, err := r.svc.ListApplicationRoles(ctx, tenantID, string(args.ApplicationID))
+	if err != nil {
+		return nil, err
+	}
+	out := convertAll(roles, newRole)
+	return &out, nil
+}
+
+func (r *resolver) ApplicationEffectivePermissions(ctx context.Context, args struct{ TenantID, ApplicationID graphql.ID }) (*[]*effectivePermission, error) {
+	tenantID, _, err := r.tenantAdmin(ctx, args.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	perms, err := r.svc.ApplicationEffectivePermissions(ctx, tenantID, string(args.ApplicationID))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*effectivePermission, len(perms))
+	for i, p := range perms {
+		out[i] = newEffectivePermission(p)
+	}
+	return &out, nil
+}
+
+func (r *resolver) AssignApplicationRole(ctx context.Context, args struct{ TenantID, ApplicationID, RoleID graphql.ID }) (*bool, error) {
+	tenantID, m, err := r.tenantAdmin(ctx, args.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	return done(r.svc.AssignApplicationRole(ctx, tenantID, string(args.ApplicationID), string(args.RoleID), m))
+}
+
+func (r *resolver) UnassignApplicationRole(ctx context.Context, args struct{ TenantID, ApplicationID, RoleID graphql.ID }) (*bool, error) {
+	tenantID, m, err := r.tenantAdmin(ctx, args.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	return done(r.svc.UnassignApplicationRole(ctx, tenantID, string(args.ApplicationID), string(args.RoleID), m))
 }
 
 // ---- users ----
@@ -551,4 +649,53 @@ func (r *resolver) AuditEvents(ctx context.Context, args struct {
 		return nil, err
 	}
 	return newConnection(items, newAuditEvent, info, pg), nil
+}
+
+type auditExportPage struct {
+	Items      []*auditEvent
+	NextCursor *string
+}
+
+func (r *resolver) AuditExport(ctx context.Context, args struct {
+	TenantID              graphql.ID
+	Type, ActorID, Cursor *string
+	From, To              *string
+	Limit                 *int32
+}) (*auditExportPage, error) {
+	tenantID, _, err := r.tenantAdmin(ctx, args.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	// A page can hold 1000 events, so aliases must not multiply it.
+	if callerFrom(ctx).exports.Add(1) > 1 {
+		return nil, domain.Invalid("auditExport", "may be asked for only once in a request")
+	}
+	// As on auditEvents, a limit of 0 and an empty cursor are refused, not read
+	// as absent; the service reads them as "not sent".
+	if args.Limit != nil && *args.Limit < 1 {
+		return nil, domain.Invalid("limit", "must be between 1 and 1000")
+	}
+	if args.Cursor != nil && *args.Cursor == "" {
+		return nil, domain.Invalid("cursor", "must not be empty")
+	}
+	f := store.AuditFilter{Type: deref(args.Type), ActorID: deref(args.ActorID)}
+	if args.From != nil {
+		if f.From, err = httpapi.ParseTime("from", *args.From); err != nil {
+			return nil, err
+		}
+	}
+	if args.To != nil {
+		if f.Until, err = httpapi.ParseTime("to", *args.To); err != nil {
+			return nil, err
+		}
+	}
+	x, err := r.svc.ExportAuditEvents(ctx, tenantID, f, deref(args.Cursor), int(deref(args.Limit)))
+	if err != nil {
+		return nil, err
+	}
+	out := &auditExportPage{Items: make([]*auditEvent, len(x.Events)), NextCursor: optional(x.NextCursor)}
+	for i, e := range x.Events {
+		out.Items[i] = newAuditEvent(e)
+	}
+	return out, nil
 }

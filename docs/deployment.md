@@ -118,6 +118,51 @@ Instances can start together. With PostgreSQL and MySQL, migrations take a lock 
 database. With MongoDB, creating the same index more than once is safe.
 Each instance has its own rate limit, unless [Redis](#redis) shares it.
 
+## Memory cache
+
+`CHABI_MEMORY_CACHE_TTL` keeps applications and tenants, which Chabi looks up on almost
+every sign-in, in each instance's own memory. It is off by default, works with every
+database except `memory`, and needs no other server.
+
+```sh
+CHABI_MEMORY_CACHE_TTL=10s   # from 1s to 1m; 0 or unset is off
+```
+
+**Instances do not tell each other about changes.** A change made through one instance
+applies to that instance's next lookup. Every other instance can use its old copy for
+up to `CHABI_MEMORY_CACHE_TTL`. Until then it can still, for example:
+
+- accept a disabled application, or an application of a suspended tenant;
+- accept a client secret that has been rotated, and refuse the new one;
+- use a redirect URI that has been removed, or refuse one that has been added;
+- apply any other old setting of the application;
+- accept an application that has been deleted.
+
+A token issued in that window lives its full lifetime. Services that check tokens
+locally accept it until it expires. Introspection and Chabi's own API read the database:
+they refuse a user's token once the tenant is suspended or the application is deleted,
+and introspection reports a client-credentials token as inactive once its application is
+disabled or deleted or its tenant is suspended. Disabling an application does not by
+itself end its users' sessions, so their access tokens stay active.
+
+A change made directly in the database can go unnoticed for as long, by every instance.
+So can a change whose request ended in an error and that the database applied later. If
+you cannot accept this, leave the memory cache off, or use [Redis](#redis), which all
+instances share.
+
+- **The scope is the same as the Redis cache's.** Users, sessions, roles, tokens, codes
+  and failed sign-in counts are never cached. Managing records, checking users' tokens
+  and checking the token sent for introspection always use the database. "Not found"
+  and errors are not cached.
+- **Each instance keeps at most 10,000 records, in at most 64 MiB** (fixed). The 64 MiB
+  counts the encoded records and their keys, not the memory of the whole process. A
+  record over 64 KiB, such as an application with very long redirect URIs, is not kept
+  and is read from the database each time. Expired copies are freed first. When the cache is
+  still full, the copy that expires soonest makes room.
+- **Use one cache at a time.** With Redis, set `CHABI_CACHE_MODE=off` to use the memory
+  cache. Redis can still share the rate limit.
+- **After restoring a database backup,** restart every instance.
+
 ## Redis
 
 Redis is optional and works with any database. It does two jobs, and you can turn off
@@ -278,7 +323,8 @@ example with one member and no TLS.
 - **The schema is a list of indexes.** Chabi creates missing indexes at startup. If one has
   the right name but different keys or options, Chabi leaves it alone and does not start.
   With `CHABI_AUTO_MIGRATE=false`, it also does not start if one is missing, so after
-  upgrading to a version that adds indexes (passkeys add two), run `chabi migrate` first.
+  upgrading to a version that adds indexes (passkeys add two, roles for machine clients one),
+  run `chabi migrate` first.
   Unique indexes are what prevent two users in a tenant from having the same email address,
   so never remove them while Chabi is running. Chabi does not check any other indexes you add, so
   do not add ones that are unique or that delete records (`expireAfterSeconds`).
@@ -472,6 +518,12 @@ on, those users can sign in with only a password. Update **every** instance befo
 set `CHABI_MFA_KEY`, and do not go back to an older version while anyone uses MFA. This
 includes rolling updates.
 
+**Versions without tenant policy ignore it.** An older version runs against the new schema
+but does not enforce a tenant's rules: users an `mfa_required` rule covers can sign in with
+only a password, and only the server's own password and lockout limits apply. Update
+**every** instance before you turn a rule on, and turn the rules off before you go back to
+an older version.
+
 ## Backup and restore
 
 Back up **the database** and **the signing keys** together. If you use MFA, also back up
@@ -528,6 +580,50 @@ tokens fail until clients refresh.
 after the backup is off again. MFA that was turned off is on again, with its old app
 secret. Recovery codes used or replaced since the backup work again, and an app code used
 in the last minute or so could too. Tell the affected users.
+
+**Restoring an older database also brings back old tenant policies.** If a tenant turned on
+`mfa_required` after the backup, it is off again, and its users can sign in with only a password.
+A longer password minimum and a stricter lockout are lost in the same way. Check **every** tenant
+before users come back:
+
+1. Start Chabi where users and your applications cannot reach it.
+2. List every tenant with the root key: `GET /api/v1/tenants?limit=100`, and the next pages with
+   `&cursor=…` while an answer has `meta.pagination.next_cursor`. Each tenant shows its stored policy:
+   `mfa_required`, `password_min_length`, `max_failed_logins` and `lockout_seconds`.
+3. Compare each one with what it should be **today**. Chabi cannot tell you what changed, because the
+   restored audit trail is old too. Use your own records, or ask the tenant's administrators.
+4. Where it differs, set it again with the root key: `PATCH /api/v1/tenants/{tenant_id}/policy`, with only
+   the fields to change. See [tenant policy](authentication.md#tenant-policy).
+
+**Restoring an older database also brings back shared sign-ins that had ended.** This matters
+only if you try single sign-on, which is **not ready to use**. Chabi cannot see that a database
+is old, so end them yourself before users come back:
+
+1. Start Chabi where users and your applications cannot reach it.
+2. List **every** tenant with the root key: `GET /api/v1/tenants?limit=100`. The list has pages. While an
+   answer has `meta.pagination.next_cursor`, ask again with it (`&cursor=…`). Note each tenant that has
+   an `sso_application_id`.
+3. For each of these tenants, decide which sign-in app is right **today**. The database names the one from
+   the time of the backup. If you changed, cleared, disabled or deleted it since then, do not set the old
+   one again: choose the new one, or an empty `application_id` for none.
+4. Set that application with the root key
+   (`PUT /api/v1/tenants/{tenant_id}/sso-application`), even if it is the one already named. This
+   ends every shared sign-in of the tenant and revokes the sessions opened from them. An empty
+   `application_id` does the same, and turns single sign-on off for the tenant.
+   - `204`: this tenant is done.
+   - `400`: repeating does not help. The application is disabled, deleted, missing from the old database,
+     or not confidential. A tenant goes on naming a sign-in app that was disabled or deleted. Send an empty
+     `application_id` instead. You can set a working sign-in app later.
+   - A `5xx` answer, or none: the change may be made, but shared sign-ins may still work. Repeat the
+     call until it answers `204`.
+5. Other settings are old again too. Check the policy of every tenant, as above: while `mfa_required` is
+   off, a password alone starts a shared sign-in. If the sign-in app's secret was changed after the
+   backup, the old secret works again: change it again. Turn single sign-on off again for each
+   application where you had turned it off. If you had chosen a sign-in app for a tenant that now has
+   none, choose it again.
+6. Let users back in. Those who used single sign-on sign in again.
+
+No test covers this procedure as a whole.
 
 Encrypt backups: they contain personal data, and the key archive is a master
 credential. Test a restore before you need one.

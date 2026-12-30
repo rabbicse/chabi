@@ -131,10 +131,12 @@ var credentialServices = []string{
 }
 
 // credentialMethods are the RPCs of other services that take the current
-// password or an MFA code. They correspond to REST's
-// /api/v1/users/me/password, the routes below /api/v1/users/me/mfa/ (which
-// include the security key routes), those below /api/v1/users/me/passkeys and
-// those below /api/v1/users/me/external-identities/. The passkey sign-in RPCs of
+// password or an MFA code, or can be used to guess at the password. They
+// correspond to REST's /api/v1/users/me/password, the routes below
+// /api/v1/users/me/opaque/ (experimental, off by default, not independently
+// reviewed), those below /api/v1/users/me/mfa/ (which include the security key
+// routes), those below /api/v1/users/me/passkeys and those below
+// /api/v1/users/me/external-identities/. The passkey and OPAQUE sign-in RPCs of
 // AuthService are covered by their service. The administrators' passkey RPCs
 // (UserService) take no credential and are not throttled, as in REST.
 var credentialMethods = map[string]bool{
@@ -143,6 +145,10 @@ var credentialMethods = map[string]bool{
 	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/ConfirmTOTP":             true,
 	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/RegenerateRecoveryCodes": true,
 	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/DisableMFA":              true,
+
+	// REST throttles everything below /api/v1/users/me/opaque/.
+	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/StartOPAQUESwitch":  true,
+	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/FinishOPAQUESwitch": true,
 
 	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/ListMyWebAuthnCredentials":   true,
 	"/" + chabipb.AccountService_ServiceDesc.ServiceName + "/BeginWebAuthnRegistration":   true,
