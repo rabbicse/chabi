@@ -557,8 +557,9 @@ type newInvitationDoc struct {
 
 // claimedInvitationDoc is an invitation with its claim (see invitationClaim).
 // Without one, claim_token, claim_until and claim_user_id are missing.
-// ClaimedUserIDs stays when a claim ends: every user ID that had a claim, except
-// those whose user is known not to have been created.
+// ClaimedUserIDs has every user ID that had a claim, except those whose user is
+// known not to have been created. It stays when a claim ends, so that a user who
+// was inserted late is still found.
 type claimedInvitationDoc struct {
 	Invitation     invitationDoc `bson:",inline"`
 	ClaimToken     string        `bson:"claim_token"`

@@ -27,9 +27,10 @@ var _ store.Invitations = (*Store)(nil)
 //  3. Close the invitation, only if it still has this claim.
 //
 // If Chabi stops in between, the claim runs out, and whoever changes the
-// invitation next settles it first: if the user of a claim exists, the
+// invitation next settles it first: if the user of any claim exists, the
 // acceptance did happen, and the invitation is closed as accepted. If not, the
-// claim is dropped.
+// claim is dropped, but claimed_user_ids keeps the user ID, for a user who is
+// inserted late.
 //
 // An acceptance stops work after invitationWork, long before its claim runs
 // out. The rest is there because servers' clocks differ. One that is slower all
@@ -183,14 +184,18 @@ func (s *Store) RevokeInvitation(ctx context.Context, tenantID, id string, at ti
 }
 
 // changePending changes an invitation that matches filter, which must ask for
-// one invitation and for the status pending, unless there is a claim on it. A
-// claim that is live at the given time gives store.ErrInvitationBusy. One that
-// has run out is settled first; if that closes the invitation, nothing matches
-// any more, and this returns domain.ErrNotFound.
+// one invitation and for the status pending, unless somebody is accepting it or
+// has accepted it. A claim that is live at the given time gives
+// store.ErrInvitationBusy. Otherwise, if the invitation had claims, it is settled
+// first; if that closes it, nothing matches any more, and this returns
+// domain.ErrNotFound.
 func (s *Store) changePending(ctx context.Context, filter, change bson.D, at time.Time) error {
-	unclaimed := append(slices.Clone(filter), eq("claim_token", nil))
+	var checked []string // the claimed_user_ids of which none has a user
 	for range 1 + invitationRetries {
-		err := update(ctx, s.invitations, unclaimed, change)
+		// Most invitations never had a claim, or it was released. Those need
+		// this one write only.
+		err := update(ctx, s.invitations, append(slices.Clone(filter), eq("claim_token", nil),
+			eq("claimed_user_ids", bson.D{eq("$in", bson.A{nil, bson.A{}, checked})})), change)
 		if !errors.Is(err, domain.ErrNotFound) {
 			return err
 		}
@@ -198,34 +203,40 @@ func (s *Store) changePending(ctx context.Context, filter, change bson.D, at tim
 		if err != nil {
 			return err
 		}
-		if d.ClaimToken == "" {
-			continue // the claim has gone since
-		}
-		if d.ClaimUntil.After(at) {
+		if d.ClaimToken != "" && d.ClaimUntil.After(at) {
 			return store.ErrInvitationBusy
 		}
-		if err := s.settleClaim(ctx, d); err != nil {
+		noUser, err := s.settle(ctx, d)
+		if err != nil {
 			return err
+		}
+		if noUser {
+			checked = d.ClaimedUserIDs
 		}
 	}
 	return store.ErrInvitationBusy
 }
 
-// settleClaim ends a claim that has run out. If somebody else ends it at the
-// same moment, it changes nothing.
-func (s *Store) settleClaim(ctx context.Context, d *claimedInvitationDoc) error {
-	_, err := s.closeForEarlierUser(ctx, d, d.ClaimToken)
-	if errors.Is(err, domain.ErrNotFound) {
+// settle closes a pending invitation as accepted if a user of its claims exists.
+// Otherwise it drops the claim, which must have run out, if there is one, and
+// reports noUser. If somebody else changes the invitation at the same moment, it
+// may do nothing.
+func (s *Store) settle(ctx context.Context, d *claimedInvitationDoc) (noUser bool, err error) {
+	_, err = s.closeForEarlierUser(ctx, d, d.ClaimToken)
+	if errors.Is(err, store.ErrInvitationBusy) {
+		return false, nil
+	}
+	if !errors.Is(err, domain.ErrNotFound) {
+		return false, err
+	}
+	if d.ClaimToken != "" {
 		err = update(ctx, s.invitations, append(pendingInvitation(d.Invitation.TenantID, d.Invitation.ID),
 			eq("claim_token", d.ClaimToken)), bson.D{dropClaim()})
-		if errors.Is(err, domain.ErrNotFound) {
-			return nil
+		if err != nil && !errors.Is(err, domain.ErrNotFound) {
+			return false, err
 		}
 	}
-	if errors.Is(err, store.ErrInvitationBusy) {
-		return nil
-	}
-	return err
+	return true, nil
 }
 
 // closeForEarlierUser looks for a user that an earlier claim in d created. If
@@ -253,10 +264,15 @@ func (s *Store) closeForEarlierUser(ctx context.Context, d *claimedInvitationDoc
 	return user.ID, err
 }
 
-// closeAsAccepted closes a pending invitation that has the claim token and still
-// names the user among those who claimed it (see withdrawUser).
+// closeAsAccepted closes a pending invitation that has the claim token, or no
+// claim if token is "", and still names the user among those who claimed it (see
+// withdrawUser).
 func (s *Store) closeAsAccepted(ctx context.Context, tenantID, id, token, userID string, at time.Time) error {
-	return update(ctx, s.invitations, append(pendingInvitation(tenantID, id), eq("claim_token", token),
+	var claim any // nil also matches a missing claim_token
+	if token != "" {
+		claim = token
+	}
+	return update(ctx, s.invitations, append(pendingInvitation(tenantID, id), eq("claim_token", claim),
 		eq("claimed_user_ids", userID)), closing(id, domain.InvitationAccepted, userID, at))
 }
 
@@ -278,18 +294,19 @@ func (s *Store) AcceptInvitation(ctx context.Context, a store.InvitationAcceptan
 	if err != nil {
 		return none, err
 	}
-	// Until the insert is sent, every failure gives the claim back.
+	// Until the insert is sent, every failure gives the claim back, unless an
+	// earlier user may exist.
 	earlier, err := s.closeForEarlierUser(ctx, before, token)
 	if err == nil {
 		return store.InvitationOutcome{RecoveredUserID: earlier}, domain.ErrConflict
 	}
 	if !errors.Is(err, domain.ErrNotFound) {
-		s.releaseClaim(ctx, a, before, token)
+		s.releaseClaim(ctx, a, before, token, false)
 		return none, err
 	}
 	user, out, err := s.invitedUser(ctx, a, roleIDs, groupIDs)
 	if err != nil {
-		s.releaseClaim(ctx, a, before, token)
+		s.releaseClaim(ctx, a, before, token, true)
 		return none, err
 	}
 	_, err = s.users.InsertOne(ctx, user)
@@ -300,7 +317,7 @@ func (s *Store) AcceptInvitation(ctx context.Context, a store.InvitationAcceptan
 		if err == nil {
 			return store.InvitationOutcome{RecoveredUserID: earlier}, domain.ErrConflict
 		}
-		s.releaseClaim(ctx, a, before, token)
+		s.releaseClaim(ctx, a, before, token, errors.Is(err, domain.ErrNotFound))
 		if errors.Is(err, domain.ErrNotFound) {
 			err = domain.ErrConflict
 		}
@@ -382,25 +399,35 @@ func (s *Store) invitedUser(ctx context.Context, a store.InvitationAcceptance, r
 	return raw, out, err
 }
 
-// releaseClaim gives a claim back whose user was certainly not inserted, so that
-// the next acceptance need not wait. If this fails, the claim runs out.
+// releaseClaim ends an acceptance whose user was certainly not inserted, so that
+// the next call need not wait. If this fails, the claim runs out by itself.
 //
-// It also takes the user's ID out of claimed_user_ids. Otherwise, if the insert
+// The claim is dropped only if it is known that no earlier claim has a user
+// (noEarlier). Otherwise it is made to run out at once: the next call then
+// settles it, as after a crash.
+//
+// In both cases the user's ID leaves claimed_user_ids. Otherwise, if the insert
 // failed because someone else has that ID, they would be taken for the user of
 // this invitation.
-func (s *Store) releaseClaim(ctx context.Context, a store.InvitationAcceptance, before *claimedInvitationDoc, token string) {
+func (s *Store) releaseClaim(ctx context.Context, a store.InvitationAcceptance, before *claimedInvitationDoc, token string, noEarlier bool) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultTimeout)
 	defer cancel()
-	change := bson.D{dropClaim()}
+	change := set(eq("claim_until", a.At))
+	if noEarlier {
+		change = bson.D{dropClaim()}
+	}
 	if !slices.Contains(before.ClaimedUserIDs, a.User.ID) {
 		change = append(change, eq("$pull", bson.D{eq("claimed_user_ids", a.User.ID)}))
 	}
 	_ = update(ctx, s.invitations, append(owned(a.User.TenantID, a.InvitationID), eq("claim_token", token)), change)
 }
 
+var errInvitationGone = errors.New("mongodb: the invitation was deleted while it was being accepted; its user was kept")
+
 // withdrawUser ends an acceptance that inserted its user but had lost its claim.
 // It returns nil if somebody has closed the invitation as accepted with that
-// user, and otherwise removes the user and returns domain.ErrNotFound.
+// user, and otherwise removes the user and returns domain.ErrNotFound. If the
+// invitation is gone, it returns another error and leaves the user alone.
 //
 // Somebody can be about to close the invitation with this user. So the user's
 // ID is taken out of claimed_user_ids first, which closeAsAccepted checks: of
@@ -413,13 +440,16 @@ func (s *Store) withdrawUser(ctx context.Context, a store.InvitationAcceptance) 
 	err := update(ctx, s.invitations, append(owned(tenantID, a.InvitationID), eq("$nor", bson.A{accepted})),
 		bson.D{eq("$pull", bson.D{eq("claimed_user_ids", userID)})})
 	if errors.Is(err, domain.ErrNotFound) {
-		// It is accepted with this user, or gone.
+		// It is accepted with this user, or it was purged. In that case nobody
+		// can tell whether it had been accepted, long ago, with this user, who
+		// may have used the account since. So they stay.
 		err = exists(ctx, newestData(s.invitations), owned(tenantID, a.InvitationID))
-		if err == nil {
-			return nil
+		if errors.Is(err, domain.ErrNotFound) {
+			return errInvitationGone
 		}
+		return err
 	}
-	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+	if err != nil {
 		return err
 	}
 	// The person may have signed in already, so the sessions must go too.
@@ -429,20 +459,21 @@ func (s *Store) withdrawUser(ctx context.Context, a store.InvitationAcceptance) 
 	return domain.ErrNotFound
 }
 
-// PurgeInvitations settles the claims that have run out first, so that an
-// invitation whose user exists is closed as accepted. It leaves alone what is
-// being accepted; the next purge takes care of that.
+// PurgeInvitations first settles every pending invitation that had a claim, so that
+// one whose user exists is closed as accepted. It leaves alone what is being
+// accepted; the next purge takes care of that.
 func (s *Store) PurgeInvitations(ctx context.Context, now time.Time) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, maintenanceTimeout)
 	defer cancel()
 	due := bson.D{eq("$lte", now)}
 	stopped, err := findAll[claimedInvitationDoc](ctx, s.invitations,
-		bson.D{eq("status", domain.InvitationPending), eq("claim_until", due)})
+		bson.D{eq("status", domain.InvitationPending), eq("$or", bson.A{bson.D{eq("claim_until", due)},
+			bson.D{eq("claim_token", nil), eq("claimed_user_ids.0", bson.D{eq("$exists", true)})}})})
 	if err != nil {
 		return 0, err
 	}
 	for i := range stopped {
-		if err := s.settleClaim(ctx, &stopped[i]); err != nil {
+		if _, err := s.settle(ctx, &stopped[i]); err != nil {
 			return 0, err
 		}
 	}
