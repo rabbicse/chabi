@@ -3,6 +3,7 @@ package graphqlapi_test
 import (
 	"context"
 	"fmt"
+	"maps"
 	"testing"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
@@ -225,5 +226,97 @@ func TestCreateGroupTakesNoIdempotencyKey(t *testing.T) {
 	}
 	if l := h.ok(h.gql(adminKey, listGroups, M{"t": tid})); l.num("groups.total") != 0 {
 		t.Fatalf("a refused create made a group: %s", l.Raw)
+	}
+}
+
+// Every group field works for an administrator of the tenant, not only for the
+// root key, and each change is recorded with who made it and from where: also
+// the one that makes an administrator through a group.
+func TestTenantAdministratorManagesGroups(t *testing.T) {
+	h := newHarness(t, nil)
+	tid, client := h.tenant("acme")
+	ada, adaToken, _ := h.user(client, "ada@example.com")
+	bob, bobToken, _ := h.user(client, "bob@example.com")
+	h.makeAdmin(tid, ada)
+	as := func(token, q string, kv M) result {
+		t.Helper()
+		v := M{"t": tid}
+		maps.Copy(v, kv)
+		return h.gql(token, q, v)
+	}
+	// The permission makes an administrator, whatever the role is called.
+	rid := h.ok(as(adaToken, `mutation($t: ID!) { createRole(tenantId: $t, name: "operator", permissions: ["chabi:admin"]) { id } }`, nil)).str("createRole.id")
+
+	gid := h.ok(as(adaToken, createGroup, M{"n": "operators"})).str("createGroup.id")
+	h.ok(as(adaToken, updateGroup, M{"g": gid, "d": "On call"}))
+	h.fails(as(bobToken, listGroups, nil), "forbidden")
+	h.ok(as(adaToken, assignGroupRole, M{"g": gid, "r": rid}))
+	h.ok(as(adaToken, addGroupMember, M{"g": gid, "u": bob}))
+
+	// Read by Ada, and by Bob, who is an administrator only through the group.
+	for who, token := range map[string]string{"ada": adaToken, "bob": bobToken} {
+		for path, r := range map[string]result{
+			"groups.items.0.id": as(token, listGroups, nil), "group.id": as(token, getGroup, M{"g": gid}), "userGroups.0.id": as(token, userGroups, M{"u": bob}),
+		} {
+			if h.ok(r).str(path) != gid {
+				t.Errorf("%s: %s: %s", who, path, r.Raw)
+			}
+		}
+		if r := h.ok(as(token, groupRoles, M{"g": gid})); r.str("groupRoles.0.id") != rid {
+			t.Errorf("%s: %s", who, r.Raw)
+		}
+		if r := h.ok(as(token, groupMembers, M{"g": gid})); r.str("groupMembers.items.0.id") != bob {
+			t.Errorf("%s: %s", who, r.Raw)
+		}
+	}
+
+	h.ok(as(adaToken, removeGroupMember, M{"g": gid, "u": bob}))
+	h.fails(as(bobToken, listGroups, nil), "forbidden")
+	h.ok(as(adaToken, unassignGroupRole, M{"g": gid, "r": rid}))
+	h.ok(as(adaToken, deleteGroup, M{"g": gid}))
+
+	for _, c := range []struct {
+		event       string
+		grantsAdmin any
+		key, value  string
+	}{
+		{"group.created", nil, "name", "operators"},
+		{"group.updated", nil, "name", "operators"},
+		{"group.role.assigned", "true", "role_id", rid},
+		{"group.member.added", "true", "user_id", bob},
+		{"group.member.removed", nil, "user_id", bob},
+		{"group.role.unassigned", nil, "role_id", rid},
+		{"group.deleted", nil, "name", "operators"},
+	} {
+		r := h.ok(as(adaToken, `query($t: ID!, $type: String) { auditEvents(tenantId: $t, type: $type) { total items { actorType actorId ip targetId metadata } } }`, M{"type": c.event}))
+		const at = "auditEvents.items.0."
+		if r.num("auditEvents.total") != 1 || r.at(at+"actorType") != "user" || r.at(at+"actorId") != ada || r.at(at+"ip") != "127.0.0.1" || r.at(at+"targetId") != gid {
+			t.Errorf("%s: want one event on the group by Ada from 127.0.0.1: %s", c.event, r.Raw)
+			continue
+		}
+		md, _ := r.at(at + "metadata").(M)
+		if md["grants_admin"] != c.grantsAdmin || md[c.key] != c.value {
+			t.Errorf("%s: metadata %v", c.event, md)
+		}
+	}
+}
+
+// An explicit null keeps the value, as an argument left out does, in
+// updateGroup as in updateRole.
+func TestUpdateGroupNullKeepsTheValue(t *testing.T) {
+	h := newHarness(t, nil)
+	tid, _ := h.tenant("acme")
+	const fields = `(tenantId: $t, id: $id, name: $n, description: $d) { name description }`
+	for _, kind := range []string{"Group", "Role"} {
+		id := h.ok(h.gql(adminKey, `mutation($t: ID!) { create`+kind+`(tenantId: $t, name: "one", description: "First") { id } }`, M{"t": tid})).str("create" + kind + ".id")
+		q := `mutation($t: ID!, $id: ID!, $n: String, $d: String) { update` + kind + fields + ` }`
+		for _, c := range []struct{ name, description, wantName, wantDescription any }{
+			{nil, nil, "one", "First"}, {"two", nil, "two", "First"}, {nil, "Second", "two", "Second"}, {nil, "", "two", ""},
+		} {
+			r := h.ok(h.gql(adminKey, q, M{"t": tid, "id": id, "n": c.name, "d": c.description}))
+			if r.at("update"+kind+".name") != c.wantName || r.at("update"+kind+".description") != c.wantDescription {
+				t.Errorf("update%s(name: %v, description: %v): %s", kind, c.name, c.description, r.Raw)
+			}
+		}
 	}
 }

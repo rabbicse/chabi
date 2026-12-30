@@ -158,7 +158,7 @@ type Query {
 
   "New, not independently reviewed. The tenant's groups, newest first."
   groups(tenantId: ID!, limit: Int, offset: Int, cursor: String): GroupConnection
-  "New, not independently reviewed."
+  "New, not independently reviewed. One group, without its roles and members: those are in groupRoles and groupMembers."
   group(tenantId: ID!, id: ID!): Group
   "New, not independently reviewed. The roles every member of the group has, sorted by name. At most 50."
   groupRoles(tenantId: ID!, groupId: ID!): [Role!]
@@ -819,37 +819,57 @@ type Mutation {
   # ---- groups (new, not independently reviewed) ----
 
   """
-  New, not independently reviewed. The name is unique in the tenant
-  (name_taken). There is no idempotencyKey: a retry of a create that worked
-  fails with name_taken. A tenant has at most 500 groups (group_limit_reached).
+  New, not independently reviewed. Creates a group without roles or members.
+  The name is unique in the tenant (name_taken). A tenant has at most 500
+  groups (group_limit_reached). There is no idempotencyKey: a retry of a create
+  that worked makes no second group but fails, with name_taken, or with
+  group_limit_reached if the tenant now has 500 groups.
   """
   createGroup(tenantId: ID!, name: String!, description: String): Group
 
-  "New, not independently reviewed. Omitted fields keep their value."
+  """
+  New, not independently reviewed. Arguments that are omitted or null keep
+  their value; an empty description clears it. Roles and members do not change.
+  """
   updateGroup(tenantId: ID!, id: ID!, name: String, description: String, ifMatch: String): Group
 
-  "New, not independently reviewed. Its members lose the roles they had only through it. Returns true."
+  """
+  New, not independently reviewed. Its members lose the roles they had only
+  through it; the users and the roles themselves stay. Returns true.
+  """
   deleteGroup(tenantId: ID!, id: ID!): Boolean
 
   """
   New, not independently reviewed. Gives every member of the group a role of
-  the tenant, whatever it permits: chabi-admin makes all of them
-  administrators. A group has at most 50 roles (group_role_limit_reached).
+  the tenant, now and when they join later. If the role holds the permission
+  chabi:admin, whatever the role is called, every member is an administrator of
+  the tenant. A group has at most 50 roles (group_role_limit_reached).
   Repeating it succeeds. Returns true.
   """
   assignGroupRole(tenantId: ID!, groupId: ID!, roleId: ID!): Boolean
 
-  "New, not independently reviewed. Returns true."
+  """
+  New, not independently reviewed. Takes a role from the group. Members lose it
+  unless they also have it directly or through another group. Fails with
+  not_found if the group does not have the role, so also when repeated.
+  Returns true.
+  """
   unassignGroupRole(tenantId: ID!, groupId: ID!, roleId: ID!): Boolean
 
   """
-  New, not independently reviewed. Gives the user every role of the group. A
-  user is in at most 50 groups (user_group_limit_reached). Repeating it
-  succeeds. Returns true.
+  New, not independently reviewed. Gives the user every role of the group. If
+  one of them holds the permission chabi:admin, whatever the role is called,
+  the user is an administrator of the tenant. A user is in at most 50 groups
+  (user_group_limit_reached). Repeating it succeeds. Returns true.
   """
   addGroupMember(tenantId: ID!, groupId: ID!, userId: ID!): Boolean
 
-  "New, not independently reviewed. Returns true."
+  """
+  New, not independently reviewed. Takes a user out of the group. The user
+  loses its roles, except those they also have directly or through another
+  group. Fails with not_found if the user is not in the group, so also when
+  repeated. Returns true.
+  """
   removeGroupMember(tenantId: ID!, groupId: ID!, userId: ID!): Boolean
 
   "Revokes any session of the tenant. Returns true."
