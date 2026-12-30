@@ -640,13 +640,15 @@ class ClientTest(unittest.TestCase):
             tokens = client.login(EMAIL, PASSWORD)
             client.register("new@example.com", PASSWORD)
             client.profile(tokens.access_token)
+            client.update_profile(tokens.access_token, name="Ada")
+            client.sign_up_fields()
             client.logout(str(client.refresh(str(tokens.refresh_token)).refresh_token))
             client.sign_in_with_pkce(REDIRECT, email=EMAIL, password=PASSWORD)
             with self.assertRaises(ChabiApiError):
                 client.login_mfa("none", "000000")
             with self.assertRaises(ChabiApiError):
                 client.begin_mfa_enrollment("none")
-            used = {(request["method"], request["path"]) for request in fake.requests}
+            used = {(request["method"], request["path"].split("?")[0]) for request in fake.requests}
         # Those of groups are in tests/test_groups.py.
         self.assertEqual(used, {route for route in _ops.ROUTES if "/tenants/" not in route[1]})
         self.assertEqual(len(_ops.ROUTES), len(set(_ops.ROUTES)))

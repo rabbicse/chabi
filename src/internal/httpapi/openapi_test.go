@@ -2,6 +2,7 @@ package httpapi_test
 
 import (
 	"reflect"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -146,6 +147,52 @@ func TestOpenAPIDescribesGroups(t *testing.T) {
 		}
 		if !strings.Contains(specBlock(t, "      operationId: "+op, "    "), `"409": { $ref: "#/components/responses/GroupConflict" }`) {
 			t.Errorf("%s does not answer GroupConflict", op)
+		}
+	}
+}
+
+// TestOpenAPIDescribesUserFields checks the members of a field, of the input and
+// of what a sign-up form gets against the types in use, and that the two codes
+// are listed where they are answered.
+func TestOpenAPIDescribesUserFields(t *testing.T) {
+	_, schemas, _ := strings.Cut(string(api.OpenAPI), "\n  schemas:\n") // there is a response UserField too
+	schema := func(name string) string {
+		_, block, _ := strings.Cut(schemas, "\n    "+name+":\n")
+		if end := regexp.MustCompile(`(?m)^ {4}\S`).FindStringIndex(block); end != nil {
+			block = block[:end[0]]
+		}
+		return block
+	}
+	create := specBlock(t, "      operationId: createUserField", "      responses")
+	for name, typ := range map[string]reflect.Type{
+		"UserField": reflect.TypeFor[domain.UserField](), "UserFieldInput": reflect.TypeFor[service.UserFieldInput](),
+		"SignUpField": reflect.TypeFor[service.SignUpField](),
+	} {
+		var want, got []string
+		for i := range typ.NumField() {
+			member, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
+			if name == "UserFieldInput" && (member == "name" || member == "type") { // of a create only
+				if !strings.Contains(create, "\n                    "+member+":") {
+					t.Errorf("createUserField does not have %s", member)
+				}
+				continue
+			}
+			want = append(want, member)
+		}
+		for _, m := range regexp.MustCompile(`(?m)^ {8}(\w+):`).FindAllStringSubmatch(schema(name), -1) {
+			got = append(got, m[1])
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s has %v, want %v", name, got, want)
+		}
+	}
+	conflict := specBlock(t, "    UserFieldConflict:", "    ")
+	for op, err := range map[string]*domain.Error{"createUserField": domain.ErrUserFieldLimitReached, "updateUserField": domain.ErrUserFieldInToken} {
+		if !strings.Contains(conflict, "`"+err.Code+"`") {
+			t.Errorf("UserFieldConflict does not list %s", err.Code)
+		}
+		if !strings.Contains(specBlock(t, "      operationId: "+op, "    "), `"409": { $ref: "#/components/responses/UserFieldConflict" }`) {
+			t.Errorf("%s does not answer UserFieldConflict", op)
 		}
 	}
 }

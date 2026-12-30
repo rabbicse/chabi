@@ -29,6 +29,7 @@ const REQUIRED = [
   "live: twenty concurrent callers cause one refresh and the session survives",
   "live: the MFA step with a recovery code",
   "live: the set-up of MFA that a tenant requires",
+  "live: user fields",
 ];
 
 function stop(...lines) {

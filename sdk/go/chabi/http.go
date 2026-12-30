@@ -344,13 +344,13 @@ func (t *transport) call(ctx context.Context, r request) (json.RawMessage, error
 		return nil, err
 	}
 
-	whole, secrets := r.form != nil, secretsIn(r, body)
-	label := labelOf(r, secrets)
+	whole, sent := r.form != nil, secretsIn(r, body)
+	label := labelOf(r, sent.all())
 
 	// An application's own transport may not look at the context, and must not hold the caller:
 	// a Session would be stuck. What it brings after that is dropped, unless givenUp takes it.
 	broken := unavailable(CodeUnavailable, label+": the HTTP client panicked", errPanicked)
-	ended := apart(broken, func() (json.RawMessage, error) { return t.send(ctx, req, label, whole, secrets) })
+	ended := apart(broken, func() (json.RawMessage, error) { return t.send(ctx, req, label, whole, sent) })
 	select {
 	case o := <-ended:
 		return o.value, o.err
@@ -418,7 +418,7 @@ func apart[T any](broken error, do func() (T, error)) <-chan outcome[T] {
 
 // send sends the request of a call and reads the answer. ctx is the caller's, without the
 // time limit of the call, which req has.
-func (t *transport) send(ctx context.Context, req *http.Request, label string, whole bool, secrets []string) (json.RawMessage, error) {
+func (t *transport) send(ctx context.Context, req *http.Request, label string, whole bool, sent secrets) (json.RawMessage, error) {
 	res, err := t.client.Do(req)
 	if err != nil {
 		return nil, unavailable(CodeUnavailable, label+": no answer", causeOf(ctx, err))
@@ -432,13 +432,15 @@ func (t *transport) send(ctx context.Context, req *http.Request, label string, w
 	if err != nil {
 		return nil, unavailable(CodeUnavailable, label+": the answer did not arrive in full", causeOf(ctx, err))
 	}
-	return readAnswer(label, res, text, whole, secrets)
+	return readAnswer(label, res, text, whole, sent)
 }
 
 // readAnswer reads the text of an answer that is not a redirect. With whole, a good answer
 // is returned as it is and not taken out of the envelope. No error quotes one of the
 // secrets, which are what the request sent.
-func readAnswer(label string, res *http.Response, text []byte, whole bool, secrets []string) (json.RawMessage, error) {
+func readAnswer(label string, res *http.Response, text []byte, whole bool, sent secrets) (json.RawMessage, error) {
+	secrets := sent.all()
+	long := longOnes(secrets)
 	status := res.StatusCode
 	ok := status >= 200 && status < 300
 	// What the answer said is not repeated: it is not known to be Chabi's.
@@ -452,13 +454,13 @@ func readAnswer(label string, res *http.Response, text []byte, whole bool, secre
 		}
 		return shorten(said)
 	}
+	// A short value of the body, such as a small number, is in many an ID by chance.
 	requestID := func(said string) string {
-		if quotes(said, secrets) {
+		if quotes(said, sent.kept) || quotes(said, long) || isOneOf(said, sent.inBody) {
 			return ""
 		}
 		return shorten(said)
 	}
-	long := longOnes(secrets)
 	isCode := func(code string) bool { return isCode(code) && !slices.Contains(secrets, code) && !quotes(code, long) }
 	failure := func(code, message string, details map[string]string) *Error {
 		e := apiError(status, code, message, details)
@@ -558,23 +560,30 @@ func shorten(text string) string {
 }
 
 // publicMembers are the members of a request that an error may show. The value of every
-// other one counts as a secret, also of one that this SDK does not know.
+// other one counts as a secret, also of one that this SDK does not know. Inside "fields" none is public.
 var publicMembers = map[string]bool{
 	"client_id": true, "email": true, "name": true, "redirect_uri": true, "scope": true, "grant_type": true, "response_type": true,
 	"code_challenge": true, "code_challenge_method": true,
 	"description": true, "limit": true, "offset": true,
 }
 
-// secretsIn are the values a request sent that no error may show: the credentials of its
-// Authorization header, together and the password of Basic alone, and what its body and
-// its query have in members that are not public.
-func secretsIn(r request, body []byte) []string {
-	var secrets []string
-	add := func(value string) {
+// secrets are the values a request sent that no error may show. kept are those that the application
+// or the user is known by, and those of the query; inBody are the others of the body.
+type secrets struct{ kept, inBody []string }
+
+func (s secrets) all() []string { return slices.Concat(s.kept, s.inBody) }
+
+// secretsIn finds the secrets of a request: the credentials of its Authorization header, together
+// and the password of Basic alone, and what its body and its query have in members that are not
+// public.
+func secretsIn(r request, body []byte) secrets {
+	var sent secrets
+	addTo := func(list *[]string, value string) {
 		if value != "" {
-			secrets = append(secrets, value)
+			*list = append(*list, value)
 		}
 	}
+	add := func(value string) { addTo(&sent.kept, value) }
 	scheme, credentials, found := strings.Cut(r.authorization, " ")
 	if !found {
 		credentials = scheme
@@ -587,10 +596,18 @@ func secretsIn(r request, body []byte) []string {
 			add(password)
 		}
 	}
+	// listFor says where the value of a member goes that is in a body, or in a member of one, whose
+	// values go to list: a client secret can be there too.
+	listFor := func(name string, list *[]string) *[]string {
+		if isClientSecret(name) {
+			return &sent.kept
+		}
+		return list
+	}
 	for name, list := range r.form {
 		if !publicMembers[name] {
 			for _, value := range list {
-				add(value)
+				addTo(listFor(name, &sent.inBody), value)
 			}
 		}
 	}
@@ -619,29 +636,39 @@ func secretsIn(r request, body []byte) []string {
 			}
 		}
 	}
-	var walk func(v any)
-	walk = func(v any) {
+	// all is set inside "fields": there the names are the tenant's own, also when one is that of a
+	// public member, and a boolean is a value too.
+	var walk func(v any, all bool, list *[]string)
+	walk = func(v any, all bool, list *[]string) {
 		switch v := v.(type) {
 		case string:
-			add(v)
+			addTo(list, v)
 		case json.Number:
-			add(v.String())
+			addTo(list, v.String())
+		case bool:
+			if all {
+				addTo(list, strconv.FormatBool(v))
+			}
 		case []any:
 			for _, member := range v {
-				walk(member)
+				walk(member, all, list)
 			}
 		case map[string]any:
 			for name, member := range v {
-				if !publicMembers[name] {
-					walk(member)
+				switch {
+				case all:
+					walk(member, true, list)
+				case !publicMembers[name]:
+					// Chabi reads its members in any letter case.
+					walk(member, strings.EqualFold(name, "fields"), listFor(name, list))
 				}
 			}
 		}
 	}
 	if r.json != nil {
-		walk(decodeAny(body))
+		walk(decodeAny(body), false, &sent.inBody)
 	}
-	return secrets
+	return sent
 }
 
 var anyEscape = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
@@ -651,7 +678,14 @@ var anyEscape = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
 //
 // Programs do not agree on what they percent-encode, so the text is decoded, as a path and as
 // a form, and not the secret encoded.
-func quotes(text string, secrets []string) bool {
+func quotes(text string, secrets []string) bool { return hasAny(text, secrets, strings.Contains) }
+
+// isOneOf reports whether a text is one of the secrets, written in any of the ways that quotes knows.
+func isOneOf(text string, secrets []string) bool {
+	return hasAny(text, secrets, func(text, secret string) bool { return text == secret })
+}
+
+func hasAny(text string, secrets []string, match func(text, secret string) bool) bool {
 	texts := []string{strings.ToLower(text)}
 	for _, encoded := range []string{text, strings.ReplaceAll(text, "+", " ")} {
 		decoded := strings.ToLower(anyEscape.ReplaceAllStringFunc(encoded, unescape))
@@ -662,7 +696,7 @@ func quotes(text string, secrets []string) bool {
 	for _, secret := range secrets {
 		for _, spelling := range spellings(secret) {
 			spelling = strings.ToLower(spelling)
-			if slices.ContainsFunc(texts, func(text string) bool { return strings.Contains(text, spelling) }) {
+			if slices.ContainsFunc(texts, func(text string) bool { return match(text, spelling) }) {
 				return true
 			}
 		}

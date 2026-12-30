@@ -54,6 +54,12 @@ service AuthService {
   // closed sign-up (sign_up, see TenantPolicy).
   rpc Register(RegisterRequest) returns (RegisterResponse);
 
+  // ListSignUpFields lists the user fields that users of the application's
+  // tenant fill in themselves (edit "user"), oldest first, for a sign-up form.
+  // Use the application's credentials as for Register. The list is the same
+  // while the tenant has closed sign-up.
+  rpc ListSignUpFields(ListSignUpFieldsRequest) returns (ListSignUpFieldsResponse);
+
   // Login checks an email and password and opens a session.
   //
   // A wrong email and a wrong password give the same answer
@@ -288,10 +294,42 @@ message RegisterRequest {
   string password = 4;
   // Display name; optional.
   string name = 5;
+  // Values of the tenant's user fields, by name; only the fields whose edit is
+  // "user" can be set. One with required_at_sign_up needs a value (see
+  // ListSignUpFields). See FieldValue.
+  map<string, FieldValue> fields = 6;
 }
 
 message RegisterResponse {
   User user = 1;
+}
+
+message ListSignUpFieldsRequest {
+  // Application credentials, unless sent as Basic authorization metadata.
+  string client_id = 1;
+  string client_secret = 2;
+}
+
+message ListSignUpFieldsResponse {
+  repeated SignUpField fields = 1;
+}
+
+// SignUpField is what a sign-up form needs to know about a user field.
+message SignUpField {
+  // The key in the fields of RegisterRequest and StartOPAQUERegisterRequest.
+  string name = 1;
+  // The text to show next to the input.
+  string label = 2;
+  // "string", "integer" or "boolean".
+  string type = 3;
+  // The only values a string can have. Empty means any text.
+  repeated string options = 4;
+  // The most characters a string can have; 0 for the other types.
+  int32 max_length = 5;
+  // Whether Register and StartOPAQUERegister need a value. A sign-in with a
+  // provider such as Google, which can also create an account, does not ask for
+  // one.
+  bool required_at_sign_up = 6;
 }
 
 message LoginRequest {
@@ -467,6 +505,8 @@ message StartOPAQUERegisterRequest {
   string name = 4;
   // The client's first registration message. The OPAQUE message, as bytes.
   bytes registration_request = 5;
+  // As in RegisterRequest. The values are checked here, not at the finish.
+  map<string, FieldValue> fields = 6;
 }
 
 // Experimental, off by default, not independently reviewed; NOT_FOUND unless

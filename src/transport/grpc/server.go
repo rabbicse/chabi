@@ -80,6 +80,7 @@ func newServer(d server.Deps) (*grpc.Server, *health.Server) {
 	chabipb.RegisterApplicationServiceServer(srv, a)
 	chabipb.RegisterUserServiceServer(srv, a)
 	chabipb.RegisterRoleServiceServer(srv, a)
+	chabipb.RegisterUserFieldServiceServer(srv, a)
 	chabipb.RegisterGroupServiceServer(srv, a)
 	chabipb.RegisterSessionServiceServer(srv, a)
 	chabipb.RegisterDeviceServiceServer(srv, a)

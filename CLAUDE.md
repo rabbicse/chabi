@@ -89,6 +89,12 @@ server settings, so never point them at a server that anything else uses.
   cannot be changed and is stored on each link. A password reset removes every link and passkey
   (`removeForReset`). Tests never call the real providers. Docs and comments must not claim OpenID
   Connect certification or conformance for it.
+- **Groups** (new, not independently reviewed) give their roles to their members, over all three
+  transports; they do not nest. **Decide rights only from `ListEffectiveUserRoles`** (direct and
+  group roles), as `rolesOf` does; `ListUserRoles` has the direct ones only. The limits
+  (`domain.MaxGroupsPerTenant` and its siblings) are held in each store, not in the service. In
+  MongoDB a user's groups and a group's roles are arrays in their documents: change them only with
+  `$push` and `$pull`. Group names go in no token.
 - **Webhooks** (new, not independently reviewed; off unless `CHABI_WEBHOOK_KEY` is set) post
   audit events to registered endpoints. With them on, an audit event is stored together with a row
   in an outbox (`appendAudit`; two writes on MongoDB). `internal/server`'s `webhookLoop` runs two loops
@@ -103,7 +109,7 @@ server settings, so never point them at a server that anything else uses.
   server-wide, for the root key only: `access.Gate.WebhookAdmin` decides it.
 - **Shared cache** (`internal/store/cached`, Redis in `cache/redis`) caches only
   applications and tenants, sealed with `CHABI_REDIS_SECRET`. Cached records are JSON with
-  versioned kinds (`application:5`, `tenant:5`): bump the version when those structs gain
+  versioned kinds (`application:6`, `tenant:5`): bump the version when those structs gain
   fields, and never use `json:"-"` on a field that must survive the cache.
 - **Errors** reach clients only as `*domain.Error` codes, identical across transports
   (REST `error.code`, GraphQL `extensions.code`, gRPC `ErrorInfo` reason); anything else is

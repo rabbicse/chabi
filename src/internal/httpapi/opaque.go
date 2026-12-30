@@ -132,6 +132,7 @@ func (a *API) opaqueSignUpStart(w http.ResponseWriter, r *http.Request) error {
 		Email               string `json:"email"`
 		Name                string `json:"name"`
 		RegistrationRequest string `json:"registration_request"`
+		userFieldValues
 	}
 	if err := decode(w, r, &req); err != nil {
 		return err
@@ -144,7 +145,7 @@ func (a *API) opaqueSignUpStart(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	reg, err := a.svc.OPAQUESignUpStart(r.Context(), app, service.OPAQUESignUpInput{Email: req.Email, Name: req.Name}, request, metaFrom(r))
+	reg, err := a.svc.OPAQUESignUpStart(r.Context(), app, service.OPAQUESignUpInput{Email: req.Email, Name: req.Name, Fields: req.Fields}, request, metaFrom(r))
 	if err != nil {
 		return err
 	}

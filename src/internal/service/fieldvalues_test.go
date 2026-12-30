@@ -639,6 +639,23 @@ func TestRecreatedFieldStartsEmpty(t *testing.T) {
 	w.wantStored("with a new value", u.ID, map[string]string{team.ID: `"new"`})
 }
 
+// TestDeletedValueGoesWithAnUpdate pins what docs/user-fields.md tells an operator
+// who has to remove the values of a deleted field: an administrator's update that
+// changes nothing does it, and a sign-in or a new password does not.
+func TestDeletedValueGoesWithAnUpdate(t *testing.T) {
+	w := newWorld(t, nil)
+	u := w.register("ada@example.com")
+	f := w.field("team", "string", userEditable)
+	must(t, w.userSets(u, sent("team", `"old"`)))
+	must(t, w.Svc.DeleteUserField(ctx, w.tenant.ID, f.ID, meta))
+	w.login(u.Email)
+	must(t, w.Svc.ChangePassword(ctx, w.self(u), password, "another long password", meta))
+	w.wantStored("after a sign-in and a new password", u.ID, map[string]string{f.ID: `"old"`})
+	_, err := w.Svc.UpdateUser(ctx, w.tenant.ID, u.ID, service.UserInput{}, meta)
+	must(t, err)
+	w.wantStored("after an update that changes nothing", u.ID, map[string]string{})
+}
+
 func TestProfileUpdateNeedsSomething(t *testing.T) {
 	w := newWorld(t, nil)
 	u := w.register("ada@example.com")

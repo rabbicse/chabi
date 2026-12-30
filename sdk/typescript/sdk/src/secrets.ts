@@ -37,6 +37,12 @@ export interface RequestSecrets {
    * in any letter case. A part of a secret is not noticed.
    */
   quotedIn(text: string): boolean;
+  /**
+   * Whether a request ID has one of them in it. One of the body that is under 16 bytes counts only
+   * when it is the whole ID: the values of user fields can be as short as "3", which many a good
+   * ID has in it. Those of the header and of the query count as in `quotedIn`.
+   */
+  inRequestId(id: string): boolean;
   /** Whether the error code of an answer can be one. Codes are printed, so text that is none, such as a request that came back, is not taken for one. */
   allowCode(code: string): boolean;
   /** Whether a path has one of them in it, such as a token that was given in place of an ID. */
@@ -48,17 +54,20 @@ export interface RequestSecrets {
  * password of Basic alone, and what its body and its query have in members that are not public.
  */
 export function secretsOf(sent: Sent): RequestSecrets {
-  const all = [
-    ...inAuthorization(sent.authorization ?? ""),
-    ...inQuery(sent.query),
+  const some = (secrets: string[]) => secrets.filter((secret) => secret !== "");
+  const outside = some([...inAuthorization(sent.authorization ?? ""), ...inQuery(sent.query)]);
+  const body = some([
     ...Object.entries(sent.form ?? {}).flatMap(([name, value]) => (PUBLIC.has(name) ? [] : [String(value)])),
     ...(sent.json === undefined ? [] : inJson(sent.json)),
-  ].filter((secret) => secret !== "");
+  ]);
+  const all = [...outside, ...body];
   // A short one, such as a password, may well be a part of a good code or path, and is
   // compared with the whole of it.
-  const long = all.filter((secret) => new TextEncoder().encode(secret).byteLength >= LONG_BYTES);
+  const isLong = (secret: string) => new TextEncoder().encode(secret).byteLength >= LONG_BYTES;
+  const long = all.filter(isLong);
   return {
     quotedIn: (text) => quotes(text, all),
+    inRequestId: (id) => quotes(id, [...outside, ...body.filter(isLong)]) || quotes(id, body, true),
     allowCode: (code) => /^[0-9A-Za-z_.-]{1,64}$/.test(code) && !all.includes(code) && !quotes(code, long),
     inPath: (path) => quotes(path, long) || path.split("/").some((segment) => all.includes(decoded(segment))),
   };
@@ -101,32 +110,39 @@ function inQuery(query: string): string[] {
 }
 
 function inJson(text: string): string[] {
-  let left: unknown[];
+  // Each value with whether it is a part of `fields`: those are what the application stores
+  // about its users, and a field can have the name of a public member. Go matches the names of
+  // members without regard to case (see namesClientSecret), so "Fields" works too.
+  let left: [value: unknown, ofFields: boolean][];
   try {
-    left = [JSON.parse(text)];
+    left = [[JSON.parse(text), false]];
   } catch {
     return [text];
   }
   const found: string[] = [];
   // Not a function that calls itself: a body can be nested deeply.
-  while (left.length > 0) {
-    const value = left.pop();
+  for (let next = left.pop(); next !== undefined; next = left.pop()) {
+    const [value, ofFields] = next;
     if (typeof value === "string") found.push(value);
-    else if (typeof value === "number") found.push(String(value));
-    else if (Array.isArray(value)) for (const member of value) left.push(member);
+    else if (typeof value === "number" || (ofFields && typeof value === "boolean")) found.push(String(value));
+    else if (Array.isArray(value)) for (const member of value) left.push([member, ofFields]);
     else if (typeof value === "object" && value !== null) {
-      for (const [name, member] of Object.entries(value)) if (!PUBLIC.has(name)) left.push(member);
+      for (const [name, member] of Object.entries(value)) {
+        if (ofFields || !PUBLIC.has(name)) left.push([member, ofFields || name.toUpperCase() === "FIELDS"]);
+      }
     }
   }
   return found;
 }
 
-function quotes(text: string, secrets: readonly string[]): boolean {
+/** Whether a text has one of the secrets in it or, with `whole`, is one of them. */
+function quotes(text: string, secrets: readonly string[], whole = false): boolean {
   // Programs do not agree on what they percent-encode, so the text is decoded, as a path and as
   // a form, and not the secret encoded.
   const said = [text, decoded(text), decoded(text.replaceAll("+", " "))];
   const texts = [...new Set([...said, ...said.map((one) => one.toLowerCase())])];
-  return secrets.some((secret) => spellings(secret).some((one) => texts.some((t) => t.includes(one) || t.includes(one.toLowerCase()))));
+  const has = (t: string, one: string) => (whole ? t === one : t.includes(one));
+  return secrets.some((secret) => spellings(secret).some((one) => texts.some((t) => has(t, one) || has(t, one.toLowerCase()))));
 }
 
 /**

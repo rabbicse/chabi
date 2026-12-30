@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
@@ -254,6 +255,39 @@ func TestNothingIsClaimedWithoutAFreeSlot(t *testing.T) {
 	}
 }
 
+// A slot that becomes free goes to the tenant with the fewest sends in flight,
+// not to the one whose delivery is the oldest: a tenant that comes last does not
+// wait behind those whose receivers hang.
+func TestFreeSlotGoesToTheTenantWithTheFewest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const lateURL = "https://late.example/"
+		w := newSendWorld(t, hangURL, lateURL)
+		for _, slug := range []string{"b1", "b2", "b3", "b4"} {
+			tn, _, _ := w.newTenant(slug)
+			w.queue(tn.ID, hangURL, 7)
+		}
+		w.run()
+		w.ticks(1)
+		synctest.Wait() // for the worker and its sends to stand still
+		if n := w.g.count(w.g.begun, hangURL); n != 20 {
+			t.Fatalf("%d sends, want every slot taken", n)
+		}
+		w.Clock.Advance(time.Second)
+		late, _, _ := w.newTenant("late")
+		w.queue(late.ID, lateURL, 3)
+		// The second time, the late tenant has a send in flight, and the others
+		// have three or more.
+		for i := range 2 {
+			w.g.release <- struct{}{}
+			synctest.Wait()
+			if hang, late := w.g.count(w.g.begun, hangURL), w.g.count(w.g.begun, lateURL); hang != 20 || late != i+1 {
+				t.Fatalf("after %d slots became free: %d sends of the full tenants and %d of the late one, want 20 and %d",
+					i+1, hang, late, i+1)
+			}
+		}
+	})
+}
+
 // allDue returns every delivery of every tenant's endpoints.
 func (w *sendWorld) allDue() (all []*domain.WebhookDelivery) {
 	w.t.Helper()
@@ -324,6 +358,10 @@ func TestTwoSendersSendOnce(t *testing.T) {
 // A stop cuts the sends short without using an attempt, lets a result that is
 // there be written, claims nothing more, and returns only after all of that.
 func TestSenderStopsWithSendsInFlight(t *testing.T) {
+	synctest.Test(t, testSenderStopsWithSendsInFlight)
+}
+
+func testSenderStopsWithSendsInFlight(t *testing.T) {
 	w := newSendWorld(t, hangURL)
 	hanging := w.queue(w.tenant.ID, hangURL, 8)
 	other, _, _ := w.newTenant("globex")
@@ -341,7 +379,7 @@ func TestSenderStopsWithSendsInFlight(t *testing.T) {
 	w.ticks(2)
 	<-writing
 	waitFor(t, "the hanging sends", func() bool { return w.g.count(w.g.begun, hangURL) == 5 })
-	time.Sleep(20 * time.Millisecond) // the look of the last tick ends
+	synctest.Wait() // for the look of the last tick to end
 	before := claims.Load()
 	w.stop()
 	waitFor(t, "the sends to be cut short", func() bool { return w.g.count(w.g.inFlight, hangURL) == 0 })
@@ -389,11 +427,17 @@ func TestSenderStopsDuringAClaim(t *testing.T) {
 	}
 }
 
+// inBubble runs a test in a synctest bubble, where synctest.Wait returns once
+// the worker and its sends can do nothing more.
+func inBubble(f func(t *testing.T)) func(t *testing.T) {
+	return func(t *testing.T) { synctest.Test(t, f) }
+}
+
 // After an error the worker looks again at the next tick, not when the next
 // slot becomes free.
 func TestSenderWaitsForATickAfterAnError(t *testing.T) {
 	broken := errors.New("the database is away")
-	t.Run("a claim", func(t *testing.T) {
+	t.Run("a claim", inBubble(func(t *testing.T) {
 		w := newSendWorld(t, hangURL)
 		w.queue(w.tenant.ID, hangURL, 9)
 		var claims atomic.Int32
@@ -411,14 +455,14 @@ func TestSenderWaitsForATickAfterAnError(t *testing.T) {
 			w.g.release <- struct{}{}
 		}
 		waitFor(t, "5 results", func() bool { return w.delivered() == 5 })
-		time.Sleep(20 * time.Millisecond) // a wrong claim would come now
+		synctest.Wait() // a wrong claim would have come
 		if n := claims.Load(); n != 2 {
 			t.Errorf("%d claims before the next tick, want 2", n)
 		}
 		w.ticks(1)
 		waitFor(t, "the other four", func() bool { return w.g.count(w.g.begun, hangURL) == 9 })
-	})
-	t.Run("a send", func(t *testing.T) {
+	}))
+	t.Run("a send", inBubble(func(t *testing.T) {
 		w := newSendWorld(t)
 		w.queue(w.tenant.ID, quickURL, 1)
 		var claims atomic.Int32
@@ -427,12 +471,11 @@ func TestSenderWaitsForATickAfterAnError(t *testing.T) {
 		w.run()
 		w.ticks(1)
 		waitFor(t, "the error", func() bool { return w.failures() == 1 })
-		first := claims.Load()
-		time.Sleep(20 * time.Millisecond)
-		if n := claims.Load(); n != first {
-			t.Errorf("%d claims after the error", n-first)
+		synctest.Wait()
+		if n := claims.Load(); n != 1 { // the first found the one delivery
+			t.Errorf("%d claims before the next tick, want 1", n)
 		}
-	})
+	}))
 }
 
 func (w *sendWorld) delivered() (n int) {

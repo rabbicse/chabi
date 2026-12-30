@@ -12,7 +12,7 @@ import { createPkce } from "./pkce.js";
 import type { Pkce } from "./pkce.js";
 import { Session } from "./session.js";
 import type { SessionOptions } from "./session.js";
-import type { Authorization, MfaEnrollment, Profile, Tokens, User } from "./types.js";
+import type { Authorization, MfaEnrollment, Profile, ProfileUpdate, SignUpField, Tokens, User, UserFieldsInput } from "./types.js";
 
 export { createPkce } from "./pkce.js";
 export type { Pkce } from "./pkce.js";
@@ -65,7 +65,13 @@ export class PublicClient {
     this.#api = new AuthApi(http, (body) => ({ body: { ...body, client_id: clientId } }), issuer, clientId, refuseSecret);
   }
 
-  register(input: { email: string; password: string; name?: string }): Promise<User> {
+  /**
+   * Makes an account. `fields` has the values of the tenant's user fields: `signUpFields` says
+   * which there are, and which a registration needs. A number that JSON does not carry exactly
+   * is a TypeError before anything is sent; every other rule is Chabi's (`validation_failed`,
+   * with `fields.<name>` in `details`).
+   */
+  register(input: { email: string; password: string; name?: string; fields?: UserFieldsInput }): Promise<User> {
     return this.#api.register(input);
   }
 
@@ -108,6 +114,20 @@ export class PublicClient {
 
   profile(accessToken: string): Promise<Profile> {
     return this.#api.profile(accessToken);
+  }
+
+  /**
+   * Changes the user's own name, values of user fields, or both, and gives the profile after
+   * it. What is left out keeps its value, and `null` clears a field. Users can set the fields
+   * that are theirs to edit; any other is refused as one that does not exist.
+   */
+  updateProfile(accessToken: string, input: ProfileUpdate): Promise<Profile> {
+    return this.#api.updateProfile(accessToken, input);
+  }
+
+  /** The user fields that a sign-up form asks for, oldest first. They are the same while the tenant has closed sign-up. */
+  signUpFields(): Promise<SignUpField[]> {
+    return this.#api.signUpFields();
   }
 
   /** Asks for an authorization code. The answer's `state` and `iss` are checked before it is returned. */

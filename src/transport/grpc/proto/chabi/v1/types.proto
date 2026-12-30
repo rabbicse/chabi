@@ -9,6 +9,7 @@ syntax = "proto3";
 
 package chabi.v1;
 
+import "google/protobuf/struct.proto";
 import "google/protobuf/timestamp.proto";
 
 option go_package = "github.com/rabbicse/chabi/src/transport/grpc/chabipb;chabipb";
@@ -142,6 +143,9 @@ message Application {
   // Whether the application gets no access token without a valid DPoP proof
   // (see AuthService). New, not independently reviewed.
   bool require_dpop = 18;
+  // Names of the user fields whose values its users' access tokens and userinfo
+  // carry.
+  repeated string token_fields = 19;
 }
 
 // WebAuthnCredential is one of a user's security keys.
@@ -152,6 +156,20 @@ message WebAuthnCredential {
   // Set once the key has been used to sign in.
   google.protobuf.Timestamp last_used_at = 4;
   bool backed_up = 5;
+}
+
+// FieldValue is the value of one user field. Its kind must be that of the
+// field's type; one with no kind set is INVALID_ARGUMENT (validation_failed) on
+// "fields.<name>".
+message FieldValue {
+  oneof kind {
+    string string_value = 1;
+    // From -9007199254740991 to 9007199254740991.
+    int64 integer_value = 2;
+    bool boolean_value = 3;
+    // Clears the field. Never sent by the server.
+    google.protobuf.NullValue null_value = 4;
+  }
 }
 
 // User is an account of a tenant.
@@ -173,6 +191,10 @@ message User {
   google.protobuf.Timestamp updated_at = 10;
   // Entity tag of this representation, a quoted string, for if_match.
   string etag = 11;
+  // The values of the tenant's user fields (see UserFieldService), by name. A
+  // field without a value is left out. An administrator gets all of them; users
+  // get only those whose field has visible_to_user.
+  map<string, FieldValue> fields = 12;
 }
 
 // Permission is a named capability that roles grant, such as "orders:read".

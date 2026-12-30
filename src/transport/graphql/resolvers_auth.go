@@ -13,6 +13,7 @@ func (r *resolver) Register(ctx context.Context, args struct {
 	clientArgs
 	Email, Password string
 	Name            *string
+	Fields          *fieldValues
 }) (*user, error) {
 	c, err := r.throttled(ctx)
 	if err != nil {
@@ -22,7 +23,7 @@ func (r *resolver) Register(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	u, err := r.svc.Register(ctx, app, service.RegisterInput{Email: args.Email, Password: args.Password, Name: deref(args.Name)}, c.meta)
+	u, err := r.svc.Register(ctx, app, service.RegisterInput{Email: args.Email, Password: args.Password, Name: deref(args.Name), Fields: deref(args.Fields)}, c.meta)
 	if err != nil {
 		return nil, err
 	}

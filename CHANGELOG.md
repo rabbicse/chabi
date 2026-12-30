@@ -10,6 +10,45 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **User fields. New, not independently reviewed.** A tenant declares typed fields of its own for its
+  users, such as a department or a badge number, and each user can have a value for each. Users fill
+  them in at sign-up and later, or only administrators can. It works over REST, GraphQL and gRPC. See
+  [user fields](docs/user-fields.md).
+  - **Values are stored as they are, not encrypted:** do not use them for passwords, keys or other
+    secrets. A field that users edit holds what the user claims, so do not give rights by it.
+  - Five operations to declare fields, for the root key and administrators of the tenant
+    (REST `…/user-fields`, gRPC `UserFieldService`), and one that tells a sign-up form what to ask for
+    (`GET /api/v1/auth/sign-up-fields`, `signUpFields`, `ListSignUpFields`).
+  - **For apps:** every user in an answer has a new object, `fields`, `{}` when there are no values.
+    Users do not see hidden fields. Registration, the start of an OPAQUE sign-up (experimental),
+    `PATCH /users/me` and an administrator's create and update of a user take `fields`. New error
+    codes, both `409`: `user_field_limit_reached` and `user_field_in_token`.
+  - **`token_fields` of an application** lists up to 10 fields whose values go into its users' access
+    tokens and userinfo, in one claim, `fields`. It is empty by default, so tokens do not change until an
+    administrator sets it. The values count towards the 16 KiB of a token (`token_too_large`).
+  - **Limits:** about 30 fields for each tenant, and 2048 bytes of JSON each for the values that a user
+    can see and for the others.
+  - New audit events: `user_field.created`, `user_field.updated` and `user_field.deleted`.
+    `user.registered`, `user.created` and `user.updated` name the fields that changed, and
+    `application.created` and `application.updated` the `token_fields`. No event has a value. A webhook
+    needs the filter `user_field.*` for the first three; `user.*` does not match.
+  - **For operators:** a migration adds a table and two columns (`0020_user_fields` on PostgreSQL and
+    SQLite, `0017_user_fields` on MySQL), and MongoDB gets one new index. With
+    `CHABI_AUTO_MIGRATE=false`, **run `chabi migrate` before starting this version, also if you do not
+    use the fields.** **Declare fields only once every instance runs this version:** one on the
+    previous version does not know them, and over gRPC ignores values without an error. After a downgrade,
+    fields no longer count, except in access tokens already issued, until they expire. The declarations,
+    the values and `token_fields` stay in the database, where the old version can neither show nor remove
+    them. **After the next upgrade they count again.** The values of a deleted field
+    [stay in the database until the user is updated](docs/user-fields.md#removing-the-values-of-a-deleted-field).
+  - **With Redis, also if you do not use the fields:** the cached records of applications and tenants have
+    a new version. A change to an application or a tenant made during a rolling upgrade from 0.3.0, such as
+    disabling it or rotating a client secret, can take up to `CHABI_CACHE_TTL` to reach instances on the
+    other version.
+  - **SDKs** (new, not independently reviewed, not published yet): the Go, Python and TypeScript
+    clients take `fields` at registration, read the sign-up fields and change a user's own values.
+    Users and token claims have the values.
+
 - **Groups. New, not independently reviewed.** A tenant administrator puts users in a group, and
   every member has the group's roles, as well as the roles assigned to them directly: in access
   tokens, introspection, Chabi's own API, the MFA rule for administrators and the effective
@@ -71,6 +110,19 @@ breaking changes; they are marked **Breaking**.
 
 ### Changed
 
+- **`name` is optional in `PATCH /users/me`, `updateMe` and `UpdateMe`** when the request has a value in
+  `fields`. A request with neither is refused as before.
+- **The entity tag of every user and application changes once,** because the answers have new fields:
+  an `If-Match` with a tag read before the upgrade answers `412`, so read the resource again. During a
+  rolling upgrade, instances on the old and the new version give different tags, so `If-Match` can
+  answer `412` until the upgrade ends.
+- A registration with several mistakes can report another one first: the name, the email address, the
+  password and then the fields are checked, in this order.
+- A refresh no longer uses up the refresh token when the user, their roles or their fields cannot be
+  read, for example while the database fails.
+- Tokens have `<`, `>` and `&` as they are in their JSON, no longer as `\u003c`, `\u003e` and `\u0026`. A
+  JSON parser reads the same values.
+- The message of `token_too_large` also names the user fields of the application.
 - The audit events `role.created`, `role.permissions_set`, `user.role.assigned` and
   `application.role.assigned` have `grants_admin` set to `true` when the role holds
   `chabi:admin`, whatever its name is. Otherwise the key is absent. Events written by 0.3.0 or
@@ -88,6 +140,23 @@ breaking changes; they are marked **Breaking**.
     percent-encoding. A secret that is percent-encoded twice is not found.
   - In Go, a message or a request ID is no longer hidden because it contains the `limit`, `offset`
     or `description` of the request.
+
+### Fixed
+
+- **A very long webhook backlog of one tenant no longer holds up the deliveries of the others.** To
+  find the others' deliveries, the database read past everything that was due for that tenant, and
+  with a backlog long enough, the search ran out of time. It now stays short, however long the
+  backlog is.
+  - **Upgrading:** a new migration adds an index to `webhook_deliveries` (`0023_webhook_claims` on
+    PostgreSQL and SQLite, `0020_webhook_claims` on MySQL), and MongoDB gets the same index. With
+    `CHABI_AUTO_MIGRATE=false`, run `chabi migrate` before starting this version. On a large
+    `webhook_deliveries` table, building the index takes a while, and on PostgreSQL deliveries
+    cannot be written until it is done: an instance that is still running can send one but not
+    record it, and if the build takes longer than about 20 seconds, that one is sent again
+    afterwards. To avoid that, stop the instances that send (`CHABI_WEBHOOK_WORKER`) during the build.
+  - **On MySQL, the migration must have run before this version sends webhooks.** Without the index,
+    looking for work fails, with an error in the log, while a tenant with a long backlog has a
+    delivery on its way. Sending then slows down for every tenant, that one included.
 
 ## [0.3.0] - 2026-12-30
 

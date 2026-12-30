@@ -199,7 +199,8 @@ the cache.
 ### Choosing a cache mode
 
 Both modes save to the database first, and both remove the old copy before doing so. If
-Redis is working, a finished change applies to every instance straight away.
+Redis is working, a finished change applies to every instance straight away, except between two versions
+[during some rolling upgrades](#upgrades-and-migrations).
 
 | Mode | After a change | Choose it if |
 |---|---|---|
@@ -334,7 +335,7 @@ example with one member and no TLS.
   the right name but different keys or options, Chabi leaves it alone and does not start.
   With `CHABI_AUTO_MIGRATE=false`, it also does not start if one is missing, so after
   upgrading to a version that adds indexes (passkeys add two, roles for machine clients one,
-  DPoP one, groups four), run `chabi migrate` first.
+  DPoP one, groups four, user fields one), run `chabi migrate` first.
   Unique indexes are what prevent two users in a tenant from having the same email address,
   so never remove them while Chabi is running. Chabi does not check any other indexes you add, so
   do not add ones that are unique or that delete records (`expireAfterSeconds`).
@@ -606,10 +607,27 @@ An older version does not know `sign_up`, so people can create accounts there in
 has [closed sign-up](authentication.md#closing-sign-up). Update **every** instance before you
 close it. If you go back to an older version, sign-up is open again.
 
+**Versions without user fields ignore them** (new, not independently reviewed). An older version
+neither shows nor asks for the values of [user fields](user-fields.md), and its tokens have none. Update
+**every** instance before you declare fields. If you go back to an older version, the declarations, the
+values and `token_fields` stay in the database, and count again after the next upgrade.
+
+**With Redis, a rolling upgrade from 0.3.0 delays some changes.** The cached records of applications and
+tenants have a new version, and an instance clears only copies of its own. A change to an application or a
+tenant, such as disabling it or rotating a client secret, can take up to `CHABI_CACHE_TTL` to reach
+instances on the other version.
+
 **The version that adds webhooks needs its migration even while they are off.** With
 `CHABI_AUTO_MIGRATE=false`, run `chabi migrate` before the new version starts. During a rolling
 upgrade, an event that an instance on the older version writes is in the audit trail but gives
 no webhook, so register endpoints once every instance runs the new version.
+
+**On MySQL, versions after 0.3.0 need the new webhook index before they send webhooks.** The query
+names the index that migration `0020_webhook_claims` adds. Without it, looking for work fails, with an
+error in the log, while a tenant with a long backlog has a delivery on its way, and sending slows down
+for every tenant. With `CHABI_AUTO_MIGRATE=false`, run `chabi migrate` first. The
+other databases need the migration too: PostgreSQL and SQLite are only slower without it, and with
+MongoDB, Chabi does not start.
 
 **Versions without generic providers keep linked accounts at a password reset.** While one is
 still running, a reset that it handles leaves the user's Google and GitHub links in place. It

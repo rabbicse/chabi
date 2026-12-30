@@ -668,11 +668,12 @@ func callsWithAResult(ctx context.Context, client *PublicClient) map[string]stru
 		"Register": {false, func() (any, error) {
 			return client.Register(ctx, Registration{Email: "ada@example.com", Password: credentials.Password})
 		}},
-		"Login":     {false, func() (any, error) { return client.Login(ctx, credentials) }},
-		"LoginMFA":  {false, func() (any, error) { return client.LoginMFA(ctx, MFAStep{Token: NewSecret("t"), Code: NewSecret("c")}) }},
-		"Refresh":   {false, func() (any, error) { return client.Refresh(ctx, NewSecret("r")) }},
-		"Profile":   {false, func() (any, error) { return client.Profile(ctx, NewSecret("a")) }},
-		"Authorize": {false, func() (any, error) { return client.Authorize(ctx, r) }},
+		"Login":         {false, func() (any, error) { return client.Login(ctx, credentials) }},
+		"LoginMFA":      {false, func() (any, error) { return client.LoginMFA(ctx, MFAStep{Token: NewSecret("t"), Code: NewSecret("c")}) }},
+		"Refresh":       {false, func() (any, error) { return client.Refresh(ctx, NewSecret("r")) }},
+		"Profile":       {false, func() (any, error) { return client.Profile(ctx, NewSecret("a")) }},
+		"UpdateProfile": {false, func() (any, error) { return client.UpdateProfile(ctx, NewSecret("a"), ProfileUpdate{Name: new("Ada")}) }},
+		"Authorize":     {false, func() (any, error) { return client.Authorize(ctx, r) }},
 		"ExchangeCode": {true, func() (any, error) {
 			return client.ExchangeCode(ctx, CodeExchange{Code: NewSecret("c"), RedirectURI: redirectURI, Verifier: r.PKCE.Verifier})
 		}},
@@ -717,7 +718,7 @@ func alteredAnswer(good map[string]any, name string, value any) json.RawMessage 
 func TestAMalformedAnswerIsInvalidResponse(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	null := json.RawMessage(" null ")
-	user := map[string]any{"id": "u-1", "email": "MARKER@example.com", "name": "Ada", "email_verified": true}
+	user := map[string]any{"id": "u-1", "email": "MARKER@example.com", "name": "Ada", "email_verified": true, "fields": map[string]any{"team": "MARKER"}}
 	profile := maps.Clone(user)
 	profile["roles"], profile["permissions"] = []string{"MARKER"}, []string{"MARKER"}
 	device := map[string]any{"id": "dev-1", "token": "DEVICE-MARKER"}
@@ -748,7 +749,7 @@ func TestAMalformedAnswerIsInvalidResponse(t *testing.T) {
 	}{
 		"User": {
 			func(raw json.RawMessage) (any, error) { return userOf(raw) }, user,
-			map[string][]any{"id": needed, "email": needed, "name": text}, []string{"name", "email_verified"},
+			map[string][]any{"id": needed, "email": needed, "name": text, "fields": {"MARKER", 7, []any{"MARKER"}, false}}, []string{"name", "email_verified", "fields"},
 		},
 		"Profile": {
 			func(raw json.RawMessage) (any, error) { return profileOf(raw) }, profile,

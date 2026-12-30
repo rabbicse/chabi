@@ -131,6 +131,7 @@ func (r *resolver) StartOpaqueRegister(ctx context.Context, args struct {
 	clientArgs
 	Email               string
 	Name                *string
+	Fields              *fieldValues
 	RegistrationRequest string
 }) (*opaqueRegistration, error) {
 	c, app, err := r.opaqueClient(ctx, args.clientArgs)
@@ -141,7 +142,7 @@ func (r *resolver) StartOpaqueRegister(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	reg, err := r.svc.OPAQUESignUpStart(ctx, app, service.OPAQUESignUpInput{Email: args.Email, Name: deref(args.Name)}, request, c.meta)
+	reg, err := r.svc.OPAQUESignUpStart(ctx, app, service.OPAQUESignUpInput{Email: args.Email, Name: deref(args.Name), Fields: deref(args.Fields)}, request, c.meta)
 	if err != nil {
 		return nil, err
 	}

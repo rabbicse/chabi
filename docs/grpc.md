@@ -214,6 +214,7 @@ Registration, sign-in and tokens. Caller: an application.
 | RPC | REST |
 |---|---|
 | `Register` | `POST /api/v1/auth/register` |
+| `ListSignUpFields` (new, not independently reviewed) | `GET /api/v1/auth/sign-up-fields` |
 | `Login` | `POST /api/v1/auth/login` |
 | `LoginMFA` | `POST /api/v1/auth/login/mfa` |
 | `BeginMFAEnrollment` | `POST /api/v1/auth/login/mfa/enroll` |
@@ -570,6 +571,31 @@ A taken name and the three limits are `ALREADY_EXISTS`, with the reasons `name_t
 `group_limit_reached`, `group_role_limit_reached` and `user_group_limit_reached`. `CreateGroup` has
 no `idempotency_key`.
 
+### UserFieldService
+
+New, not independently reviewed. [User fields](user-fields.md) are fields that a tenant declares for
+its users.
+
+| RPC | REST |
+|---|---|
+| `CreateUserField` | `POST …/user-fields` |
+| `ListUserFields` | `GET …/user-fields` (all at once, no pages) |
+| `GetUserField` | `GET …/user-fields/{id}` |
+| `UpdateUserField` | `PATCH …/user-fields/{id}` |
+| `DeleteUserField` | `DELETE …/user-fields/{id}` |
+
+A taken name, the limit and hiding a field that an application lists are `ALREADY_EXISTS`, with the
+reasons `name_taken`, `user_field_limit_reached` and `user_field_in_token`.
+
+**Values** are a `map<string, FieldValue>` with the names as keys, in `fields` of `User` and
+`UserInfoResponse`, and of the requests `Register`, `StartOPAQUERegister`, `UpdateMe`, `CreateUser` and
+`UpdateUser`. A `FieldValue` is a `string_value`, an `integer_value` or a `boolean_value`. In a
+request, `null_value` clears the value, and a name that is left out keeps it. A `FieldValue` with
+nothing set is `INVALID_ARGUMENT` (`validation_failed`) on `fields.<name>`.
+
+`token_fields` of an `Application` lists the names whose values go into its users' access tokens and
+`UserInfo`. `UpdateApplicationRequest` takes it as a `StringList`.
+
 ### SessionService
 
 | RPC | REST |
@@ -642,10 +668,12 @@ those of the [REST routes](api.md#webhooks), and
   filters are those of the REST API: `email` and `status` for users, `user_id` and
   `active_only` for sessions, `type` and `actor_id` for audit events.
 - **Partial updates** (`UpdateTenant`, `UpdateApplication`, `UpdateUser`, `UpdateRole`,
-  `UpdateGroup`, `UpdateWebhook`) change only the fields that are set in the request. Scalar fields
+  `UpdateGroup`, `UpdateUserField`, `UpdateWebhook`) change only the fields that are set in the
+  request. Scalar fields
   are declared `optional`, so that setting a field to `""` or `false` is different from leaving it
-  out. `UpdateMe` has one such field, `name`, and it is required. The list fields of
-  `UpdateApplication` (`redirect_uris`, `allowed_origins`) are wrapped in a `StringList` message:
+  out. `UpdateMe` has one such field, `name`, which is required unless `fields` has a value. The list
+  fields of `UpdateApplication` (`redirect_uris`, `allowed_origins`, `token_fields`) and `options` of
+  `UpdateUserField` are wrapped in a `StringList` message:
   leave the field unset to keep the stored list, set it to replace the list, set it with no values
   to clear it. `event_types` of `UpdateWebhook` is one too, but it cannot be cleared.
 - **Timestamps** are `google.protobuf.Timestamp`. A timestamp that does not apply, such
@@ -661,21 +689,21 @@ those of the [REST routes](api.md#webhooks), and
 New. They work as in the [REST API](api.md#conditional-requests), with fields instead of
 headers.
 
-- **`etag`** is a field of `Tenant`, `Application`, `User`, `Role`, `Group`, `Webhook` and
+- **`etag`** is a field of `Tenant`, `Application`, `User`, `Role`, `Group`, `UserField`, `Webhook` and
   `IdentityProvider`, a quoted string.
 - **`optional string if_match`** is on `UpdateTenant`, `UpdateApplication`, `UpdateUser`,
-  `UpdateRole`, `UpdateGroup`, `SetRolePermissions`, `UpdateMe`, `UpdateWebhook` and
+  `UpdateRole`, `UpdateGroup`, `UpdateUserField`, `SetRolePermissions`, `UpdateMe`, `UpdateWebhook` and
   `SetIdentityProvider`. Send an `etag` you read, a comma-separated list, or `"*"`. A stale tag
   fails with `FAILED_PRECONDITION` and reason `precondition_failed`. Weak tags never match.
 - **`optional string if_none_match`** is on `SetIdentityProvider` only; `"*"` means create
   only.
 - **`optional string idempotency_key`** is on `CreateTenant`, `CreateApplication`,
-  `CreateUser`, `CreatePermission` and `CreateRole`. The rules are those of
+  `CreateUser`, `CreatePermission`, `CreateRole` and `CreateUserField`. The rules are those of
   [REST idempotency keys](api.md#idempotency-keys). For `CreateUser` the password is not compared, so a retry that differs only in it replays
   (the original user, the password unchanged). The same key with another request
   fails with `INVALID_ARGUMENT` and reason `idempotency_key_reused`; while the first
   call runs it fails with `ALREADY_EXISTS` and reason `idempotency_key_in_use`.
-- **`bool replayed`** is in the five create responses. It is `true` when the response is
+- **`bool replayed`** is in the six create responses. It is `true` when the response is
   the earlier call's, in its current state. A replayed `CreateApplication` has no
   `client_secret`; rotate the secret if you lost the first response.
 - **Set but empty** (`if_match: ""`) fails with `INVALID_ARGUMENT` and reason
@@ -812,7 +840,8 @@ describes the API and nothing else; the proto files are public anyway. Set it to
 ## Clients in other languages
 
 The proto files are all a code generator needs. They import nothing outside the
-`chabi/v1` directory except `google/protobuf/timestamp.proto`, which ships with
+`chabi/v1` directory except `google/protobuf/timestamp.proto` and `google/protobuf/struct.proto`, which
+ship with
 `protoc`.
 
 ```sh
@@ -843,7 +872,7 @@ The operations and their rules are the same. The wire formats differ in these wa
   ignores fields it does not know, so a message from a newer client is accepted and
   the extra fields are dropped.
 - **Fields that cannot be changed** are absent from the update messages instead of
-  being rejected: a tenant's `slug`, an application's `type`, a user's `email` and
+  being rejected: a tenant's `slug`, an application's `type`, a user field's `name` and `type`, a user's `email` and
   password.
 - **OPAQUE messages** are `bytes`, where REST uses base64url strings
   ([OPAQUE sign-in](#opaque-sign-in-experimental)). A request that protobuf cannot decode is
