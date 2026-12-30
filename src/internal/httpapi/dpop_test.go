@@ -7,15 +7,16 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rabbicse/chabi/src/internal/httpapi"
 	"github.com/rabbicse/chabi/src/internal/mailer"
@@ -237,14 +238,17 @@ func TestTokenEndpointReportsProofErrors(t *testing.T) {
 	strict := h.expect(h.do("POST", "/api/v1/tenants/"+tid+"/applications", adminKey, M{"name": "strict", "require_dpop": true}), 201, "")
 	strictClient := strict.get(t, "client_id") + ":" + strict.get(t, "client_secret")
 
-	refused := func(r response, m M) {
-		t.Helper()
-		if r.Status != 400 || m["error"] != "invalid_dpop_proof" || m["error_description"] == "" ||
-			!slices.Equal(slices.Sorted(maps.Keys(m)), []string{"error", "error_description"}) {
-			t.Fatalf("got %d %s", r.Status, r.Raw)
-		}
-		if got := r.Header.Values("WWW-Authenticate"); len(got) != 0 {
-			t.Fatalf("WWW-Authenticate %q", got)
+	refused := func(reason string) func(response, M) {
+		return func(r response, m M) {
+			t.Helper()
+			want := M{"error": "invalid_dpop_proof",
+				"error_description": "the DPoP proof is missing, invalid or was already used (reason: " + reason + ")"}
+			if r.Status != 400 || !maps.Equal(m, want) {
+				t.Fatalf("got %d %s, want %v", r.Status, r.Raw, want)
+			}
+			if got := r.Header.Values("WWW-Authenticate"); len(got) != 0 {
+				t.Fatalf("WWW-Authenticate %q", got)
+			}
 		}
 	}
 	issued := func(r response, m M) {
@@ -259,17 +263,94 @@ func TestTokenEndpointReportsProofErrors(t *testing.T) {
 
 	_, refresh := h.boundLogin(spa, "ada@example.com", key)
 	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}}
-	refused(h.tokenCall(path, spa, form))
-	refused(h.tokenCall(path, spa, form, "garbage"))
+	refused("missing")(h.tokenCall(path, spa, form))
+	refused("malformed")(h.tokenCall(path, spa, form, "garbage"))
+	refused("url")(h.tokenCall(path, spa, form, h.proof(key, "POST", "/other", "")))
+	refused("key_mismatch")(h.tokenCall(path, spa, form, h.proof(dpopKey(t), "POST", path, "")))
+	stale := h.proof(key, "POST", path, "")
+	h.env.Clock.Advance(service.DPoPMaxAge + time.Second)
+	refused("time")(h.tokenCall(path, spa, form, stale))
 	issued(h.tokenCall(path, spa, form, h.proof(key, "POST", path, "")))
 
 	machine := url.Values{"grant_type": {"client_credentials"}}
-	refused(h.tokenCall(path, strictClient, machine))
-	issued(h.tokenCall(path, strictClient, machine, h.proof(key, "POST", path, "")))
+	refused("missing")(h.tokenCall(path, strictClient, machine))
+	good := h.proof(key, "POST", path, "")
+	issued(h.tokenCall(path, strictClient, machine, good))
+	refused("replayed")(h.tokenCall(path, strictClient, machine, good))
 
 	r, m := h.tokenCall(path, spa, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {"chr_unknown"}}, h.proof(key, "POST", path, ""))
 	if r.Status != 400 || m["error"] != "invalid_grant" {
 		t.Fatalf("got %d %s", r.Status, r.Raw)
+	}
+}
+
+// The issuer may have a path, which a proxy in front of Chabi strips: a proof
+// names the address the client knows.
+func TestProofURLKeepsTheIssuerPath(t *testing.T) {
+	const issuer = "https://host.test/auth"
+	env := testutil.NewEnv(t, memory.New(), func(o *service.Options) { o.Issuer = issuer })
+	h := &harness{t: t, env: env, srv: newServer(t, env, func(*httpapi.Config) {})}
+	_, client := h.tenant("acme")
+	h.user(client, "ada@example.com")
+	key := dpopKey(t)
+	const login, me = "/api/v1/auth/login", "/api/v1/users/me"
+	body := M{"email": "ada@example.com", "password": password}
+
+	h.refused(h.do("POST", login, client, body, "DPoP", h.proofAt(key, "POST", "https://host.test"+login, "")), "url")
+	r := h.expect(h.do("POST", login, client, body, "DPoP", h.proofAt(key, "POST", issuer+login, "")), 200, "")
+	token := r.get(t, "access_token")
+	h.wantBound(r.get(t, "token_type"), token, key)
+
+	get := func(url string) response {
+		return h.do("GET", me, "", nil, "Authorization", "DPoP "+token, "DPoP", h.proofAt(key, "GET", url, token))
+	}
+	h.refused(get("https://host.test"+me), "url")
+	h.refused(get("https://host.test/other"+me), "url")
+	h.expect(get(issuer+me), 200, "")
+}
+
+// GET routes answer HEAD too, and its proof must name HEAD.
+func TestHEADNeedsAHEADProof(t *testing.T) {
+	h := newHarness(t, nil)
+	_, client := h.tenant("acme")
+	h.user(client, "ada@example.com")
+	key := dpopKey(t)
+	token, _ := h.boundLogin(client, "ada@example.com", key)
+	const path = "/api/v1/users/me"
+	head := func(method string) response {
+		return h.do("HEAD", path, "", nil, "Authorization", "DPoP "+token, "DPoP", h.proof(key, method, path, token))
+	}
+	// An answer to HEAD has no body, so the challenge tells the error.
+	if r := head("GET"); r.Status != 401 || r.Header.Get("WWW-Authenticate") != dpopChallenge {
+		t.Fatalf("a GET proof: got %d, WWW-Authenticate %q", r.Status, r.Header.Get("WWW-Authenticate"))
+	}
+	if r := head("HEAD"); r.Status != 200 {
+		t.Fatalf("a HEAD proof: got %d", r.Status)
+	}
+}
+
+// The compatibility introspection reports a binding, and its answer for an
+// unbound token is what it always was.
+func TestLegacyIntrospectionReportsTheBinding(t *testing.T) {
+	h := newHarness(t, nil)
+	_, client := h.tenant("acme")
+	uid, bearer, _ := h.user(client, "ada@example.com")
+	id, _, _ := strings.Cut(client, ":")
+	h.srv = newServer(t, h.env, func(c *httpapi.Config) { c.LegacyClientID = id })
+	key := dpopKey(t)
+	bound, _ := h.boundLogin(client, "ada@example.com", key)
+	exp := h.env.Clock.Now().Unix() + 900
+
+	base := fmt.Sprintf(`"client_id":"%s","exp":%d,"sub":"%s"`, id, exp, uid)
+	for token, want := range map[string]string{
+		bearer: `{"active":true,` + base + "}\n",
+		bound: `{"active":true,` + fmt.Sprintf(`"client_id":"%s","cnf":{"jkt":"%s"},"exp":%d,"sub":"%s"`, id, jkt(t, key), exp, uid) +
+			`,"token_type":"DPoP"}` + "\n",
+		"x": `{"active":false}` + "\n",
+	} {
+		if r := h.do("POST", "/oauth/introspect", client, M{"token": token}); r.Status != 200 || r.Raw != want {
+			t.Fatalf("got %d %s, want %s", r.Status, r.Raw, want)
+		}
 	}
 }
 

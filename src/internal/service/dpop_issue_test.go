@@ -751,6 +751,34 @@ func TestRefusedProofLeavesTheRefreshTokenUnspent(t *testing.T) {
 	must(t, err)
 }
 
+// The key is compared before the proof is recorded: a proof by another key
+// writes nothing, and spends neither itself nor the token.
+func TestRefreshWithAnotherKeyWritesNoProofRecord(t *testing.T) {
+	w, st := proofWorld(t)
+	w.tenant, w.app, w.secret = w.newTenant("acme")
+	app := w.publicDPoPApp()
+	u := w.register("ada@example.com")
+	key, other := dpopKey(t), dpopKey(t)
+	first, _, err := w.Svc.Login(ctx, app, u.Email, password, w.proofMeta(key))
+	must(t, err)
+
+	st.calls.Store(0)
+	tok, err := w.Svc.Refresh(ctx, app, first.RefreshToken, w.proofMeta(other))
+	wantNoTokens(t, tok, err, "key_mismatch")
+	if n := st.calls.Load(); n != 0 {
+		t.Fatalf("%d proof records asked for by a proof of another key", n)
+	}
+	if w.storedRefresh(first.RefreshToken).UsedAt != nil {
+		t.Fatal("the token was spent")
+	}
+	tok, err = w.Svc.Refresh(ctx, app, first.RefreshToken, w.proofMeta(key))
+	must(t, err)
+	w.wantBound(app, tok, key)
+	if n := st.calls.Load(); n != 1 {
+		t.Fatalf("%d proof records asked for by the right key, want 1", n)
+	}
+}
+
 // A used authorization code revokes its session whatever the proof, and the
 // answer does not say that the code exists.
 func TestCodeReuseStillRevokesWithABadProof(t *testing.T) {

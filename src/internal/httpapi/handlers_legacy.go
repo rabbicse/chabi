@@ -267,6 +267,12 @@ func (a *API) legacyIntrospect(w http.ResponseWriter, r *http.Request) error {
 		writeJSON(w, http.StatusOK, map[string]bool{"active": false})
 		return nil
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"active": true, "sub": res.Subject, "client_id": res.ClientID, "exp": res.ExpiresAt})
+	out := map[string]any{"active": true, "sub": res.Subject, "client_id": res.ClientID, "exp": res.ExpiresAt}
+	// The tutorial had no bound tokens. Without these members a resource server
+	// would take one for a bearer token.
+	if res.Confirmation != nil {
+		out["cnf"], out["token_type"] = res.Confirmation, res.TokenType
+	}
+	writeJSON(w, http.StatusOK, out)
 	return nil
 }

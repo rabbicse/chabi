@@ -34,14 +34,16 @@ type DPoP struct {
 
 	verifyOnce sync.Once
 	// unrecorded passed verification but nothing says it was not used before:
-	// only spendProof may use it, and checkBinding to refuse a proof before
-	// spendProof.
+	// only spendProof may use it, and checkKey and checkBinding to refuse a
+	// proof before spendProof.
 	unrecorded *jwt.DPoPProof
 	verifyErr  error
 
 	recordOnce sync.Once
 	proof      *jwt.DPoPProof
 	err        error
+
+	logOnce sync.Once // one line per request, however often it is refused
 }
 
 // NewDPoP takes every DPoP header or metadata value of the request, the method
@@ -61,9 +63,9 @@ var errProofUnchecked = errors.New("service: the DPoP proof was not checked")
 
 // proof returns the request's proof, verified and recorded, or nil with no
 // error when the request sent none. Every other outcome is an error: a proof
-// that cannot be verified or recorded refuses the request. It is the only way
-// to a proof's content, so whatever is minted or accepted on a proof comes
-// after its record.
+// that cannot be verified or recorded refuses the request. Whatever is minted
+// or accepted on a proof must come after this call: checkKey and checkBinding
+// read the proof before it is recorded, but only to refuse it.
 func (s *Service) proof(ctx context.Context, d *DPoP) (*jwt.DPoPProof, error) {
 	if !d.Sent() {
 		return nil, nil
@@ -89,6 +91,18 @@ func (s *Service) checkProof(d *DPoP) error {
 		d.unrecorded, d.verifyErr = s.verifyProof(d)
 	})
 	return d.verifyErr
+}
+
+// checkKey is checkProof for a proof that must be by the key with thumbprint
+// jkt. The request must have sent one. It writes nothing and accepts nothing.
+func (s *Service) checkKey(d *DPoP, jkt string) error {
+	if err := s.checkProof(d); err != nil {
+		return err
+	}
+	if !security.ConstantTimeEqual(d.unrecorded.Thumbprint, jkt) {
+		return s.refuseProof(d, "key_mismatch")
+	}
+	return nil
 }
 
 // verifyProof checks everything about the proof that needs no storage.
@@ -125,16 +139,17 @@ func (s *Service) spendProof(ctx context.Context, d *DPoP) (*jwt.DPoPProof, erro
 	return p, nil
 }
 
-// refuseProof logs a refusal, with its reason and nothing from the proof, and
-// returns its error. It is not audited, so that a stranger cannot fill the
-// audit log.
+// refuseProof logs the first refusal of a request, with its reason and nothing
+// from the proof, and returns its error. It is not audited, so that a stranger
+// cannot fill the audit log.
 func (s *Service) refuseProof(d *DPoP, reason string) *domain.Error {
-	// d is nil when the transport built none.
-	requestID := ""
-	if d != nil {
-		requestID = d.RequestID
+	// A nil d means that the transport built none.
+	if d == nil {
+		d = &DPoP{}
 	}
-	s.log.Info("dpop proof refused", "reason", reason, "request_id", requestID)
+	d.logOnce.Do(func() {
+		s.log.Info("dpop proof refused", "reason", reason, "request_id", d.RequestID)
+	})
 	return proofError(reason)
 }
 
@@ -185,7 +200,7 @@ const (
 //
 // A bad proof is an error even when the application does not require one: a
 // request that carries a proof never gets a bearer token. The proof is
-// recorded here.
+// recorded here, once its key fits, so that another key writes nothing.
 func (s *Service) issuanceKey(ctx context.Context, app *domain.Application, m Meta, boundTo string) (string, error) {
 	if !m.DPoP.Sent() {
 		if app.RequireDPoP || boundTo != "" {
@@ -193,12 +208,14 @@ func (s *Service) issuanceKey(ctx context.Context, app *domain.Application, m Me
 		}
 		return "", nil
 	}
+	if boundTo != "" {
+		if err := s.checkKey(m.DPoP, boundTo); err != nil {
+			return "", err
+		}
+	}
 	p, err := s.proof(ctx, m.DPoP)
 	if err != nil {
 		return "", err
-	}
-	if boundTo != "" && p.Thumbprint != boundTo {
-		return "", s.refuseProof(m.DPoP, "key_mismatch")
 	}
 	return p.Thumbprint, nil
 }
@@ -258,14 +275,10 @@ func (s *Service) checkBinding(ctx context.Context, c *jwt.Claims, accessToken s
 	if !m.DPoP.Scheme() || !m.DPoP.Sent() {
 		return s.refuseProof(m.DPoP, "missing")
 	}
-	if err := s.checkProof(m.DPoP); err != nil {
+	if err := s.checkKey(m.DPoP, jkt); err != nil {
 		return err
 	}
-	p := m.DPoP.unrecorded
-	if !security.ConstantTimeEqual(p.Thumbprint, jkt) {
-		return s.refuseProof(m.DPoP, "key_mismatch")
-	}
-	if !p.Matches(accessToken) {
+	if !m.DPoP.unrecorded.Matches(accessToken) {
 		return s.refuseProof(m.DPoP, "token")
 	}
 	_, err := s.proof(ctx, m.DPoP)

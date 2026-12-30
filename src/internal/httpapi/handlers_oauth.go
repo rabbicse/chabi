@@ -232,9 +232,11 @@ func (a *API) oauthToken(w http.ResponseWriter, r *http.Request) error {
 		if errors.Is(err, domain.ErrInvalidScope) {
 			return fail(http.StatusBadRequest, "invalid_scope", "the application does not hold every requested scope")
 		}
-		// Not a 401: that is for client authentication here.
-		if errors.Is(err, domain.ErrInvalidDPoPProof) {
-			return fail(http.StatusBadRequest, domain.ErrInvalidDPoPProof.Code, domain.ErrInvalidDPoPProof.Message)
+		// Not a 401: that is for client authentication here. The reason is one of
+		// the service's fixed words, never text from the proof.
+		var de *domain.Error
+		if errors.As(err, &de) && de.Code == domain.ErrInvalidDPoPProof.Code {
+			return fail(http.StatusBadRequest, de.Code, de.Message+" (reason: "+de.Details["reason"]+")")
 		}
 		if errors.Is(service.GrantError(err), domain.ErrInvalidGrant) {
 			// RFC 6749 section 5.2: one code for every unusable grant.

@@ -1,16 +1,19 @@
 package service_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
+	"github.com/rabbicse/chabi/src/internal/mailer"
 	"github.com/rabbicse/chabi/src/internal/service"
 	"github.com/rabbicse/chabi/src/internal/store/memory"
 	"github.com/rabbicse/chabi/src/internal/testutil"
@@ -18,6 +21,45 @@ import (
 )
 
 const apiURL = "https://id.test/api/v1/users/me"
+
+// One request may be checked many times (GraphQL, field by field), but its
+// refusal is logged once.
+func TestProofRefusalIsLoggedOncePerRequest(t *testing.T) {
+	var log bytes.Buffer
+	clock := testutil.NewClock()
+	svc, err := service.New(memory.New(), testutil.KeyRing(t), &mailer.Recorder{},
+		service.Options{Issuer: "https://id.test", PBKDF2Iterations: 1000, Clock: clock.Now},
+		slog.New(slog.NewTextHandler(&log, nil)))
+	must(t, err)
+	w := &world{Env: &testutil.Env{Svc: svc, Clock: clock}, t: t}
+	w.tenant, w.app, w.secret = w.newTenant("acme")
+	w.register("ada@example.com")
+	key := dpopKey(t)
+	T := w.boundLogin(key).AccessToken
+
+	for reason, m := range map[string]service.Meta{
+		"missing":      apiCall(true),
+		"key_mismatch": apiCall(true, w.apiProof(dpopKey(t), "GET", apiURL, T)),
+		"token":        apiCall(true, w.apiProof(key, "GET", apiURL, "")),
+		"malformed":    apiCall(true, "garbage"),
+	} {
+		t.Run(reason, func(t *testing.T) {
+			log.Reset()
+			var wg sync.WaitGroup
+			errs := make([]error, 8)
+			for i := range errs {
+				wg.Go(func() { _, errs[i] = svc.AuthenticateRequest(ctx, T, m) })
+			}
+			wg.Wait()
+			for _, err := range errs {
+				wantReason(t, nil, err, reason)
+			}
+			if out := log.String(); strings.Count(out, "dpop proof refused") != 1 || !strings.Contains(out, "reason="+reason) {
+				t.Fatalf("want one refusal in the log, got %q", out)
+			}
+		})
+	}
+}
 
 // roleStore can fail the read of a user's roles.
 type roleStore struct {

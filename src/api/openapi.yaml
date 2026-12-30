@@ -4246,7 +4246,9 @@ components:
       description: |
         The error object of the OAuth endpoints (RFC 6749 section 5.2), not the Chabi
         envelope. `unsupported_token_type` comes from the revocation endpoint only,
-        `invalid_dpop_proof` from the token endpoint only, with status 400.
+        `invalid_dpop_proof` from the token endpoint only, with status 400; its
+        `error_description` ends with the reason, for example `(reason: time)`. The reasons
+        are those of the `401` answers of the other routes.
       content:
         application/json:
           schema:
@@ -4809,11 +4811,11 @@ components:
         require_dpop: { $ref: "#/components/schemas/RequireDPoP" }
     RequireDPoP:
       type: boolean
-      default: false
       description: |
         The application gets no access token without a valid `DPoP` header, on any sign-in,
         refresh or grant. Turning it on ends nothing: bearer access tokens issued before
-        work until they expire.
+        work until they expire. A new application starts with `false`; an update that omits
+        the field keeps its value.
     TrackDevices:
       type: boolean
       default: false
