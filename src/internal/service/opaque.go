@@ -368,10 +368,15 @@ func (s *Service) finishRegistration(kind, owner, registrationID string, upload 
 // OPAQUESignUpStart is the first step of signing up with OPAQUE. The email
 // and name are checked here, as Register checks them; whether the email is
 // taken is found at the finish. The password never reaches the server, so
-// its policy is the application's to apply.
+// its policy is the application's to apply. If the tenant has closed
+// sign-up, this step and the finish are refused with ErrSignUpClosed, so a
+// sign-up started before that cannot end after it.
 func (s *Service) OPAQUESignUpStart(ctx context.Context, app *domain.Application, rawEmail, rawName string, request []byte, m Meta) (*OPAQUERegistration, error) {
 	if s.opaque == nil {
 		return nil, domain.ErrNotFound
+	}
+	if err := s.checkSignUpOpen(ctx, app.TenantID); err != nil {
+		return nil, err
 	}
 	email, name, err := newUserFields(rawEmail, rawName)
 	if err != nil {
@@ -392,6 +397,9 @@ func (s *Service) OPAQUESignUpStart(ctx context.Context, app *domain.Application
 func (s *Service) OPAQUESignUpFinish(ctx context.Context, app *domain.Application, registrationID string, upload []byte, m Meta) (*domain.User, error) {
 	if s.opaque == nil {
 		return nil, domain.ErrNotFound
+	}
+	if err := s.checkSignUpOpen(ctx, app.TenantID); err != nil {
+		return nil, err
 	}
 	reg, rec, err := s.finishRegistration(registerSignUp, app.ID, registrationID, upload)
 	if err != nil {

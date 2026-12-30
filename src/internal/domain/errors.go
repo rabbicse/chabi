@@ -64,6 +64,7 @@ var (
 	ErrAccountLocked               = E(KindLocked, "account_locked", "account is temporarily locked after too many failed sign-in attempts")
 	ErrAccountDisabled             = E(KindForbidden, "account_disabled", "account is disabled")
 	ErrEmailNotVerified            = E(KindForbidden, "email_not_verified", "email address has not been verified")
+	ErrSignUpClosed                = E(KindForbidden, "sign_up_closed", "sign-up is closed; if you have an account, sign in and link this provider")
 	ErrMFARequired                 = E(KindUnauthenticated, "mfa_required", "a second step is required; send the mfa_token with a code")
 	ErrInvalidMFAToken             = E(KindUnauthenticated, "invalid_mfa_token", "the mfa_token is invalid or expired; sign in again")
 	ErrInvalidMFACode              = E(KindUnauthenticated, "invalid_mfa_code", "the code is incorrect or was already used")

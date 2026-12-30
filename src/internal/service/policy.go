@@ -36,17 +36,25 @@ type policy struct {
 	PasswordMinLength int
 	MaxFailedLogins   int
 	Lockout           time.Duration
+	// SignUp is domain.SignUpOpen or SignUpInvited, never another value.
+	SignUp string
 }
 
 // effectivePolicy is the policy enforced for t: the stricter of t's stored
 // values and the server's. An mfa_required value this version does not know
-// counts as all, so an unknown rule fails closed.
+// counts as all, and such a sign_up value as invited, so an unknown rule fails
+// closed.
 func (s *Service) effectivePolicy(t *domain.Tenant) policy {
 	p := policy{
 		MFARequired:       domain.MFARequiredAll,
 		PasswordMinLength: max(s.opt.PasswordMinLength, t.PasswordMinLength),
 		MaxFailedLogins:   s.opt.MaxFailedLogins,
 		Lockout:           max(s.opt.LockoutDuration, time.Duration(t.LockoutSeconds)*time.Second),
+		SignUp:            domain.SignUpInvited,
+	}
+	switch t.SignUp {
+	case "", domain.SignUpOpen:
+		p.SignUp = domain.SignUpOpen
 	}
 	switch t.MFARequired {
 	case "", domain.MFARequiredOff:
@@ -148,6 +156,7 @@ type PolicyValues struct {
 	PasswordMinLength int    `json:"password_min_length"`
 	MaxFailedLogins   int    `json:"max_failed_logins"`
 	LockoutSeconds    int    `json:"lockout_seconds"`
+	SignUp            string `json:"sign_up"`
 }
 
 // PolicyRange is the range of values a tenant can store for one number,
@@ -180,6 +189,7 @@ type TenantPolicyInput struct {
 	PasswordMinLength *int
 	MaxFailedLogins   *int
 	LockoutSeconds    *int
+	SignUp            *string
 }
 
 // ceilSeconds is d in whole seconds, rounded up.
@@ -198,7 +208,10 @@ func (s *Service) policyLimits() PolicyLimits {
 
 func storedPolicy(t *domain.Tenant) PolicyValues {
 	v := PolicyValues{MFARequired: t.MFARequired, PasswordMinLength: t.PasswordMinLength,
-		MaxFailedLogins: t.MaxFailedLogins, LockoutSeconds: t.LockoutSeconds}
+		MaxFailedLogins: t.MaxFailedLogins, LockoutSeconds: t.LockoutSeconds, SignUp: t.SignUp}
+	if v.SignUp == "" {
+		v.SignUp = domain.SignUpOpen
+	}
 	if v.MFARequired == "" {
 		v.MFARequired = domain.MFARequiredOff
 	}
@@ -210,7 +223,7 @@ func (s *Service) tenantPolicyOf(t *domain.Tenant) *TenantPolicy {
 	return &TenantPolicy{
 		PolicyValues: storedPolicy(t),
 		Effective: PolicyValues{MFARequired: p.MFARequired, PasswordMinLength: p.PasswordMinLength,
-			MaxFailedLogins: p.MaxFailedLogins, LockoutSeconds: ceilSeconds(p.Lockout)},
+			MaxFailedLogins: p.MaxFailedLogins, LockoutSeconds: ceilSeconds(p.Lockout), SignUp: p.SignUp},
 		Limits: s.policyLimits(),
 		ETag:   ETag(t),
 	}
@@ -281,6 +294,12 @@ func (s *Service) UpdateTenantPolicy(ctx context.Context, tenantID string, in Te
 			}
 			t.LockoutSeconds = *in.LockoutSeconds
 		}
+		if in.SignUp != nil {
+			if *in.SignUp != domain.SignUpOpen && *in.SignUp != domain.SignUpInvited {
+				return domain.Invalid("sign_up", "must be open or invited")
+			}
+			t.SignUp = *in.SignUp
+		}
 		t.UpdatedAt = s.touch(read)
 		return s.store.UpdateTenant(ctx, t, read)
 	})
@@ -293,6 +312,7 @@ func (s *Service) UpdateTenantPolicy(ctx context.Context, tenantID string, in Te
 		"max_failed_logins": itoa(now.MaxFailedLogins), "lockout_seconds": itoa(now.LockoutSeconds),
 		"mfa_required_was": was.MFARequired, "password_min_length_was": itoa(was.PasswordMinLength),
 		"max_failed_logins_was": itoa(was.MaxFailedLogins), "lockout_seconds_was": itoa(was.LockoutSeconds),
+		"sign_up": now.SignUp, "sign_up_was": was.SignUp,
 	})
 	return s.tenantPolicyOf(t), nil
 }
