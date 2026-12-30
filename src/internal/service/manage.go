@@ -935,10 +935,23 @@ func (s *Service) ListAuditEvents(ctx context.Context, tenantID string, f store.
 		})
 }
 
-// PurgeExpired deletes expired tokens and sessions.
+// PurgeExpired deletes expired tokens and sessions, and what else expires. With
+// webhooks on, it warns of the ones that were never sent.
 func (s *Service) PurgeExpired(ctx context.Context) (int, error) {
 	// Keep a day of history so reuse of a just-expired token is still recognised.
-	return s.store.DeleteExpired(ctx, s.now().Add(-24*time.Hour))
+	before := s.now().Add(-24 * time.Hour)
+	unsent := 0
+	if s.WebhooksEnabled() {
+		var err error
+		if unsent, err = s.store.CountUnsentWebhooks(ctx, before); err != nil {
+			s.log.Error("counting unsent webhooks failed", "error", err) // no reason to keep what expired
+		}
+	}
+	n, err := s.store.DeleteExpired(ctx, before)
+	if err == nil && unsent > 0 {
+		s.log.Warn("webhook events expired before they could be sent", "count", unsent)
+	}
+	return n, err
 }
 
 // Profile is the signed-in user as /users/me shows it in every transport:

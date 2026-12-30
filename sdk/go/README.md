@@ -469,7 +469,7 @@ the error.
 - **A new device.** `SignInWithPKCE` gives the token of a new device in `Tokens.Device`, but when the
   exchange fails after a code was accepted, that token is lost. An application that tracks devices
   should call `Authorize` and `ExchangeCode` itself.
-- **Versions.** The SDK gets the version of the Chabi release it is in, and is `0.0.0` until then. CI
+- **Versions.** The SDK has the version of the Chabi release it is in. CI
   tests it against a Chabi built from the same commit, and against no other version. Before 1.0 a minor
   version may break something: read the [changelog](../../CHANGELOG.md).
 - The SDK does not log, does not read the environment (but for the proxy settings above) and does not

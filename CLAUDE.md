@@ -91,9 +91,11 @@ server settings, so never point them at a server that anything else uses.
   Connect certification or conformance for it.
 - **Webhooks** (new, not independently reviewed; off unless `CHABI_WEBHOOK_KEY` is set) post
   audit events to registered endpoints. With them on, an audit event is stored together with a row
-  in an outbox (`appendAudit`; two writes on MongoDB). `internal/server`'s `webhookLoop` runs two
-  passes each second: `DispatchWebhooks` turns outbox rows into deliveries, `DeliverWebhooks` sends
-  them. Both claim rows with a one-minute lease, so several instances can run it.
+  in an outbox (`appendAudit`; two writes on MongoDB). `internal/server`'s `webhookLoop` runs two loops
+  side by side: `DispatchWebhooks` turns outbox rows into deliveries, and `SendWebhooks` sends them,
+  20 at a time and at most 5 for one tenant, counting what is in flight, so that an endpoint that hangs
+  costs its own tenant only (`DeliverWebhooks` is one pass of it, for tests). Both claim rows with
+  a one-minute lease, so several instances can run them; a delivery is claimed only for a free slot.
   `internal/webhook` (standard library and `internal/netguard` only) has the URL rules, the signature and the
   sender; tests use the receiver in `internal/webhook/webhooktest`, never a real endpoint. A signing
   secret is returned only by create and rotate. Never

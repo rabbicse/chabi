@@ -820,10 +820,10 @@ func TestSlowTenantDoesNotHoldUpOthers(t *testing.T) {
 		f.answer(webhook.Result{Reason: webhook.ReasonTimeout})
 		return w, f, slow
 	}
-	onePass := func(t *testing.T, w *world) {
+	onePass := func(t *testing.T, w *world, want int) {
 		t.Helper()
-		if n, err := w.Svc.DeliverWebhooks(ctx); n != 20 || err != nil {
-			t.Errorf("a pass recorded %d, %v, want 20", n, err)
+		if n, err := w.Svc.DeliverWebhooks(ctx); n != want || err != nil {
+			t.Errorf("a pass recorded %d, %v, want %d", n, err, want)
 		}
 	}
 	// attempted counts the deliveries of e that were tried.
@@ -836,9 +836,9 @@ func TestSlowTenantDoesNotHoldUpOthers(t *testing.T) {
 
 	t.Run("alone", func(t *testing.T) {
 		w, f, slow := setup(t)
-		onePass(t, w)
-		if attempted(w, slow) != 20 || len(f.sent()) != 20 {
-			t.Errorf("%d attempts, %d requests, want 20", attempted(w, slow), len(f.sent()))
+		onePass(t, w, 5)
+		if attempted(w, slow) != 5 || len(f.sent()) != 5 {
+			t.Errorf("%d attempts, %d requests, want 5", attempted(w, slow), len(f.sent()))
 		}
 	})
 	t.Run("another tenant", func(t *testing.T) {
@@ -848,9 +848,9 @@ func TestSlowTenantDoesNotHoldUpOthers(t *testing.T) {
 		w.tenant = other
 		w.emit()
 		w.dispatchAll()
-		onePass(t, w)
-		if attempted(w, hook) != 1 || attempted(w, slow) != 19 {
-			t.Errorf("%d attempts for the other tenant and %d for the slow one, want 1 and 19", attempted(w, hook), attempted(w, slow))
+		onePass(t, w, 6)
+		if attempted(w, hook) != 1 || attempted(w, slow) != 5 {
+			t.Errorf("%d attempts for the other tenant and %d for the slow one, want 1 and 5", attempted(w, hook), attempted(w, slow))
 		}
 	})
 	t.Run("server-wide and many tenants", func(t *testing.T) {
@@ -867,16 +867,12 @@ func TestSlowTenantDoesNotHoldUpOthers(t *testing.T) {
 			}
 		}
 		w.dispatchAll()
-		onePass(t, w)
-		// Four shares, each with a tenant that the ones before did not have.
-		busy := 0
+		onePass(t, w, 20)
+		// Twenty slots, no tenant with more than five.
 		for _, e := range append(hooks, slow, server) {
-			if attempted(w, e) > 0 {
-				busy++
+			if n := attempted(w, e); n > 5 {
+				t.Errorf("%d attempts for tenant %q, want at most 5", n, e.TenantID)
 			}
-		}
-		if busy < 4 {
-			t.Errorf("%d tenants in the pass, want at least 4", busy)
 		}
 	})
 }
@@ -909,29 +905,5 @@ func TestFailedClaimKeepsTheOnesBefore(t *testing.T) {
 	st.onClaim = nil
 	if n, err := w.Svc.DeliverWebhooks(ctx); n != 4 || err != nil {
 		t.Errorf("the next pass recorded %d, %v, want 4", n, err)
-	}
-}
-
-func TestDeliveriesAreSentEightAtATime(t *testing.T) {
-	w, f := newHookWorld(t)
-	w.pokeHook(w.tenant.ID)
-	for range 25 {
-		w.emit()
-	}
-	w.dispatchAll()
-	f.block = make(chan struct{})
-	done := make(chan int, 1)
-	go func() {
-		n, _ := w.Svc.DeliverWebhooks(ctx)
-		done <- n
-	}()
-	waitSent(t, f, 8)
-	time.Sleep(20 * time.Millisecond)
-	if n := len(f.sent()); n != 8 {
-		t.Errorf("%d requests at a time", n)
-	}
-	close(f.block)
-	if n := <-done; n != 20 {
-		t.Errorf("a pass sent %d, want 20", n)
 	}
 }

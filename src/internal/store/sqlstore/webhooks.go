@@ -450,3 +450,14 @@ func (s *Store) RequeueWebhookDelivery(ctx context.Context, tenantID, endpointID
 	}
 	return domain.ErrConflict
 }
+
+func (s *Store) CountUnsentWebhooks(ctx context.Context, before time.Time) (int, error) {
+	var events, deliveries int
+	err := s.db.QueryRowContext(ctx, s.q("SELECT COUNT(*) FROM webhook_outbox WHERE expires_at < ?"), ms(before)).Scan(&events)
+	if err != nil {
+		return 0, mapErr(err)
+	}
+	err = s.db.QueryRowContext(ctx, s.q("SELECT COUNT(*) FROM webhook_deliveries WHERE expires_at < ? AND state = ?"),
+		ms(before), domain.DeliveryPending).Scan(&deliveries)
+	return events + deliveries, mapErr(err)
+}

@@ -53,8 +53,9 @@ not keep running with only some of its APIs. Redis is different: Chabi keeps run
 without it.
 
 Expired records are removed every hour. The first cleanup runs an hour after startup.
-With `CHABI_WEBHOOK_KEY` set, a loop also sends [webhooks](#510-webhooks). At shutdown the server
-waits for its running pass before it closes the database.
+With `CHABI_WEBHOOK_KEY` set, two loops also fan out and send [webhooks](#510-webhooks), and the cleanup logs
+at `warn` how many events it dropped unsent. At shutdown the server
+waits for both loops before it closes the database.
 
 ## 2. Request handling
 
@@ -883,14 +884,14 @@ New, not independently reviewed, and off without `CHABI_WEBHOOK_KEY`. The use ca
 the sender. [Security](../security.md#webhooks) explains what an endpoint may be and what is not
 promised.
 
-A request never waits for an endpoint. It writes one row more, and a worker loop does the rest:
+A request never waits for an endpoint. It writes one row more, and two worker loops do the rest:
 
 ```mermaid
 flowchart LR
     R["A request writes<br/>an audit event"]:::part -->|"same transaction<br/>(not on MongoDB)"| O[("webhook_outbox")]:::data
     O -->|"claim up to 20 rows"| D["DispatchWebhooks<br/>matches the filters"]:::part
     D -->|"one per endpoint"| Q[("webhook_deliveries")]:::data
-    Q -->|"claim up to 20 due"| S["DeliverWebhooks<br/>signs and sends, 8 at a time"]:::part
+    Q -->|"claim for the free slots"| S["SendWebhooks<br/>signs and sends, up to 20 at a time"]:::part
     S --> T["Receiver"]:::secret
     S -->|"result"| Q
 
@@ -899,8 +900,10 @@ flowchart LR
     classDef secret fill:#FFE4E6,stroke:#BE123C,stroke-width:2px,color:#14171C
 ```
 
-- **The loop** runs in each instance, unless `CHABI_WEBHOOK_WORKER=false`. Every second it repeats the
-  two passes until neither finds work.
+- **Two loops** run in each instance, unless `CHABI_WEBHOOK_WORKER=false`, so that a slow receiver never
+  holds up the fan-out. `DispatchWebhooks` runs every second, and again at once while it finds
+  work. `SendWebhooks` looks for due deliveries every second, and again whenever a send ends.
+  After an error, each of them waits for its next tick.
 - **A claim** gives a row to one worker for a minute: it writes a random `lease_token` and a
   `lease_until`. Every later write needs the same token. If the worker stops, the row is free again
   when the lease ends. Every store reads the candidates, then takes each one with a conditional
@@ -909,11 +912,14 @@ flowchart LR
   endpoint ID, so the second insert finds it there.
 - **The filter is evaluated in the dispatch pass,** not when the event happens. An endpoint made
   or changed in between is matched as it is then.
-- **Taking turns.** The delivery pass claims 5 at a time and leaves out the tenants that it has
-  already claimed for. If nobody else has work, the rest of the 20 goes to whoever is first. To
-  leave tenants out, the query walks past their due deliveries.
-- **A send starts only if the lease outlasts it** (15 seconds). Otherwise, the row waits for its next
-  claim.
+- **Slots.** An instance has 20 sends in flight at most, and 5 for one tenant, counting the sends that
+  earlier claims began. A slot that becomes free is filled at once, first for the tenants that hold
+  the fewest. A claim never asks for more than the fullest tenant it may return can still get, and it
+  leaves out the others (`skipTenants`), so the query walks past their due deliveries. The
+  20 results can be written at the same moment, on as many database connections.
+- **A delivery is claimed only for a free slot,** so its lease does not run while it waits. The claim
+  and the read of its endpoint have 20 seconds each, and the send starts only if the lease outlasts
+  it (15 seconds). Otherwise, the row waits for its next claim.
 - **At shutdown** nothing new is started. A send that is cut off is not counted as an attempt. A result that
   is already known is still written, for at most 20 seconds.
 
@@ -927,8 +933,8 @@ stateDiagram-v2
     Pending --> Failed: 10th failed attempt, or the endpoint is not active
     Delivered --> Pending: sent again by an administrator
     Failed --> Pending: sent again by an administrator
-    Delivered --> [*]: 7 days
-    Failed --> [*]: 30 days
+    Delivered --> [*]: about 7 days
+    Failed --> [*]: about 30 days
 
     classDef part fill:#DBEAFE,stroke:#2563EB,stroke-width:2px,color:#14171C
     classDef data fill:#DCFCE7,stroke:#15803D,stroke-width:2px,color:#14171C
@@ -1731,7 +1737,7 @@ erDiagram
   MySQL. An instance on the previous version ignores them, so the events it writes have no outbox
   row and give no webhook.
 - Cleanup deletes the outbox rows and deliveries that have passed `expires_at`. An outbox row or a
-  pending delivery lasts 7 days.
+  pending delivery lasts about 7 days.
 
 | Index | Columns |
 |---|---|
@@ -1937,6 +1943,10 @@ parent check above. **Three things are not atomic here:**
   worker does it again, and the IDs stop a second delivery.
 - Deleting an endpoint closes it, deletes its deliveries, then deletes it. A delivery that is being
   sent at that moment still arrives.
+
+A fan-out takes three round trips for each delivery, one of them a linearizable read, and makes one
+delivery after the other. One instance can therefore fan out fewer events a second than on SQL. This was not
+measured.
 
 **OPAQUE records** are an `opaque` field of the user document, so a record can never
 outlive its user, and `SetOPAQUERecord` sets it and `password_hash` in one update. Sign-ins
@@ -2155,11 +2165,13 @@ until it expires. The new refresh token does not work, because the session is re
 | Remembering a device for MFA | Off; each tenant can set 1 to 30 days |
 | Webhooks: endpoints for each tenant, and for the server | About 10 each (fixed): two creates at the same moment can both pass the check |
 | Webhooks: filters for each endpoint, length of one, URL, description | 50, 100 characters, 2048 bytes and 200 bytes (fixed) |
-| Webhooks: body, connect time, attempt, lease, batch, sends at once | 256 KiB, 5 s, 10 s, 1 min, 20 and 8 for each instance (fixed) |
+| Webhooks: body, connect time, attempt, lease | 256 KiB, 5 s, 10 s, 1 min (fixed) |
+| Webhooks: events in a dispatch pass, sends in flight, and of one tenant | 20, 20 and 5 for each instance (fixed). The server-wide endpoints count as one tenant |
+| Webhooks: a claim, or the read of an endpoint | 20 s each (fixed) |
 | Webhooks: attempts | 10, over about 23 h (fixed) |
 | Webhooks: endpoint disabled | After 5 or more failures in a row, the first at least 24 h ago (fixed) |
 | Webhooks: how long the old secret also signs | 24 h (fixed) |
-| Webhooks: how long rows are kept | An event not dispatched or a pending delivery 7 days, a delivered one 7 days, a failed one 30 days (fixed) |
+| Webhooks: how long rows are kept | About 7 days for an event not dispatched, a pending delivery or a delivered one, about 30 for a failed one (fixed). The hourly clean-up removes what expired more than a day ago |
 | Rate limit for each address | 60 a minute, with bursts of up to 20 |
 | Cached copies, if Redis is on | `cache-aside`, used for up to 30 s (1 s to 5 min) |
 | Memory cache, if `CHABI_MEMORY_CACHE_TTL` is set | Off; 1 s to 1 min. At most 10,000 records and 64 MiB, and 64 KiB for each record (fixed) |
@@ -2244,7 +2256,7 @@ does not count matches.
 | OPAQUE module (`opaque`) | RFC 9807's test vectors for ristretto255-SHA512, the pinned suite, key derivation, fake records, malformed messages |
 | WebAuthn module (`webauthn`) | Registration and sign-in with a software authenticator (`softkey`, not for production) with ES256 and EdDSA keys, and the `none` and `packed` statement formats; refusal of a wrong origin, RP ID hash, challenge, signature, missing user presence, wrong type, cross-origin and unsupported algorithms; Android and localhost origins |
 | Social sign-in (`internal/social`) | Google's ID token rules and GitHub's email rule, each refused when broken; the verifier; the timeout, redirect and size limits; the production endpoints. For generic providers: the URL and address rules, discovery, the cache, and the ID token rules. Fake providers (`socialtest`) sign real tokens; the real providers are never called |
-| Webhooks (`internal/webhook`, `internal/service`, `internal/server`) | The rules for URLs and addresses, the signature, redirects, time and size limits, against a local receiver (`webhooktest`); the claims, retries, disabling and rotation with a test clock; the loop and its shutdown. `cmd/chabi` runs the whole server, and two instances that share a database |
+| Webhooks (`internal/webhook`, `internal/service`, `internal/server`) | The rules for URLs and addresses, the signature, redirects, time and size limits, against a local receiver (`webhooktest`); the claims, retries, disabling and rotation with a test clock; the slots of each tenant while an endpoint hangs; the loops and their shutdown. `cmd/chabi` runs the whole server, and two instances that share a database |
 | End to end (`tests/e2e`) | The built server through REST, GraphQL and gRPC, including two instances sharing PostgreSQL, MySQL or MongoDB, with and without Redis, and while Redis stops and restarts |
 | Smoke (`tests/cmd/smoke`) | A running Chabi server |
 | Examples and full stack | Real clients, including a browser |

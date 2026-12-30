@@ -194,6 +194,9 @@ type Webhooks interface {
 	// conditional write: a pending delivery is domain.ErrConflict, and of
 	// several callers exactly one succeeds.
 	RequeueWebhookDelivery(ctx context.Context, tenantID, endpointID, id string, at, expires time.Time) error
+	// CountUnsentWebhooks counts what DeleteExpired(before) would drop unsent:
+	// outbox rows and pending deliveries whose ExpiresAt is before before.
+	CountUnsentWebhooks(ctx context.Context, before time.Time) (int, error)
 }
 
 // Groups is the persistence of groups, a part of Store.

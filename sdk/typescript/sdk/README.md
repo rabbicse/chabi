@@ -477,7 +477,7 @@ No message and no JSON form of an error holds a token, a password or a secret. `
   `@chabi/sdk/client` is written for browsers too, but no test runs in one yet. It has been
   tested nowhere else, and has not been run in React Native.
 - **Versions.** A release of Chabi gives the SDK the same version, so SDK `X.Y` is for Chabi
-  `X.Y`. In a checkout it is `0.0.0` until a release contains the SDK. CI tests the SDK against a Chabi built from the same commit, and against no other
+  `X.Y`. A checkout has the version of the last release. CI tests the SDK against a Chabi built from the same commit, and against no other
   version. Chabi's changes within `/api/v1` are meant to be additive, and the SDK ignores
   members of an answer that it does not know (they are in `raw`), so an older SDK should go on
   working with a newer Chabi. Before 1.0 a minor version of either may break something: read the

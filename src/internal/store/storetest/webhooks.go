@@ -764,6 +764,11 @@ func testWebhookExpiry(t *testing.T, f fixture) {
 		must(t, w.AppendAuditEventWithOutbox(ctx, a, o))
 		rows = append(rows, o)
 	}
+	// One pending delivery and one outbox row would go unsent. The failed
+	// delivery was tried, and what expires at the cutoff or later stays.
+	if n, err := w.CountUnsentWebhooks(ctx, cutoff); n != 2 || err != nil {
+		t.Fatalf("CountUnsentWebhooks = %d, %v, want 2", n, err)
+	}
 	n, err := f.st.DeleteExpired(ctx, cutoff)
 	must(t, err)
 	if n != 3 {
@@ -778,6 +783,9 @@ func testWebhookExpiry(t *testing.T, f fixture) {
 	}
 	if got := claimEvents(t, w, ts(0), "c", 10); !slices.Equal(eventIDs(got), []string{rows[1].ID}) {
 		t.Fatalf("outbox rows left = %v", eventIDs(got))
+	}
+	if n, err := w.CountUnsentWebhooks(ctx, cutoff); n != 0 || err != nil {
+		t.Fatalf("CountUnsentWebhooks after the clean-up = %d, %v, want 0", n, err)
 	}
 	getEndpoint(t, w, tn.ID, e.ID)
 }

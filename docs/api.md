@@ -376,7 +376,8 @@ The body of a create or an update:
   `endpoint_not_active`, `secret_unreadable` or `blocked_address`. For a tenant's endpoint, a
   refused address reads `dns`: there, `dns` means that the name does not resolve **or** that it
   leads to an address that is not public.
-- **Kept:** delivered deliveries for 7 days, failed ones for 30.
+- **Kept:** delivered deliveries for about 7 days, failed ones for about 30. The clean-up removes them up to a
+  day later.
 
 GraphQL has the same operations as [fields](graphql.md#webhooks) and gRPC as
 [`WebhookService`](grpc.md#webhookservice). **There, leaving out the tenant means the server-wide

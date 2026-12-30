@@ -16,7 +16,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
@@ -36,15 +35,20 @@ const (
 	webhookMaxFilterLength = 100
 
 	webhookLease = time.Minute
-	webhookBatch = 20
-	// webhookShare is how many deliveries of a pass are claimed before the
-	// tenants that have some give way to the others.
+	webhookBatch = 20 // outbox rows of a dispatch pass
+	// webhookSlots is how many sends an instance has in flight at most, and
+	// webhookShare how many of them can be of one tenant. The server-wide
+	// endpoints share as one tenant.
+	webhookSlots       = 20
 	webhookShare       = 5
-	webhookParallel    = 8
 	webhookMaxAttempts = 10
 	// webhookSendTimeout ends a send that the sender's own, shorter limit did
-	// not. A full batch, sent webhookParallel at a time, fits in the lease.
+	// not.
 	webhookSendTimeout = 15 * time.Second
+	// webhookReadTimeout ends a claim, and the read of an endpoint before its
+	// send, when the database does not answer. Both can take that long and
+	// still leave time for the send within the lease.
+	webhookReadTimeout = 20 * time.Second
 
 	webhookDisableAfter       = 24 * time.Hour
 	webhookDisableMinFailures = 5
@@ -372,7 +376,9 @@ func (s *Service) DispatchWebhooks(ctx context.Context) (int, error) {
 		return 0, nil
 	}
 	now, token := s.now(), security.NewID()
-	events, err := s.store.ClaimWebhookEvents(ctx, now, now.Add(webhookLease), token, webhookBatch)
+	claimCtx, cancel := context.WithTimeout(ctx, webhookReadTimeout)
+	events, err := s.store.ClaimWebhookEvents(claimCtx, now, now.Add(webhookLease), token, webhookBatch)
+	cancel()
 	if err != nil {
 		return 0, err
 	}
@@ -422,81 +428,167 @@ func newWebhookDelivery(id string, e *domain.WebhookEndpoint, eventID, eventType
 		Payload: payload, State: domain.DeliveryPending, NextAttemptAt: now, CreatedAt: now, ExpiresAt: now.Add(webhookEventTTL)}
 }
 
-// DeliverWebhooks takes a batch of due deliveries, sends up to webhookParallel
-// of them at a time and records what came of each. It is one pass, and returns
-// how many results it recorded. A delivery it could not finish, because the
-// store failed or ctx ended, is taken again when its lease has run out.
+// DeliverWebhooks sends the deliveries that are due, as many as there are
+// slots, and records what came of each. It is one pass, and returns how many
+// results it recorded. A delivery it could not finish, because the store failed
+// or ctx ended, is taken again when its lease has run out.
+//
+// A server uses SendWebhooks, which goes on while a send is slow.
 func (s *Service) DeliverWebhooks(ctx context.Context) (int, error) {
 	if !s.WebhooksEnabled() {
 		return 0, nil
 	}
-	token := security.NewID()
-	claimed, claimErr := s.claimBatch(ctx, token)
-	var (
-		workers    sync.WaitGroup
-		handled    atomic.Int64
-		unreadable sync.Once
-		slots      = make(chan struct{}, webhookParallel)
-		errs       = make([]error, len(claimed))
-	)
-	for i, d := range claimed {
-		slots <- struct{}{}
-		workers.Go(func() {
-			defer func() { <-slots }()
-			var recorded bool
-			if recorded, errs[i] = s.deliverWebhook(ctx, d, token, &unreadable); recorded {
-				handled.Add(1)
-			}
-		})
+	p := s.newWebhookSender()
+	errs := []error{p.fill(ctx)}
+	handled := 0
+	for p.used > 0 {
+		r := p.wait()
+		errs = append(errs, r.err)
+		if r.recorded {
+			handled++
+		}
 	}
-	workers.Wait()
-	return int(handled.Load()), errors.Join(claimErr, errors.Join(errs...))
+	return handled, errors.Join(errs...)
 }
 
-// claimBatch claims up to webhookBatch due deliveries for one pass, in shares
-// of webhookShare: each share leaves out the tenants that the ones before had,
-// so that a tenant with a long backlog and slow receivers does not hold up the
-// others. When no other tenant has anything due, the rest of the batch goes to
-// whoever is first. An error does not undo what was claimed before it.
-//
-// The leases of a pass end at most webhookLease after its last claim;
-// deliverWebhook looks at each one's own.
-func (s *Service) claimBatch(ctx context.Context, token string) ([]*domain.WebhookDelivery, error) {
-	var claimed []*domain.WebhookDelivery
-	claim := func(limit int, skip []string) (int, error) {
-		now := s.now()
-		got, err := s.store.ClaimWebhookDeliveries(ctx, now, now.Add(webhookLease), token, limit, skip)
-		claimed = append(claimed, got...)
-		return len(got), err
+// SendWebhooks sends deliveries until ctx ends. It looks for due ones at each
+// tick, and again whenever a send has ended, so that a free slot does not wait
+// for the slow sends next to it. failed is told of each error; after one, the
+// next look is at the next tick, so that a store that keeps failing is not kept
+// busy. SendWebhooks returns when its last send has ended and is recorded.
+func (s *Service) SendWebhooks(ctx context.Context, tick <-chan time.Time, failed func(error)) {
+	if !s.WebhooksEnabled() {
+		return
 	}
-	var had []string
-	for len(claimed) < webhookBatch {
-		limit := min(webhookShare, webhookBatch-len(claimed))
-		n, err := claim(limit, had)
-		if err != nil || len(had) == 0 && n < limit {
-			return claimed, err // a short first share: nothing else is due
+	p := s.newWebhookSender()
+	broken := false // since the last tick
+	report := func(err error) {
+		if err != nil {
+			broken = true
+			failed(err)
 		}
-		if n == 0 {
-			_, err := claim(webhookBatch-len(claimed), nil)
-			return claimed, err
-		}
-		for _, d := range claimed[len(claimed)-n:] {
-			if !slices.Contains(had, d.TenantID) {
-				had = append(had, d.TenantID)
+	}
+	for ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+		case <-tick:
+			broken, p.unreadable = false, &sync.Once{}
+			report(p.fill(ctx))
+		case r := <-p.done:
+			p.release(r)
+			errs := []error{r.err}
+			for len(p.done) > 0 { // more that ended meanwhile
+				errs = append(errs, p.wait().err)
+			}
+			report(errors.Join(errs...))
+			if !broken {
+				report(p.fill(ctx))
 			}
 		}
 	}
-	return claimed, nil
+	for p.used > 0 {
+		report(p.wait().err)
+	}
+}
+
+// webhookSender has the slots of one worker. Only the goroutine that made it
+// uses it; the sends report to it through done.
+type webhookSender struct {
+	s    *Service
+	used int            // sends in flight
+	busy map[string]int // the same by tenant; "" is the server-wide endpoints
+	// done has room for every slot, so a send never waits to report.
+	done chan webhookSent
+	// unreadable lets a wrong key be logged once, not for each delivery.
+	unreadable *sync.Once
+}
+
+type webhookSent struct {
+	tenantID string
+	recorded bool
+	err      error
+}
+
+func (s *Service) newWebhookSender() *webhookSender {
+	return &webhookSender{s: s, busy: map[string]int{}, done: make(chan webhookSent, webhookSlots), unreadable: &sync.Once{}}
+}
+
+// fill claims due deliveries for the free slots and starts to send them. No
+// tenant gets more than webhookShare slots, counting what is in flight, so its
+// slow receivers cost it its own share only. Those who hold the fewest slots
+// are asked for first. An error does not undo what was started before it.
+//
+// A delivery is claimed only for a slot that is free, so its lease begins when
+// its send does.
+func (p *webhookSender) fill(ctx context.Context) error {
+	// Each round asks for the tenants that hold up to held slots. No claim is
+	// larger than what the fullest of them may still get.
+	for held := 0; held < webhookShare && p.used < webhookSlots && ctx.Err() == nil; {
+		var skip []string
+		next := webhookShare
+		for tenantID, n := range p.busy {
+			if n > held {
+				skip = append(skip, tenantID)
+				next = min(next, n)
+			}
+		}
+		limit := min(webhookShare-held, webhookSlots-p.used)
+		token := security.NewID()
+		got, err := p.claim(ctx, token, limit, skip)
+		for _, d := range got {
+			p.start(ctx, d, token)
+		}
+		if err != nil {
+			return err
+		}
+		if len(got) < limit {
+			held = next // nothing else is due for the ones asked for
+		}
+	}
+	return nil
+}
+
+func (p *webhookSender) claim(ctx context.Context, token string, limit int, skip []string) ([]*domain.WebhookDelivery, error) {
+	ctx, cancel := context.WithTimeout(ctx, webhookReadTimeout)
+	defer cancel()
+	now := p.s.now()
+	return p.s.store.ClaimWebhookDeliveries(ctx, now, now.Add(webhookLease), token, limit, skip)
+}
+
+func (p *webhookSender) start(ctx context.Context, d *domain.WebhookDelivery, token string) {
+	p.used++
+	p.busy[d.TenantID]++
+	unreadable, tenantID := p.unreadable, d.TenantID
+	go func() {
+		recorded, err := p.s.deliverWebhook(ctx, d, token, unreadable)
+		p.done <- webhookSent{tenantID, recorded, err}
+	}()
+}
+
+// wait returns the next send that ends, and frees its slot.
+func (p *webhookSender) wait() webhookSent {
+	r := <-p.done
+	p.release(r)
+	return r
+}
+
+func (p *webhookSender) release(r webhookSent) {
+	p.used--
+	if p.busy[r.tenantID]--; p.busy[r.tenantID] == 0 {
+		delete(p.busy, r.tenantID)
+	}
 }
 
 // deliverWebhook makes one attempt at a claimed delivery and reports whether
-// its result was recorded. unreadable is one for the whole pass: a wrong key is
+// its result was recorded. unreadable is shared with other deliveries: a wrong key is
 // logged once, not for each delivery.
 func (s *Service) deliverWebhook(ctx context.Context, d *domain.WebhookDelivery, token string, unreadable *sync.Once) (bool, error) {
 	if ctx.Err() != nil {
 		return false, nil // shutting down: start nothing new
 	}
-	e, err := s.store.GetWebhookEndpoint(ctx, d.TenantID, d.EndpointID)
+	readCtx, cancelRead := context.WithTimeout(ctx, webhookReadTimeout)
+	e, err := s.store.GetWebhookEndpoint(readCtx, d.TenantID, d.EndpointID)
+	cancelRead()
 	if errors.Is(err, domain.ErrNotFound) || err == nil && e.Status != domain.WebhookActive {
 		s.endDelivery(d, domain.DeliveryFailed, webhook.ReasonEndpointNotActive)
 		return s.recordAttempt(ctx, nil, d, token)
@@ -525,7 +617,7 @@ func (s *Service) deliverWebhook(ctx context.Context, d *domain.WebhookDelivery,
 	}
 	now := s.now()
 	if now.Add(webhookSendTimeout).After(d.LeaseUntil) {
-		// It waited too long for its turn. Another worker could take it
+		// The database took too long. Another worker could take the delivery
 		// during the send and send it too.
 		return false, nil
 	}

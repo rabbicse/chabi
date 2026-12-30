@@ -26,6 +26,7 @@ import (
 	"github.com/rabbicse/chabi/src/internal/domain"
 	"github.com/rabbicse/chabi/src/internal/fido/fidotest"
 	"github.com/rabbicse/chabi/src/internal/pake"
+	"github.com/rabbicse/chabi/src/internal/security"
 	"github.com/rabbicse/chabi/src/internal/service"
 	"github.com/rabbicse/chabi/src/internal/store"
 	"github.com/rabbicse/chabi/src/internal/store/memory"
@@ -68,10 +69,11 @@ func (l *logLines) with(message string) []map[string]any {
 	return out
 }
 
-// eventually waits until ok, for longer than a loaded machine needs.
+// eventually waits until ok, for up to a minute: with CHABI_KEYS_ENCRYPTION_KEY a first start
+// takes about 5 seconds under the race detector, and several times that on a loaded machine.
 func eventually(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	for range 2000 {
+	for range 12000 {
 		if ok() {
 			return
 		}
@@ -381,6 +383,8 @@ type hookStore struct {
 	*fakeDatabase
 	// onClaim runs before each claim of events, and its error is the answer.
 	onClaim func() error
+	// onClaimDeliveries is the same for each claim of deliveries.
+	onClaimDeliveries func() error
 	// onFinish runs before the result of an attempt is written.
 	onFinish func()
 
@@ -403,6 +407,11 @@ func (s *hookStore) ClaimWebhookEvents(ctx context.Context, now, leaseUntil time
 
 func (s *hookStore) ClaimWebhookDeliveries(ctx context.Context, now, leaseUntil time.Time, token string, limit int, skipTenants []string) ([]*domain.WebhookDelivery, error) {
 	s.claims.Add(1)
+	if s.onClaimDeliveries != nil {
+		if err := s.onClaimDeliveries(); err != nil {
+			return nil, err
+		}
+	}
 	return s.fakeDatabase.ClaimWebhookDeliveries(ctx, now, leaseUntil, token, limit, skipTenants)
 }
 
@@ -477,25 +486,78 @@ func TestWebhookLoopSurvivesErrors(t *testing.T) {
 	}
 }
 
+// silentSender stands for receivers that accept and never answer.
+type silentSender struct {
+	*webhook.HTTPSender
+	sending, ended atomic.Int32
+}
+
+func (s *silentSender) Send(ctx context.Context, _ webhook.Request) webhook.Result {
+	s.sending.Add(1)
+	defer s.ended.Add(1)
+	<-ctx.Done()
+	return webhook.Result{Reason: webhook.ReasonTimeout}
+}
+
+// While every send hangs, events are still fanned out; and at the stop the loop
+// leaves no send behind.
+func TestWebhookLoopFansOutWhileSendsHang(t *testing.T) {
+	receiver, st := webhooktest.New(t), newHookStore()
+	silent := &silentSender{HTTPSender: receiver.Sender()}
+	env := testutil.NewEnv(t, st, func(o *service.Options) {
+		o.WebhookKey, o.Webhooks = []byte("0123456789abcdef0123456789abcdef"), silent
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e, _, err := env.Svc.CreateWebhook(ctx, "", service.WebhookInput{URL: ptr(receiver.URL()), EventTypes: &[]string{"tenant.created"}}, service.Meta{})
+	must(t, err)
+	for range 9 {
+		_, err := env.Svc.TestWebhook(ctx, "", e.ID, service.Meta{})
+		must(t, err)
+	}
+	log, done := &logLines{}, make(chan struct{})
+	go func() {
+		defer close(done)
+		webhookLoop(ctx, env.Svc, slog.New(slog.NewJSONHandler(log, nil)), 10*time.Millisecond)
+	}()
+	eventually(t, "the hanging sends", func() bool { return silent.sending.Load() == 5 })
+	_, err = env.Svc.CreateTenant(ctx, service.TenantInput{Slug: ptr("acme"), Name: ptr("Acme")}, service.Meta{})
+	must(t, err)
+	eventually(t, "the fan-out", func() bool { return len(deliveries(t, env.Svc, e)) == 10 })
+	if silent.sending.Load() != 5 || silent.ended.Load() != 0 {
+		t.Errorf("%d sends begun and %d ended, want 5 and 0", silent.sending.Load(), silent.ended.Load())
+	}
+	cancel()
+	<-done
+	if silent.ended.Load() != 5 {
+		t.Errorf("the loop ended before its sends: %d of 5", silent.ended.Load())
+	}
+	if lines := log.with("webhook pass failed"); len(lines) != 0 {
+		t.Errorf("logged %v", lines)
+	}
+}
+
 func TestWebhookLoopWaitsAfterAnError(t *testing.T) {
 	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
 	ctx := context.Background()
 	t.Run("a pass", func(t *testing.T) {
-		receiver, st := webhooktest.New(t), newHookStore()
-		svc, _ := hookEnv(t, st, receiver, 30) // more than one batch
+		st := newHookStore()
+		svc, e := hookEnv(t, st, webhooktest.New(t), 0)
+		event := func() {
+			ev := &domain.AuditEvent{ID: security.NewID(), TenantID: "t1", Type: "no.such", CreatedAt: time.Now()}
+			must(t, st.AppendAuditEventWithOutbox(ctx, ev, &domain.WebhookEvent{ID: ev.ID, TenantID: ev.TenantID, Type: ev.Type,
+				Payload: "{}", CreatedAt: ev.CreatedAt, ExpiresAt: ev.CreatedAt.Add(time.Hour)}))
+		}
+		event()
 		st.onClaim = func() error { return errors.New("the database is away") }
-		if webhookPass(ctx, svc, discard) {
+		if webhookDispatch(ctx, svc, discard) {
 			t.Error("a pass with an error asks for another at once")
 		}
-		first := len(receiver.Requests())
-		if first == 0 || first == 30 {
-			t.Fatalf("%d requests in the first pass, want some of 30", first)
-		}
 		st.onClaim = nil
-		if !webhookPass(ctx, svc, discard) || len(receiver.Requests()) != 30 {
-			t.Errorf("a pass that found work does not ask for another; %d requests", len(receiver.Requests()))
+		if !webhookDispatch(ctx, svc, discard) || len(deliveries(t, svc, e)) != 1 {
+			t.Errorf("a pass that found work does not ask for another; %d deliveries", len(deliveries(t, svc, e)))
 		}
-		if webhookPass(ctx, svc, discard) {
+		if webhookDispatch(ctx, svc, discard) {
 			t.Error("a pass that found nothing asks for another at once")
 		}
 	})
@@ -548,9 +610,32 @@ func TestWebhookPassLogsTheShutdownAtInfo(t *testing.T) {
 				}
 				return c.err
 			}
-			webhookPass(ctx, svc, slog.New(slog.NewJSONHandler(log, nil)))
+			webhookDispatch(ctx, svc, slog.New(slog.NewJSONHandler(log, nil)))
 			if lines := log.with("webhook pass failed"); len(lines) != 1 || lines[0]["level"] != c.want {
 				t.Errorf("logged %v, want one line at %s", lines, c.want)
+			}
+
+			// The sending side says the same.
+			st, log = newHookStore(), &logLines{}
+			svc, _ = hookEnv(t, st, webhooktest.New(t), 0)
+			running, stop := context.WithCancel(context.Background())
+			defer stop()
+			st.onClaimDeliveries = func() error {
+				if c.shutdown {
+					stop()
+				}
+				return c.err
+			}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				webhookLoop(running, svc, slog.New(slog.NewJSONHandler(log, nil)), time.Millisecond)
+			}()
+			eventually(t, "the line", func() bool { return len(log.with("webhook pass failed")) > 0 })
+			stop()
+			<-done
+			if l := log.with("webhook pass failed")[0]; l["level"] != c.want || l["step"] != "deliver" {
+				t.Errorf("logged %v, want a line of deliver at %s", l, c.want)
 			}
 		})
 	}
@@ -629,11 +714,12 @@ func TestShutdownWaitsForTheWebhookPass(t *testing.T) {
 			}
 
 			r.cancel()
+			time.Sleep(50 * time.Millisecond) // a claim that had begun ends
 			claims := st.claims.Load()
 			select {
 			case err := <-r.done:
 				t.Fatalf("Run returned during the pass: %v", err)
-			case <-time.After(500 * time.Millisecond):
+			case <-time.After(webhookInterval + 200*time.Millisecond): // past the next tick
 			}
 			free()
 			if err := r.ended(); (err != nil) != c.hang {

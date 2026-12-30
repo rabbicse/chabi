@@ -495,8 +495,8 @@ func Run(ctx context.Context, cfg *config.Config, version string, log *slog.Logg
 			webhookLoop(ctx, svc, log, webhookInterval)
 		}
 	}()
-	// However Run ends, the store is not closed under a running pass: its
-	// results would be lost, and the events sent again. A pass ends soon after
+	// However Run ends, the store is not closed under running webhook work: its
+	// results would be lost, and the events sent again. The work ends soon after
 	// ctx does: the sends are cut short, and only the results that are already
 	// there are still written. If the database does not answer, that takes up to
 	// about 40 seconds: the service allows 20 for a result and, when it disables
@@ -569,47 +569,53 @@ func purgeLoop(ctx context.Context, svc *service.Service, log *slog.Logger) {
 // webhookInterval is how often an instance looks for webhook work.
 const webhookInterval = time.Second
 
-// webhookLoop fans out webhook events and sends what is due, until ctx ends. It
-// returns when the running pass has ended.
+// webhookLoop fans out webhook events and sends what is due, until ctx ends.
+// The two run side by side, so that a slow receiver never holds up the
+// fan-out. It returns when both have ended.
 func webhookLoop(ctx context.Context, svc *service.Service, log *slog.Logger, every time.Duration) {
-	t := time.NewTicker(every)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			for webhookPass(ctx, svc, log) {
+	var loops sync.WaitGroup
+	defer loops.Wait()
+	loops.Go(func() {
+		t := time.NewTicker(every)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				for webhookDispatch(ctx, svc, log) {
+				}
 			}
 		}
-	}
+	})
+	loops.Go(func() {
+		t := time.NewTicker(every)
+		defer t.Stop()
+		svc.SendWebhooks(ctx, t.C, func(err error) { logWebhookError(ctx, log, "deliver", err) })
+	})
 }
 
-// webhookPass makes one pass and reports whether to make another at once: it
-// found work and nothing failed. After an error the loop waits for its next
-// tick, even if some of the work was done, so that a pass that keeps failing
-// does not keep the server and the database busy.
-func webhookPass(ctx context.Context, svc *service.Service, log *slog.Logger) bool {
-	worked, failed := false, false
-	for _, step := range []struct {
-		name string
-		run  func(context.Context) (int, error)
-	}{{"dispatch", svc.DispatchWebhooks}, {"deliver", svc.DeliverWebhooks}} {
-		if ctx.Err() != nil {
-			return false // shutting down: start nothing new
-		}
-		n, err := step.run(ctx)
-		if err != nil {
-			failed = true
-			level := slog.LevelError
-			if ctx.Err() != nil && onlyCanceled(err) {
-				level = slog.LevelInfo // cut short by the shutdown
-			}
-			log.Log(ctx, level, "webhook pass failed", "step", step.name, "error", err)
-		}
-		worked = worked || n > 0
+// webhookDispatch makes one pass of the fan-out and reports whether to make
+// another at once: it found work and nothing failed. After an error the loop
+// waits for its next tick, even if some of the work was done, so that a pass
+// that keeps failing does not keep the server and the database busy.
+func webhookDispatch(ctx context.Context, svc *service.Service, log *slog.Logger) bool {
+	if ctx.Err() != nil {
+		return false // shutting down: start nothing new
 	}
-	return worked && !failed
+	n, err := svc.DispatchWebhooks(ctx)
+	if err != nil {
+		logWebhookError(ctx, log, "dispatch", err)
+	}
+	return n > 0 && err == nil
+}
+
+func logWebhookError(ctx context.Context, log *slog.Logger, step string, err error) {
+	level := slog.LevelError
+	if ctx.Err() != nil && onlyCanceled(err) {
+		level = slog.LevelInfo // cut short by the shutdown
+	}
+	log.Log(ctx, level, "webhook pass failed", "step", step, "error", err)
 }
 
 // onlyCanceled reports whether err is a cancellation, and so is every error
