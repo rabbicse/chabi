@@ -1,9 +1,11 @@
 package sqlstore
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
@@ -149,7 +151,7 @@ func (s *Store) DeleteWebhookEndpoint(ctx context.Context, tenantID, id string) 
 
 // ---- transactions ----
 
-// inTx runs fn in one transaction, again if MySQL chose it as a deadlock
+// inTx runs fn in one transaction, again if the database chose it as a deadlock
 // victim. fn must return driver errors unchanged.
 func (s *Store) inTx(ctx context.Context, fn func(*sql.Tx) error) error {
 	return mapErr(retryDeadlock(ctx, func() error {
@@ -194,7 +196,9 @@ func (s *Store) AppendAuditEventWithOutbox(ctx context.Context, e *domain.AuditE
 
 // claim selects candidate IDs, then takes each with one update that checks the
 // conditions again, so that of several workers only one gets a row. It reads
-// back only the rows it took.
+// back only the rows it took. An error after rows were taken ends the claim
+// without being returned: the caller gets those rows, which would otherwise
+// wait for their lease to run out.
 func claim[T any](ctx context.Context, s *Store, table, cols, order, due string, dueArgs []any,
 	leaseUntil time.Time, token string, limit int, scan func(scanner) (T, error)) ([]T, error) {
 	out := []T{}
@@ -209,17 +213,20 @@ func claim[T any](ctx context.Context, s *Store, table, cols, order, due string,
 	for _, id := range ids {
 		args := append([]any{token, ms(leaseUntil), id}, dueArgs...)
 		n, err := s.exec(ctx, "UPDATE "+table+" SET lease_token = ?, lease_until = ? WHERE id = ? AND "+due, args...)
+		var v T
+		if err == nil {
+			if n == 0 {
+				continue
+			}
+			v, err = scan(s.db.QueryRowContext(ctx, s.q("SELECT "+cols+" FROM "+table+" WHERE id = ? AND lease_token = ?"), id, token))
+			if errors.Is(err, domain.ErrNotFound) {
+				continue // deleted since
+			}
+		}
 		if err != nil {
-			return nil, err
-		}
-		if n == 0 {
-			continue
-		}
-		v, err := scan(s.db.QueryRowContext(ctx, s.q("SELECT "+cols+" FROM "+table+" WHERE id = ? AND lease_token = ?"), id, token))
-		if errors.Is(err, domain.ErrNotFound) {
-			continue // deleted since
-		}
-		if err != nil {
+			if len(out) > 0 {
+				return out, nil
+			}
 			return nil, err
 		}
 		out = append(out, v)
@@ -269,7 +276,11 @@ func (s *Store) FanOutWebhookEvent(ctx context.Context, eventID, token string, d
 		if n == 0 {
 			return store.ErrStale
 		}
-		for _, d := range deliveries {
+		// Every fan-out locks endpoints in one order. The copy leaves the
+		// caller's slice as it is.
+		sorted := slices.Clone(deliveries)
+		slices.SortStableFunc(sorted, func(a, b *domain.WebhookDelivery) int { return cmp.Compare(a.EndpointID, b.EndpointID) })
+		for _, d := range sorted {
 			found, err := s.lockEndpoint(ctx, tx, d.TenantID, d.EndpointID)
 			if err != nil {
 				return err

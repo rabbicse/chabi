@@ -160,8 +160,10 @@ func pgBouncerStores(t *testing.T) func(t *testing.T) store.Store {
 	}
 }
 
-// noClose keeps the shared pool open across subtests.
-type noClose struct{ store.Store }
+// noClose keeps the shared pool open across subtests. It embeds the SQL store
+// itself, so that it keeps every method, store.Webhooks included.
+// Redundant once Task 14 embeds store.Webhooks in store.Store.
+type noClose struct{ *sqlstore.Store }
 
 func (noClose) Close() error { return nil }
 

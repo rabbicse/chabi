@@ -1,8 +1,9 @@
 -- Webhooks: the registered endpoints, the outbox of audit events waiting to be
 -- fanned out, and one delivery per endpoint and event. A NULL tenant_id is a
 -- server-wide endpoint or delivery. The outbox has no foreign key and holds ''
--- for a server-wide event. Secrets are stored sealed. Servers on the previous
--- version do not notice these tables.
+-- for a server-wide event. The secret columns hold what the service gives,
+-- which it must seal first. Servers on the previous version do not notice
+-- these tables.
 CREATE TABLE webhook_endpoints (
     id TEXT PRIMARY KEY,
     tenant_id TEXT REFERENCES tenants(id) ON DELETE CASCADE,

@@ -124,12 +124,12 @@ func (s *Store) RecordWebhookResult(_ context.Context, tenantID, id string, r st
 		e.FailingSince = timePtr(&at)
 	}
 	if e.Status != domain.WebhookActive || r.DisableIfFailingSince.IsZero() ||
-		e.FailingSince.After(r.DisableIfFailingSince) || e.ConsecutiveFailures < r.MinFailures {
+		e.FailingSince.UnixMilli() > r.DisableIfFailingSince.UnixMilli() || e.ConsecutiveFailures < r.MinFailures {
 		return false, nil
 	}
 	// updated_at must move, so that an update made from an earlier read of the
 	// endpoint is refused.
-	if next := e.UpdatedAt.Add(time.Millisecond); at.Before(next) {
+	if next := e.UpdatedAt.Add(time.Millisecond); at.UnixMilli() < next.UnixMilli() {
 		at = next
 	}
 	e.Status, e.DisabledReason, e.UpdatedAt = domain.WebhookDisabled, domain.WebhookReasonFailures, at
@@ -179,12 +179,12 @@ func (s *Store) ClaimWebhookEvents(_ context.Context, now, leaseUntil time.Time,
 	defer s.mu.Unlock()
 	var due []*domain.WebhookEvent
 	for _, o := range s.webhookOutbox {
-		if o.LeaseUntil.Before(now) {
+		if o.LeaseUntil.UnixMilli() < now.UnixMilli() {
 			due = append(due, o)
 		}
 	}
 	slices.SortFunc(due, func(a, b *domain.WebhookEvent) int {
-		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
+		return cmp.Or(cmp.Compare(a.CreatedAt.UnixMilli(), b.CreatedAt.UnixMilli()), cmp.Compare(a.ID, b.ID))
 	})
 	out := []*domain.WebhookEvent{}
 	for _, o := range due[:max(0, min(limit, len(due)))] {
@@ -267,12 +267,13 @@ func (s *Store) ClaimWebhookDeliveries(_ context.Context, now, leaseUntil time.T
 	defer s.mu.Unlock()
 	var due []*domain.WebhookDelivery
 	for _, d := range s.webhookDeliveries {
-		if d.State == domain.DeliveryPending && !d.NextAttemptAt.After(now) && d.LeaseUntil.Before(now) {
+		if d.State == domain.DeliveryPending && d.NextAttemptAt.UnixMilli() <= now.UnixMilli() &&
+			d.LeaseUntil.UnixMilli() < now.UnixMilli() {
 			due = append(due, d)
 		}
 	}
 	slices.SortFunc(due, func(a, b *domain.WebhookDelivery) int {
-		return cmp.Or(a.NextAttemptAt.Compare(b.NextAttemptAt), cmp.Compare(a.ID, b.ID))
+		return cmp.Or(cmp.Compare(a.NextAttemptAt.UnixMilli(), b.NextAttemptAt.UnixMilli()), cmp.Compare(a.ID, b.ID))
 	})
 	out := []*domain.WebhookDelivery{}
 	for _, d := range due[:max(0, min(limit, len(due)))] {
@@ -317,13 +318,13 @@ func (s *Store) RequeueWebhookDelivery(_ context.Context, tenantID, endpointID, 
 func (s *Store) deleteExpiredWebhooksLocked(before time.Time) int {
 	n := 0
 	for id, o := range s.webhookOutbox {
-		if o.ExpiresAt.Before(before) {
+		if o.ExpiresAt.UnixMilli() < before.UnixMilli() {
 			delete(s.webhookOutbox, id)
 			n++
 		}
 	}
 	for id, d := range s.webhookDeliveries {
-		if d.ExpiresAt.Before(before) {
+		if d.ExpiresAt.UnixMilli() < before.UnixMilli() {
 			delete(s.webhookDeliveries, id)
 			n++
 		}

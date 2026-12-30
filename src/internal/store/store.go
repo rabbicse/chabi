@@ -160,7 +160,9 @@ type Webhooks interface {
 	// ClaimWebhookEvents takes up to limit outbox rows whose LeaseUntil is
 	// before now, oldest CreatedAt first and ties by ID ascending, each by one
 	// conditional write that sets token and leaseUntil. It returns only the
-	// rows this call claimed; a limit of 0 or less claims nothing.
+	// rows this call claimed; a limit of 0 or less claims nothing. An error is
+	// returned only if no row was claimed: one that comes later ends the claim,
+	// and the rows already taken are returned.
 	ClaimWebhookEvents(ctx context.Context, now, leaseUntil time.Time, token string, limit int) ([]*domain.WebhookEvent, error)
 	// FanOutWebhookEvent inserts the deliveries, skipping without error an ID
 	// that exists and an endpoint that is gone, then deletes the outbox row if

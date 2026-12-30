@@ -794,10 +794,11 @@ func testWebhookExpiry(t *testing.T, f fixture) {
 	getEndpoint(t, w, tn.ID, e.ID)
 }
 
-// bigText is 60 KiB of text with quotes, backslashes and non-ASCII runes.
+// bigText is 100 KiB of text with quotes, backslashes and non-ASCII runes: more
+// than a MySQL TEXT column holds.
 func bigText() string {
 	unit := "{\"q\":\"'\\\" é € 😀 \\\\ \\n\"}\n\t"
-	return strings.Repeat(unit, 60<<10/len(unit))
+	return strings.Repeat(unit, 100<<10/len(unit))
 }
 
 // pageByTwo walks a list two at a time and returns the IDs in the order seen.
@@ -863,6 +864,10 @@ func testWebhookClaimOrder(t *testing.T, f fixture) {
 	w := f.webhooks()
 	tn := f.tenant("acme")
 	e := f.endpoint(w, tn.ID, ts(0))
+	claimsToTheMillisecond(t, w, f.endpoint(w, f.tenant("precise").ID, ts(0)))
+	// Put what that left aside, out of reach of the claims below.
+	_, err := f.st.DeleteExpired(ctx, ts(30*24*time.Hour))
+	must(t, err)
 
 	// Due in the opposite order to their creation, two of them at each time.
 	var deliveries []*domain.WebhookDelivery
@@ -896,6 +901,35 @@ func testWebhookClaimOrder(t *testing.T, f fixture) {
 		if !slices.Equal(eventIDs(got), []string{want.ID}) {
 			t.Fatalf("event claim %d = %v, want %s", i, eventIDs(got), want.ID)
 		}
+	}
+}
+
+// claimsToTheMillisecond: due times and leases that differ by less than a
+// millisecond are the same time.
+func claimsToTheMillisecond(t *testing.T, w store.Webhooks, e *domain.WebhookEndpoint) {
+	t.Helper()
+	const early, late = 100 * time.Microsecond, 900 * time.Microsecond
+	d := delivery(e, ts(0))
+	d.NextAttemptAt = ts(late)
+	must(t, w.CreateWebhookDelivery(ctx, d))
+	a, o := outboxEvent(e.TenantID, ts(0))
+	must(t, w.AppendAuditEventWithOutbox(ctx, a, o))
+
+	got, err := w.ClaimWebhookDeliveries(ctx, ts(early), ts(time.Minute+early), "one", 10)
+	must(t, err)
+	if !slices.Equal(deliveryIDs(got), []string{d.ID}) {
+		t.Fatalf("claimed %v: due within this millisecond", deliveryIDs(got))
+	}
+	events, err := w.ClaimWebhookEvents(ctx, ts(early), ts(time.Minute+early), "one", 10)
+	must(t, err)
+	if !slices.Equal(eventIDs(events), []string{o.ID}) {
+		t.Fatalf("claimed events %v", eventIDs(events))
+	}
+	if got := claimDeliveries(t, w, ts(time.Minute+late), "two", 10); len(got) != 0 {
+		t.Fatalf("claimed %v in the millisecond its lease ends", deliveryIDs(got))
+	}
+	if got := claimEvents(t, w, ts(time.Minute+late), "two", 10); len(got) != 0 {
+		t.Fatalf("claimed %v in the millisecond its lease ends", eventIDs(got))
 	}
 }
 
@@ -1065,8 +1099,49 @@ func testWebhookDeliveryTenant(t *testing.T, f fixture) {
 		wrong = append(wrong, d)
 	}
 	right := delivery(inA, ts(0))
-	must(t, w.FanOutWebhookEvent(ctx, o.ID, "fan", append(wrong, right)))
+	all := append(wrong, right)
+	slices.SortFunc(all, func(a, b *domain.WebhookDelivery) int { return cmp.Compare(b.EndpointID, a.EndpointID) })
+	given := slices.Clone(all)
+	must(t, w.FanOutWebhookEvent(ctx, o.ID, "fan", all))
+	if !slices.Equal(all, given) {
+		t.Fatal("the fan-out reordered the caller's deliveries")
+	}
 	if got := claimDeliveries(t, w, ts(time.Hour), "c", 10); !slices.Equal(deliveryIDs(got), []string{right.ID}) {
 		t.Fatalf("claimable = %v, want only the delivery of the endpoint's tenant", deliveryIDs(got))
+	}
+}
+
+// testWebhookDeleteDuringExpiry: an endpoint is deleted while its expired
+// deliveries are being swept. The two take the rows in different orders, which
+// a database may answer with a deadlock. Neither call may fail.
+func testWebhookDeleteDuringExpiry(t *testing.T, f fixture) {
+	w := f.webhooks()
+	tn := f.tenant("acme")
+	const n = 300
+	for round := range 3 {
+		e := f.endpoint(w, tn.ID, ts(0))
+		for i := range n {
+			d := delivery(e, ts(time.Duration(i)*time.Millisecond))
+			// 7 has no factor in common with n: every delivery gets its own
+			// expiry, in another order than they were made.
+			d.ExpiresAt = ts(time.Duration(i*7%n) * time.Second)
+			must(t, w.CreateWebhookDelivery(ctx, d))
+		}
+		errs := together(
+			func() error { _, err := f.st.DeleteExpired(ctx, ts(time.Hour)); return err },
+			func() error { return w.DeleteWebhookEndpoint(ctx, tn.ID, e.ID) },
+		)
+		for i, err := range errs {
+			if err != nil {
+				t.Fatalf("round %d, call %d: %v", round, i, err)
+			}
+		}
+		_, err := w.GetWebhookEndpoint(ctx, tn.ID, e.ID)
+		wantErr(t, err, domain.ErrNotFound)
+		_, total, err := w.ListWebhookDeliveries(ctx, tn.ID, e.ID, store.WebhookDeliveryFilter{}, store.Page{Limit: 1})
+		must(t, err)
+		if left := claimDeliveries(t, w, ts(time.Hour), "c", n); total != 0 || len(left) != 0 {
+			t.Fatalf("round %d: %d deliveries left, %d claimable", round, total, len(left))
+		}
 	}
 }

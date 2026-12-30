@@ -75,11 +75,27 @@ func TestMySQLWebhooksMigrationResumes(t *testing.T) {
 	}
 }
 
-// TestSQLWebhookAuditIsAtomic: the audit event and its outbox row are written
-// together or not at all, whichever of the two is refused.
+// The audit event and its outbox row are written together or not at all,
+// whichever of the two is refused.
 func TestSQLWebhookAuditIsAtomic(t *testing.T) {
+	checkWebhookAuditIsAtomic(t, migrated(t, sqliteDB(t), sqlstore.DialectSQLite))
+}
+
+func TestPostgresWebhookAuditIsAtomic(t *testing.T) {
+	checkWebhookAuditIsAtomic(t, migrated(t, postgresDB(t), sqlstore.DialectPostgres))
+}
+
+func TestPgBouncerWebhookAuditIsAtomic(t *testing.T) {
+	checkWebhookAuditIsAtomic(t, pgBouncerStores(t)(t))
+}
+
+func TestMySQLWebhookAuditIsAtomic(t *testing.T) {
+	checkWebhookAuditIsAtomic(t, migrated(t, mysqlDB(t), sqlstore.DialectMySQL))
+}
+
+func checkWebhookAuditIsAtomic(t *testing.T, st store.Store) {
+	t.Helper()
 	ctx := context.Background()
-	st := migrated(t, sqliteDB(t), sqlstore.DialectSQLite)
 	w, ok := st.(store.Webhooks)
 	if !ok {
 		t.Fatalf("%T does not implement store.Webhooks", st)
@@ -125,5 +141,58 @@ func TestSQLWebhookAuditIsAtomic(t *testing.T) {
 	must(err)
 	if len(rows) != 1 || rows[0].ID != "e1" {
 		t.Fatalf("outbox rows = %d, want the one of e1", len(rows))
+	}
+}
+
+// TestSQLiteWebhookClaimKeepsWhatItTook makes the database refuse the second
+// row of a claim, with a trigger. The claim returns the row it had taken,
+// which would otherwise wait for its lease to run out.
+func TestSQLiteWebhookClaimKeepsWhatItTook(t *testing.T) {
+	ctx := context.Background()
+	db := sqliteDB(t)
+	st := migrated(t, db, sqlstore.DialectSQLite)
+	w, ok := st.(store.Webhooks)
+	if !ok {
+		t.Fatalf("%T does not implement store.Webhooks", st)
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := time.UnixMilli(1000).UTC()
+	must(st.CreateTenant(ctx, &domain.Tenant{ID: "t1", Slug: "acme", Name: "Acme", Status: domain.StatusActive,
+		CreatedAt: at, UpdatedAt: at}))
+	must(w.CreateWebhookEndpoint(ctx, &domain.WebhookEndpoint{ID: "ep", TenantID: "t1", URL: "https://hooks.example/",
+		EventTypes: []string{"*"}, Status: domain.WebhookActive, CreatedAt: at, UpdatedAt: at}))
+	for _, id := range []string{"1", "2"} {
+		must(w.AppendAuditEventWithOutbox(ctx, &domain.AuditEvent{ID: id, TenantID: "t1", Type: "a.b", CreatedAt: at},
+			&domain.WebhookEvent{ID: id, TenantID: "t1", Type: "a.b", Payload: "{}", CreatedAt: at, ExpiresAt: at.Add(time.Hour)}))
+		must(w.CreateWebhookDelivery(ctx, &domain.WebhookDelivery{ID: id, EndpointID: "ep", TenantID: "t1", EventID: id,
+			EventType: "a.b", Payload: "{}", State: domain.DeliveryPending, NextAttemptAt: at, CreatedAt: at,
+			ExpiresAt: at.Add(time.Hour)}))
+	}
+	for _, table := range []string{"webhook_outbox", "webhook_deliveries"} {
+		_, err := db.Exec("CREATE TRIGGER refuse_" + table + " BEFORE UPDATE ON " + table +
+			" WHEN OLD.id = '2' BEGIN SELECT RAISE(ABORT, 'refused'); END")
+		must(err)
+	}
+	now, until := at.Add(time.Second), at.Add(time.Minute)
+
+	events, err := w.ClaimWebhookEvents(ctx, now, until, "a", 10)
+	if err != nil || len(events) != 1 || events[0].ID != "1" {
+		t.Fatalf("events = %d, %v; want the first row and no error", len(events), err)
+	}
+	deliveries, err := w.ClaimWebhookDeliveries(ctx, now, until, "a", 10)
+	if err != nil || len(deliveries) != 1 || deliveries[0].ID != "1" {
+		t.Fatalf("deliveries = %d, %v; want the first row and no error", len(deliveries), err)
+	}
+	// With nothing taken, the error is returned.
+	if events, err := w.ClaimWebhookEvents(ctx, now, until, "b", 10); err == nil || len(events) != 0 {
+		t.Fatalf("events = %d, %v; want the error", len(events), err)
+	}
+	if deliveries, err := w.ClaimWebhookDeliveries(ctx, now, until, "b", 10); err == nil || len(deliveries) != 0 {
+		t.Fatalf("deliveries = %d, %v; want the error", len(deliveries), err)
 	}
 }
