@@ -35,7 +35,7 @@ function strayPaths(code) {
 
 test("the SDK matches the OpenAPI document", () => {
   const paths = documented();
-  assert.equal(ROUTES.length, 24);
+  assert.equal(ROUTES.length, 31);
   for (const [method, path] of ROUTES) assert.ok(paths.has(`${method} ${path}`), `${method} ${path} is not in openapi.yaml`);
 
   // ROUTES is every route there is: a call with a path written out would not be looked up above.

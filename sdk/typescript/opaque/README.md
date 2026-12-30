@@ -19,11 +19,12 @@ Build it first with `npm ci && npm run build` in this directory.
 ## Use
 
 ```ts
-import { fetchTransport, signUp, signIn, resetPassword, changePassword, proveLogin } from "@chabi/opaque";
+import { fetchTransport, signUp, acceptInvitation, signIn, resetPassword, changePassword, proveLogin } from "@chabi/opaque";
 
 const t = fetchTransport({ baseUrl: "https://id.example.com", clientId: "app_..." });
 
 await signUp(t, { email, password, name });         // register/start + register/finish
+await acceptInvitation(t, { token, password, name });  // invitation/start + invitation/finish
 const session = await signIn(t, { email, password, deviceToken }); // login/start + login/finish
 await resetPassword(t, { token, password });        // token from the reset email
 await changePassword(t, { accessToken, password }); // signed in within the last 5 minutes
@@ -58,6 +59,22 @@ await signUp(t, { email, password, name, fields: { team: "Research", badge: 1204
 - A transport of your own gets `fields` as an object among the strings of the body, and has to
   send it as JSON.
 
+## Invitations
+
+`acceptInvitation` makes the account of an invitation (new in Chabi, not independently reviewed),
+also while the tenant has closed sign-up. It does not sign the user in.
+
+- **The token is a secret**: whoever has it can create the account. It goes in the body of both
+  requests. A page that gets it from a link should load nothing from others and take it out of the
+  address bar.
+- `name` and `fields` are optional. What is left out keeps the value in the invitation, and `null`
+  clears a field. `fields` follows the rules above.
+- `fetchTransport` shows the token in no error, as it does with the values of fields.
+- A transport of your own gets the operations `invitation/start` and `invitation/finish`. Both take
+  the application's credentials.
+- To show whom an invitation is for, call `inspectInvitation` of
+  [`@chabi/sdk`](../sdk/README.md#invite-people).
+
 ## Fixed configuration
 
 The suite is fixed: ristretto255, SHA-512, 3DH, no identities, Argon2id (t=3,
@@ -83,7 +100,7 @@ that returns the `data` of Chabi's answer and throws `ChabiOpaqueError` on an er
 ## Things to know
 
 - **Password rules are yours.** Chabi never sees the password, so it cannot check it.
-  The app must refuse weak and breached passwords before `signUp`, `resetPassword` and
+  The app must refuse weak and breached passwords before `signUp`, `acceptInvitation`, `resetPassword` and
   `changePassword`, for example with a k-anonymity range query that sends only a
   5-character SHA-1 prefix. The SDK does not do this.
 - **CSP:** the WebAssembly needs `'wasm-unsafe-eval'` in `script-src`.

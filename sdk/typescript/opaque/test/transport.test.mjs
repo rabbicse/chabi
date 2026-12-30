@@ -9,8 +9,8 @@ import {
   fetchTransport,
 } from "../dist/index.js";
 
-const OPS = ["login/start", "login/finish", "register/start", "register/finish", "reset/start", "reset/finish", "me/start", "me/finish"];
-const WITH_CLIENT = new Set(["login/start", "login/finish", "register/start", "register/finish", "reset/start"]);
+const OPS = ["login/start", "login/finish", "register/start", "register/finish", "reset/start", "reset/finish", "invitation/start", "invitation/finish", "me/start", "me/finish"];
+const WITH_CLIENT = new Set(["login/start", "login/finish", "register/start", "register/finish", "reset/start", "invitation/start", "invitation/finish"]);
 const PATHS = {
   "login/start": "/api/v1/auth/opaque/login/start",
   "login/finish": "/api/v1/auth/opaque/login/finish",
@@ -18,6 +18,8 @@ const PATHS = {
   "register/finish": "/api/v1/auth/opaque/register/finish",
   "reset/start": "/api/v1/auth/opaque/reset/start",
   "reset/finish": "/api/v1/auth/opaque/reset/finish",
+  "invitation/start": "/api/v1/auth/opaque/invitation/start",
+  "invitation/finish": "/api/v1/auth/opaque/invitation/finish",
   "me/start": "/api/v1/users/me/opaque/start",
   "me/finish": "/api/v1/users/me/opaque/finish",
 };

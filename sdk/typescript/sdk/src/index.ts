@@ -20,5 +20,6 @@ export {
 } from "./errors.js";
 export type {
   User, Profile, Tokens, Authorization, Introspection, MfaEnrollment, Group, GroupInput, GroupUpdate, Page, Role,
+  Invitation, InvitationAcceptance, InvitationInfo, InvitationInput, InvitationPage, InvitationSending, SentInvitation,
   UserFields, UserFieldsInput, ProfileUpdate, SignUpField,
 } from "./types.js";

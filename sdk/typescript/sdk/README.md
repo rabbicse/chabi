@@ -150,7 +150,7 @@ export function finishSignIn(mfaToken: string, mfaCode: string, forwarded: Forwa
 After a wrong code (`invalid_mfa_code`) the same `mfaToken` can be tried again. A tenant that
 requires MFA answers in another way for a user who has none: see
 [When the tenant requires MFA](#when-the-tenant-requires-mfa). The client
-also has `register`, `signUpFields`, `refresh`, `logout`, `profile`, `updateProfile`, `authorize`, `exchangeCode`,
+also has `register`, `signUpFields`, `inspectInvitation`, `acceptInvitation`, `refresh`, `logout`, `profile`, `updateProfile`, `authorize`, `exchangeCode`,
 `introspect` and `clientCredentials`. The last one gets a token for the application itself,
 with no user in it.
 
@@ -338,6 +338,51 @@ export async function addToSupport(admin: string, tenantId: string, roleId: stri
 - **No `ETag` and no `If-Match`.** An update overwrites what somebody else changed in the
   meantime. `request` does not give or take these headers either: where you need them, call the
   route with `fetch`.
+
+### Invite people
+
+An administrator can invite a person by email, with roles, groups and values of user fields (new
+in Chabi, not independently reviewed). It works while the tenant has closed sign-up too:
+
+```ts
+import type { InvitationInfo } from "@chabi/sdk";
+
+/** Chabi mails the token to the address. */
+export async function invite(admin: string, tenantId: string, email: string, groupId: string): Promise<string> {
+  const { invitation } = await chabi.createInvitation(admin, tenantId, { email, groupIds: [groupId], fields: { team: "Research" } });
+  return invitation.id;
+}
+
+/** The page behind the link: whom to greet. It does not use the token up. */
+export const greet = (token: string, forwarded: Forwarded): Promise<InvitationInfo> => chabi.inspectInvitation(token, { forwarded });
+
+/** Makes the account. It does not sign the user in: call login next. */
+export function join(token: string, password: string, forwarded: Forwarded): Promise<User> {
+  return chabi.acceptInvitation({ token, password }, { forwarded });
+}
+```
+
+- **The token is a secret.** Whoever has it can create the account. A page that gets it from a link
+  should load nothing from others and take it out of the address bar. The SDK sends it in the body
+  only, and shows it in no error, as [What an error hides](#what-an-error-hides) says.
+- **With `sendEmail: false` Chabi mails nothing**, and the answer has the `token` for you to hand
+  over. The address is then not verified by the acceptance. `token` is `undefined` when Chabi mailed
+  it. It can be read as a property but is not printed: `console.log`, `JSON.stringify` and
+  `{ ...sent }` leave it out, and `raw` of this answer too.
+- `createInvitation` also takes `name`, `roleIds` and `expiresInSeconds` (from one hour to 30 days, 7
+  days unless given). What you leave out is not sent. A role or a group with the permission
+  `chabi:admin` makes the person an administrator.
+- **An open invitation of the same address is replaced**, and its token stops working. So after a
+  lost answer, call `createInvitation` again.
+- `acceptInvitation` takes `name` and `fields` too. What is left out keeps the value in the
+  invitation, and `null` clears a field.
+- Every token that is no good answers `invalid_verification_token`, whatever is wrong with it. The other
+  codes are `email_taken`, `invitation_in_progress` (try again in a moment) and, for `resendInvitation` and
+  `revokeInvitation`, `invitation_closed`.
+- `createInvitation`, `listInvitations`, `getInvitation`, `resendInvitation` and `revokeInvitation` are an
+  administrator's: what [Manage groups](#manage-groups) says about the first argument, IDs and pages
+  holds here too. `listInvitations` also takes a `status`.
+- `PublicClient` has `inspectInvitation` and `acceptInvitation`, and none of the administrator's.
 
 ## Sign users in without a server
 

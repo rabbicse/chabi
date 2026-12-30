@@ -27,7 +27,8 @@ function segment(value: unknown, name: string): string {
   return encodeURIComponent(id);
 }
 
-function pageQuery(page: Page | undefined): string {
+/** The query of a list. `filters` are the members of the page that this list takes as a text. */
+function pageQuery(page: Page | undefined, filters: readonly string[] = []): string {
   if (page === undefined) return "";
   const from = input(page);
   const query = new URLSearchParams();
@@ -37,6 +38,7 @@ function pageQuery(page: Page | undefined): string {
     if (!Number.isSafeInteger(value)) throw new TypeError(`${name} must be a whole number`);
     query.set(name, String(value));
   }
+  for (const name of filters) if (from[name] !== undefined) query.set(name, need(from[name], name));
   return query.size === 0 ? "" : `?${query}`;
 }
 
@@ -46,13 +48,13 @@ export function manage(
   [method, path]: Route,
   bearer: string,
   ids: Record<string, unknown>,
-  { body, page }: { body?: Record<string, unknown>; page?: Page } = {},
+  { body, page, filters }: { body?: Record<string, unknown>; page?: Page; filters?: readonly string[] } = {},
   extra?: CallExtra,
 ): Promise<unknown> {
   need(bearer, "bearer"); // without one, `request` would send the client secret
   const segments = Object.entries(ids).map(([name, id]) => segment(id, name));
   const filled = path.replace(/\{\w+\}/g, () => segments.shift() as string);
-  return api.request(method, filled + pageQuery(page), { body, bearer }, extra);
+  return api.request(method, filled + pageQuery(page, filters), { body, bearer }, extra);
 }
 
 export function newGroup(given: GroupInput): Record<string, unknown> {

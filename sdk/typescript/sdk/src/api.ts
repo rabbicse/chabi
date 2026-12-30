@@ -15,7 +15,9 @@ import { assertFunction, createHttp } from "./http.js";
 import type { Http } from "./http.js";
 import { randomToken, sameString } from "./pkce.js";
 import type { Pkce } from "./pkce.js";
-import type { Authorization, Introspection, MfaEnrollment, Profile, ProfileUpdate, SignUpField, Tokens, User, UserFieldsInput } from "./types.js";
+import type {
+  Authorization, Introspection, InvitationAcceptance, InvitationInfo, MfaEnrollment, Profile, ProfileUpdate, SignUpField, Tokens, User, UserFieldsInput,
+} from "./types.js";
 
 /**
  * How a client says which application it is: it gets the body of a call and returns the
@@ -192,6 +194,17 @@ export function toTokens(answer: unknown, now: number): Tokens {
   return tokens;
 }
 
+export function toInvitationInfo(answer: unknown): InvitationInfo {
+  const raw = objectOf(answer, "the invitation");
+  return {
+    tenantName: text(raw, "tenant_name"),
+    email: text(raw, "email"),
+    name: optionalText(raw, "name") ?? "",
+    expiresAt: text(raw, "expires_at"),
+    raw,
+  };
+}
+
 export function toMfaEnrollment(answer: unknown): MfaEnrollment {
   const raw = objectOf(answer, "the enrollment");
   return {
@@ -257,13 +270,13 @@ export function putText(body: Record<string, unknown>, member: string, value: un
   body[member] = value;
 }
 
-function putFlag(body: Record<string, unknown>, member: string, value: unknown, name: string): void {
+export function putFlag(body: Record<string, unknown>, member: string, value: unknown, name: string): void {
   if (value === undefined) return;
   if (typeof value !== "boolean") throw new TypeError(`${name} must be true or false`);
   body[member] = value;
 }
 
-function putFields(body: Record<string, unknown>, given: unknown): void {
+export function putFields(body: Record<string, unknown>, given: unknown): void {
   const fields = given === undefined ? undefined : writeFields(given);
   if (fields !== undefined) body["fields"] = fields;
 }
@@ -287,6 +300,8 @@ export type Route = readonly [method: Method, path: string];
 const route = (method: Method, path: string): Route => Object.freeze([method, path] as const);
 
 const REGISTER = route("POST", "/api/v1/auth/register");
+const INSPECT_INVITATION = route("POST", "/api/v1/auth/invitations/inspect");
+const ACCEPT_INVITATION = route("POST", "/api/v1/auth/invitations/accept");
 const LOGIN = route("POST", "/api/v1/auth/login");
 const LOGIN_MFA = route("POST", "/api/v1/auth/login/mfa");
 const ENROLL = route("POST", "/api/v1/auth/login/mfa/enroll");
@@ -313,11 +328,19 @@ export const ADD_GROUP_MEMBER = route("PUT", "/api/v1/tenants/{tenant_id}/groups
 export const REMOVE_GROUP_MEMBER = route("DELETE", "/api/v1/tenants/{tenant_id}/groups/{id}/members/{user_id}");
 export const LIST_USER_GROUPS = route("GET", "/api/v1/tenants/{tenant_id}/users/{id}/groups");
 
+// The administrator's operations on invitations, for invitations.ts.
+export const CREATE_INVITATION = route("POST", "/api/v1/tenants/{tenant_id}/invitations");
+export const LIST_INVITATIONS = route("GET", "/api/v1/tenants/{tenant_id}/invitations");
+export const GET_INVITATION = route("GET", "/api/v1/tenants/{tenant_id}/invitations/{id}");
+export const REVOKE_INVITATION = route("DELETE", "/api/v1/tenants/{tenant_id}/invitations/{id}");
+export const RESEND_INVITATION = route("POST", "/api/v1/tenants/{tenant_id}/invitations/{id}/resend");
+
 /** Every route an operation calls (`request` takes its own). A test looks each one up in src/api/openapi.yaml. */
 export const ROUTES: readonly Route[] = Object.freeze([
   REGISTER, LOGIN, LOGIN_MFA, ENROLL, REFRESH, LOGOUT, PROFILE, UPDATE_PROFILE, SIGN_UP_FIELDS, INTROSPECT, AUTHORIZE, TOKEN,
   CREATE_GROUP, LIST_GROUPS, GET_GROUP, UPDATE_GROUP, DELETE_GROUP, LIST_GROUP_ROLES, ASSIGN_GROUP_ROLE,
   UNASSIGN_GROUP_ROLE, LIST_GROUP_MEMBERS, ADD_GROUP_MEMBER, REMOVE_GROUP_MEMBER, LIST_USER_GROUPS,
+  INSPECT_INVITATION, ACCEPT_INVITATION, CREATE_INVITATION, LIST_INVITATIONS, GET_INVITATION, REVOKE_INVITATION, RESEND_INVITATION,
 ]);
 
 export class AuthApi {
@@ -355,6 +378,18 @@ export class AuthApi {
     putText(body, "name", from["name"], "name");
     putFields(body, from["fields"]);
     return toUser(await this.#post(REGISTER, body, extra));
+  }
+
+  async inspectInvitation(token: string, extra?: CallExtra): Promise<InvitationInfo> {
+    return toInvitationInfo(await this.#post(INSPECT_INVITATION, { token: need(token, "token") }, extra));
+  }
+
+  async acceptInvitation(given: InvitationAcceptance, extra?: CallExtra): Promise<User> {
+    const from = input(given);
+    const body: Record<string, unknown> = { token: need(from["token"], "token"), password: need(from["password"], "password") };
+    putText(body, "name", from["name"], "name");
+    putFields(body, from["fields"]);
+    return toUser(await this.#post(ACCEPT_INVITATION, body, extra));
   }
 
   async login(given: { email: string; password: string; deviceToken?: string }, extra?: CallExtra): Promise<Tokens> {

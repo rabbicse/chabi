@@ -16,8 +16,9 @@ export async function fakeChabi() {
     switch (op) {
       case "register/start":
       case "reset/start":
+      case "invitation/start":
       case "me/start": {
-        const email = op === "register/start" ? body.email : op === "me/start" ? "me@example.com" : "reset@example.com";
+        const email = op === "register/start" ? body.email : `${op.split("/")[0]}@example.com`;
         const { registrationResponse } = server.createRegistrationResponse({
           serverSetup,
           userIdentifier: email,
@@ -29,12 +30,13 @@ export async function fakeChabi() {
       }
       case "register/finish":
       case "reset/finish":
+      case "invitation/finish":
       case "me/finish": {
         const email = registrations.get(body.registration_id);
         if (email === undefined) throw new ChabiOpaqueError(400, "invalid_input", "bad registration");
         registrations.delete(body.registration_id);
         records.set(email, body.record);
-        return op === "register/finish" ? { email } : {};
+        return op === "register/finish" || op === "invitation/finish" ? { email } : {};
       }
       case "login/start": {
         const { serverLoginState, loginResponse } = server.startLogin({
