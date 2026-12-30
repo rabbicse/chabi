@@ -307,7 +307,7 @@ type Mutation {
 
   """
   Finishes a password reset with OPAQUE and, as resetPassword does, revokes the
-  user's sessions. token is the one the reset was started with. record is what
+  user's sessions and removes every provider account linked to the user. token is the one the reset was started with. record is what
   the client made from registrationResponse, as base64url without padding.
   Takes no application credentials. Returns true.
   Experimental, off by default, not independently
@@ -345,7 +345,9 @@ type Mutation {
 
   """
   Sets a new password with the token from the reset email and revokes the
-  user's sessions. Returns true.
+  user's sessions. It also removes every provider account linked to the user
+  (Google, GitHub and generic providers), so none of them signs the user in
+  until it is linked again. Returns true.
   """
   resetPassword(token: String!, newPassword: String!): Boolean
 
@@ -383,8 +385,9 @@ type Mutation {
 
   """
   Starts linking the signed-in user's account to one at a provider ("google",
-  "github", or the name of a generic provider of the tenant). Needs the
-  password. Rate limited.
+  "github", or the name of a generic provider of the tenant). A generic
+  provider whose discovery document cannot be read fails with
+  external_sign_in_failed. Needs the password. Rate limited.
   """
   startExternalLink(provider: String!, redirectUri: String!, password: String): ExternalLoginStart
 

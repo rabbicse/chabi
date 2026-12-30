@@ -148,10 +148,11 @@ type AuthServiceClient interface {
 	// reviewed; NOT_FOUND unless CHABI_OPAQUE_KEY is set.
 	StartOPAQUEReset(ctx context.Context, in *StartOPAQUEResetRequest, opts ...grpc.CallOption) (*StartOPAQUEResetResponse, error)
 	// FinishOPAQUEReset stores the record the client made and, as ResetPassword
-	// does, revokes all of the user's sessions. Send the token the reset was
-	// started with. No application credentials are needed: the token is the
-	// credential. Experimental, off by default, not independently reviewed;
-	// NOT_FOUND unless CHABI_OPAQUE_KEY is set.
+	// does, revokes all of the user's sessions and removes every provider
+	// account linked to the user. Send the token the reset was started with. No
+	// application credentials are needed: the token is the credential.
+	// Experimental, off by default, not independently reviewed; NOT_FOUND
+	// unless CHABI_OPAQUE_KEY is set.
 	FinishOPAQUEReset(ctx context.Context, in *FinishOPAQUEResetRequest, opts ...grpc.CallOption) (*FinishOPAQUEResetResponse, error)
 	// StartExternalLogin starts a sign-in with Google, GitHub or a generic
 	// OpenID Connect provider of the tenant (new, not independently reviewed).
@@ -211,8 +212,10 @@ type AuthServiceClient interface {
 	// the address belongs to an account.
 	ForgotPassword(ctx context.Context, in *ForgotPasswordRequest, opts ...grpc.CallOption) (*ForgotPasswordResponse, error)
 	// ResetPassword sets a new password using the token from the reset email
-	// and revokes all of the user's sessions. The token is single use. No
-	// application credentials are needed: the token is the credential.
+	// and revokes all of the user's sessions. It also removes every provider
+	// account linked to the user (Google, GitHub and generic providers), so none
+	// of them signs the user in until it is linked again. The token is single
+	// use. No application credentials are needed: the token is the credential.
 	ResetPassword(ctx context.Context, in *ResetPasswordRequest, opts ...grpc.CallOption) (*ResetPasswordResponse, error)
 }
 
@@ -556,10 +559,11 @@ type AuthServiceServer interface {
 	// reviewed; NOT_FOUND unless CHABI_OPAQUE_KEY is set.
 	StartOPAQUEReset(context.Context, *StartOPAQUEResetRequest) (*StartOPAQUEResetResponse, error)
 	// FinishOPAQUEReset stores the record the client made and, as ResetPassword
-	// does, revokes all of the user's sessions. Send the token the reset was
-	// started with. No application credentials are needed: the token is the
-	// credential. Experimental, off by default, not independently reviewed;
-	// NOT_FOUND unless CHABI_OPAQUE_KEY is set.
+	// does, revokes all of the user's sessions and removes every provider
+	// account linked to the user. Send the token the reset was started with. No
+	// application credentials are needed: the token is the credential.
+	// Experimental, off by default, not independently reviewed; NOT_FOUND
+	// unless CHABI_OPAQUE_KEY is set.
 	FinishOPAQUEReset(context.Context, *FinishOPAQUEResetRequest) (*FinishOPAQUEResetResponse, error)
 	// StartExternalLogin starts a sign-in with Google, GitHub or a generic
 	// OpenID Connect provider of the tenant (new, not independently reviewed).
@@ -619,8 +623,10 @@ type AuthServiceServer interface {
 	// the address belongs to an account.
 	ForgotPassword(context.Context, *ForgotPasswordRequest) (*ForgotPasswordResponse, error)
 	// ResetPassword sets a new password using the token from the reset email
-	// and revokes all of the user's sessions. The token is single use. No
-	// application credentials are needed: the token is the credential.
+	// and revokes all of the user's sessions. It also removes every provider
+	// account linked to the user (Google, GitHub and generic providers), so none
+	// of them signs the user in until it is linked again. The token is single
+	// use. No application credentials are needed: the token is the credential.
 	ResetPassword(context.Context, *ResetPasswordRequest) (*ResetPasswordResponse, error)
 }
 

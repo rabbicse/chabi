@@ -105,6 +105,10 @@ tags:
       issuer URL, and users sign in, sign up and link at it through the same routes, with the
       provider's name in the path. Chabi is a client of the provider; this is not a claim of
       certification or conformance either.
+
+      A password reset, with a password or with OPAQUE, removes every provider account linked
+      to the user: Google, GitHub and generic providers alike, also while social sign-in is
+      off. The user can link them again after signing in.
   - name: Account recovery
     description: Email verification and password reset.
   - name: Self-service
@@ -828,7 +832,10 @@ paths:
       tags: [Account recovery]
       operationId: resetPassword
       summary: Finish a password reset
-      description: Sets the new password, revokes every session of the user and clears any lockout.
+      description: |
+        Sets the new password, revokes every session of the user and clears any lockout. It
+        also removes every provider account linked to the user (Google, GitHub and generic
+        providers), so none of them signs the user in until it is linked again.
       security: []
       requestBody:
         required: true
@@ -1067,7 +1074,8 @@ paths:
         **Experimental, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
         while off). Does what `POST /api/v1/auth/password/reset` does, with the uploaded
         record in place of a new password: uses the token up, stores the record, revokes
-        every session of the user, clears any lockout and marks the email verified.
+        every session of the user, removes every provider account linked to the user (Google,
+        GitHub and generic providers), clears any lockout and marks the email verified.
 
         A `registration_id` or `record` that is not valid, or a token other than the one the
         reset started with, answers `400 invalid_input` and leaves the token unused. A
@@ -4278,6 +4286,8 @@ components:
         claim_mapping:
           allOf:
             - $ref: "#/components/schemas/IdentityProviderClaims"
+            - type: object
+              required: [email, email_verified, name]
           description: The names in use at a generic provider; three empty strings for `google` and `github`.
         trust_email_verified: { type: boolean, description: Always false for `google` and `github`. }
         display_name: { type: string, description: "What emails to users call the provider: `Google`, `GitHub`, or a generic provider's own." }

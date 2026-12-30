@@ -385,6 +385,8 @@ class AccountServiceServicer:
         """StartExternalLink starts linking the caller's account to one at a
         provider. It needs the caller's password. Finish with FinishExternalLink.
         A provider the caller has already linked is ALREADY_EXISTS ("conflict").
+        It fails with "external_sign_in_failed" (UNAUTHENTICATED) when a generic
+        provider's discovery document cannot be read.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')

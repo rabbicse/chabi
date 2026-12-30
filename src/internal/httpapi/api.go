@@ -134,7 +134,8 @@ func (a *API) routes() {
 	a.handle("POST /api/v1/auth/opaque/register/finish", a.opaqueSignUpFinish)
 	a.handle("POST /api/v1/auth/opaque/reset/start", a.opaqueResetStart)
 	a.handle("POST /api/v1/auth/opaque/reset/finish", a.opaqueResetFinish)
-	// Social sign-in (Google, GitHub): not_found while CHABI_SOCIAL_KEY is unset.
+	// Social sign-in (Google, GitHub, generic OpenID Connect providers):
+	// not_found while CHABI_SOCIAL_KEY is unset.
 	a.handle("POST /api/v1/auth/external/{provider}/start", a.startExternal)
 	a.handle("POST /api/v1/auth/external/{provider}/finish", a.finishExternal)
 	a.handle("POST /api/v1/oauth/authorize", a.authorize)
