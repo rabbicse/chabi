@@ -241,6 +241,11 @@ func (a *API) routes() {
 	a.handle("PUT "+t+"/identity-providers/{provider}", a.setIdentityProvider)
 	a.handle("GET "+t+"/identity-providers", a.listIdentityProviders)
 	a.handle("DELETE "+t+"/identity-providers/{provider}", a.deleteIdentityProvider)
+
+	// Webhooks (new, not independently reviewed): webhooks_unavailable while
+	// CHABI_WEBHOOK_KEY is unset. The server-wide ones need the root key.
+	a.webhookRoutes(t + "/webhooks")
+	a.webhookRoutes(serverWebhooks)
 }
 
 // ---- operations ----

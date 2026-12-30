@@ -16,12 +16,13 @@ info:
     |---|---|---|
     | Application | `client_id` + `client_secret` (HTTP Basic or JSON body). Public applications send `client_id` only. | `/auth/*` |
     | End user | `Authorization: Bearer <access_token>` | `/users/me*` |
-    | Administrator | `Authorization: Bearer <CHABI_ADMIN_KEY>` (all tenants), or the access token of a user holding `chabi:admin` (own tenant only) | `/tenants*` |
+    | Administrator | `Authorization: Bearer <CHABI_ADMIN_KEY>` (all tenants), or the access token of a user holding `chabi:admin` (own tenant only) | `/tenants*`, and `/webhooks*` with `CHABI_ADMIN_KEY` only |
 
     **Rate limiting.** `/api/v1/auth/*`, `/api/v1/oauth/*`, `/api/v1/users/me/password`,
     `/api/v1/users/me/mfa/*`, `/api/v1/users/me/opaque/*`, `/api/v1/users/me/passkeys` (and below) and
     `/api/v1/users/me/external-identities/*` are limited per client IP and
-    answer `429 rate_limited` with a `Retry-After` header.
+    answer `429 rate_limited` with a `Retry-After` header, and so are the test and redeliver
+    routes of webhooks.
 
     **Conditional requests (new).** Tenants, applications, users, roles, `/users/me` and
     identity providers carry a strong `ETag` on reads of one resource, on `201` creates and
@@ -34,7 +35,9 @@ info:
     the tenant's tag, so one value works for both. Setting an identity provider also takes
     `If-None-Match: *` (create only). An update without `If-Match` that keeps meeting
     concurrent changes answers `409 conflict`. The tag of `/users/me` covers the user's
-    roles and permissions too. Every other `/api/v1` route answers `400
+    roles and permissions too. A webhook endpoint carries an `ETag` too, and its `PATCH` takes
+    `If-Match`, but its read takes no `If-None-Match`: the tag leaves out what deliveries
+    count. Every other `/api/v1` route answers `400
     precondition_not_supported` to `If-Match` or `If-None-Match`, and an empty or malformed
     value is `400 validation_failed` (field `if_match` or `if_none_match`). Routes outside
     `/api/v1` ignore these headers.
@@ -113,6 +116,16 @@ tags:
     description: Role-based access control. Roles group permissions; users are assigned roles.
   - name: Sessions and audit
     description: Inspect and revoke sessions, and read the security audit trail.
+  - name: Webhooks
+    description: |
+      New, not independently reviewed, and off unless `CHABI_WEBHOOK_KEY` is set: Chabi posts
+      audit events to `https` endpoints as they happen. A tenant administrator manages the
+      endpoints of the tenant under `/tenants/{tenant_id}/webhooks`. Endpoints of the server,
+      under `/webhooks`, get the events of **every** tenant and need the root admin key.
+      Each request is signed (`Chabi-Signature`: HMAC-SHA256 of the time, a dot and the body).
+      An event can arrive more than once and out of order: drop duplicates by `event.id`. A
+      delivery that fails is tried up to 10 times over about a day. An endpoint on an address
+      that is not public is refused. While off, every route answers `403 webhooks_unavailable`.
   - name: Operations
     description: Health, metrics and key discovery. Not versioned and not enveloped.
 
@@ -3795,6 +3808,426 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
 
+  /api/v1/tenants/{tenant_id}/webhooks:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+    post:
+      tags: [Webhooks]
+      operationId: createWebhook
+      summary: Register a webhook endpoint of the tenant (new)
+      description: |
+        **New, not independently reviewed; `403 webhooks_unavailable` while `CHABI_WEBHOOK_KEY` is unset.**
+        Chabi posts each audit event of the tenant that passes the filters to the URL, signed with
+        the endpoint's secret. `url` and `event_types` are required. The answer holds the
+        signing `secret`, which **cannot be read again**; store it at the receiver. At most
+        about 10 endpoints (`409 webhook_limit_reached`). Takes no `Idempotency-Key`.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/WebhookInput"
+                - type: object
+                  required: [url, event_types]
+      responses:
+        "201": { $ref: "#/components/responses/WebhookWithSecret" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/WebhookConflict" }
+    get:
+      tags: [Webhooks]
+      operationId: listWebhooks
+      summary: List the webhook endpoints of the tenant (new)
+      description: |
+        **New, not independently reviewed; `403 webhooks_unavailable` while `CHABI_WEBHOOK_KEY` is unset.**
+        Newest first, without their secrets.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: Endpoints, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/Webhook" } }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/tenants/{tenant_id}/webhooks/{id}:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/ID"
+    get:
+      tags: [Webhooks]
+      operationId: getWebhook
+      summary: Get a webhook endpoint of the tenant (new)
+      description: |
+        **New, not independently reviewed; `403 webhooks_unavailable` while `CHABI_WEBHOOK_KEY` is unset.**
+        The `ETag` is for a later `PATCH` with `If-Match`. It does not cover what
+        deliveries count (`consecutive_failures`, `failing_since`, `last_success_at`,
+        `last_failure_at`), so this read takes no `If-None-Match`.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/Webhook" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [Webhooks]
+      operationId: updateWebhook
+      summary: Change a webhook endpoint of the tenant (new)
+      description: |
+        **New, not independently reviewed; `403 webhooks_unavailable` while `CHABI_WEBHOOK_KEY` is unset.**
+        Fields left out keep their value. `enabled: false` stops deliveries: pending ones end
+        as failed. `enabled: true` starts an endpoint again and forgets its failures; events of
+        the time in between are not sent. The secret is changed with `rotate-secret`.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/WebhookInput" }
+      responses:
+        "200": { $ref: "#/components/responses/Webhook" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/WebhookConflict" }
+        "412": { $ref: "#/components/responses/PreconditionFailed" }
+    delete:
+      tags: [Webhooks]
+      operationId: deleteWebhook
+      summary: Delete a webhook endpoint of the tenant and its deliveries (new)
+      description: |
+        **New, not independently reviewed; `403 webhooks_unavailable` while `CHABI_WEBHOOK_KEY` is unset.**
+      security: [{ adminKey: [] }, { userToken: [] }]
+      responses:
+        "204": { description: Deleted }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/tenants/{tenant_id}/webhooks/{id}/rotate-secret:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/ID"
+    post:
+      tags: [Webhooks]
+      operationId: rotateWebhookSecret
+      summary: Give a webhook endpoint of the tenant a new signing secret (new)
+      description: |
+        **New, not independently reviewed; `403 webhooks_unavailable` while `CHABI_WEBHOOK_KEY` is unset.**
+        The answer holds the new `secret`, which **cannot be read again**. For 24 hours
+        (`previous_secret_until`) requests are signed with both the new and the old secret, so
+        that the receiver can change over. Rotating again in that time drops the oldest one.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/WebhookWithSecret" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/WebhookConflict" }
+  /api/v1/tenants/{tenant_id}/webhooks/{id}/test:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/ID"
+    post:
+      tags: [Webhooks]
+      operationId: testWebhook
+      summary: Send a test event to a webhook endpoint of the tenant (new)
+      description: |
+        **New, not independently reviewed; `403 webhooks_unavailable` while `CHABI_WEBHOOK_KEY` is unset.**
+        Queues a made-up event of type `webhook.test`, whatever the endpoint's filters are. It
+        is not in the audit trail. The answer is the pending delivery; the delivery list shows
+        what came of it. Limited per client IP together with the sign-in routes.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      responses:
+        "202": { $ref: "#/components/responses/WebhookDelivery" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/WebhookConflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/tenants/{tenant_id}/webhooks/{id}/deliveries:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/ID"
+    get:
+      tags: [Webhooks]
+      operationId: listWebhookDeliveries
+      summary: List the deliveries of a webhook endpoint of the tenant (new)
+      description: |
+        **New, not independently reviewed; `403 webhooks_unavailable` while `CHABI_WEBHOOK_KEY` is unset.**
+        Newest first. Delivered ones are kept for 7 days and failed ones for 30. Of the
+        receiver's answer only the status code is kept.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      parameters:
+        - name: state
+          in: query
+          description: Only deliveries in this state.
+          schema: { type: string, enum: [pending, delivered, failed] }
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: Deliveries, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/WebhookDelivery" } }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/tenants/{tenant_id}/webhooks/{id}/deliveries/{delivery_id}/redeliver:
+    parameters:
+      - $ref: "#/components/parameters/TenantID"
+      - $ref: "#/components/parameters/ID"
+      - $ref: "#/components/parameters/WebhookDeliveryID"
+    post:
+      tags: [Webhooks]
+      operationId: redeliverWebhook
+      summary: Send a delivery of a webhook endpoint of the tenant again (new)
+      description: |
+        **New, not independently reviewed; `403 webhooks_unavailable` while `CHABI_WEBHOOK_KEY` is unset.**
+        For a delivered or failed delivery; one that is still pending answers `409 conflict`.
+        The delivery and event IDs stay the same, and it gets a full set of attempts. Limited
+        per client IP together with the sign-in routes.
+      security: [{ adminKey: [] }, { userToken: [] }]
+      responses:
+        "202": { $ref: "#/components/responses/WebhookDelivery" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/WebhookConflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/webhooks:
+    post:
+      tags: [Webhooks]
+      operationId: createServerWebhook
+      summary: Register a webhook endpoint of the server (new)
+      description: |
+        **New, not independently reviewed; `403 webhooks_unavailable` while `CHABI_WEBHOOK_KEY` is unset.**
+        Chabi posts each audit event of every tenant that passes the filters to the URL, signed with
+        the endpoint's secret. `url` and `event_types` are required. The answer holds the
+        signing `secret`, which **cannot be read again**; store it at the receiver. At most
+        about 10 endpoints (`409 webhook_limit_reached`). Takes no `Idempotency-Key`.
+      security: [{ adminKey: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/WebhookInput"
+                - type: object
+                  required: [url, event_types]
+      responses:
+        "201": { $ref: "#/components/responses/WebhookWithSecret" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/WebhookConflict" }
+    get:
+      tags: [Webhooks]
+      operationId: listServerWebhooks
+      summary: List the webhook endpoints of the server (new)
+      description: |
+        **New, not independently reviewed; `403 webhooks_unavailable` while `CHABI_WEBHOOK_KEY` is unset.**
+        Newest first, without their secrets.
+      security: [{ adminKey: [] }]
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: Endpoints, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/Webhook" } }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/webhooks/{id}:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+    get:
+      tags: [Webhooks]
+      operationId: getServerWebhook
+      summary: Get a webhook endpoint of the server (new)
+      description: |
+        **New, not independently reviewed; `403 webhooks_unavailable` while `CHABI_WEBHOOK_KEY` is unset.**
+        The `ETag` is for a later `PATCH` with `If-Match`. It does not cover what
+        deliveries count (`consecutive_failures`, `failing_since`, `last_success_at`,
+        `last_failure_at`), so this read takes no `If-None-Match`.
+      security: [{ adminKey: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/Webhook" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [Webhooks]
+      operationId: updateServerWebhook
+      summary: Change a webhook endpoint of the server (new)
+      description: |
+        **New, not independently reviewed; `403 webhooks_unavailable` while `CHABI_WEBHOOK_KEY` is unset.**
+        Fields left out keep their value. `enabled: false` stops deliveries: pending ones end
+        as failed. `enabled: true` starts an endpoint again and forgets its failures; events of
+        the time in between are not sent. The secret is changed with `rotate-secret`.
+      security: [{ adminKey: [] }]
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/WebhookInput" }
+      responses:
+        "200": { $ref: "#/components/responses/Webhook" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/WebhookConflict" }
+        "412": { $ref: "#/components/responses/PreconditionFailed" }
+    delete:
+      tags: [Webhooks]
+      operationId: deleteServerWebhook
+      summary: Delete a webhook endpoint of the server and its deliveries (new)
+      description: |
+        **New, not independently reviewed; `403 webhooks_unavailable` while `CHABI_WEBHOOK_KEY` is unset.**
+      security: [{ adminKey: [] }]
+      responses:
+        "204": { description: Deleted }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/webhooks/{id}/rotate-secret:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+    post:
+      tags: [Webhooks]
+      operationId: rotateServerWebhookSecret
+      summary: Give a webhook endpoint of the server a new signing secret (new)
+      description: |
+        **New, not independently reviewed; `403 webhooks_unavailable` while `CHABI_WEBHOOK_KEY` is unset.**
+        The answer holds the new `secret`, which **cannot be read again**. For 24 hours
+        (`previous_secret_until`) requests are signed with both the new and the old secret, so
+        that the receiver can change over. Rotating again in that time drops the oldest one.
+      security: [{ adminKey: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/WebhookWithSecret" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/WebhookConflict" }
+  /api/v1/webhooks/{id}/test:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+    post:
+      tags: [Webhooks]
+      operationId: testServerWebhook
+      summary: Send a test event to a webhook endpoint of the server (new)
+      description: |
+        **New, not independently reviewed; `403 webhooks_unavailable` while `CHABI_WEBHOOK_KEY` is unset.**
+        Queues a made-up event of type `webhook.test`, whatever the endpoint's filters are. It
+        is not in the audit trail. The answer is the pending delivery; the delivery list shows
+        what came of it. Limited per client IP together with the sign-in routes.
+      security: [{ adminKey: [] }]
+      responses:
+        "202": { $ref: "#/components/responses/WebhookDelivery" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/WebhookConflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/webhooks/{id}/deliveries:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+    get:
+      tags: [Webhooks]
+      operationId: listServerWebhookDeliveries
+      summary: List the deliveries of a webhook endpoint of the server (new)
+      description: |
+        **New, not independently reviewed; `403 webhooks_unavailable` while `CHABI_WEBHOOK_KEY` is unset.**
+        Newest first. Delivered ones are kept for 7 days and failed ones for 30. Of the
+        receiver's answer only the status code is kept.
+      security: [{ adminKey: [] }]
+      parameters:
+        - name: state
+          in: query
+          description: Only deliveries in this state.
+          schema: { type: string, enum: [pending, delivered, failed] }
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: Deliveries, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/WebhookDelivery" } }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/webhooks/{id}/deliveries/{delivery_id}/redeliver:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+      - $ref: "#/components/parameters/WebhookDeliveryID"
+    post:
+      tags: [Webhooks]
+      operationId: redeliverServerWebhook
+      summary: Send a delivery of a webhook endpoint of the server again (new)
+      description: |
+        **New, not independently reviewed; `403 webhooks_unavailable` while `CHABI_WEBHOOK_KEY` is unset.**
+        For a delivered or failed delivery; one that is still pending answers `409 conflict`.
+        The delivery and event IDs stay the same, and it gets a full set of attempts. Limited
+        per client IP together with the sign-in routes.
+      security: [{ adminKey: [] }]
+      responses:
+        "202": { $ref: "#/components/responses/WebhookDelivery" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/WebhookConflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
 components:
   securitySchemes:
     clientBasic:
@@ -3831,6 +4264,11 @@ components:
       in: path
       required: true
       schema: { type: string, enum: [google, github] }
+    WebhookDeliveryID:
+      name: delivery_id
+      in: path
+      required: true
+      schema: { type: string }
     Limit:
       name: limit
       in: query
@@ -3950,7 +4388,7 @@ components:
       description: |
         Authenticated but not allowed. Codes: `forbidden`, `origin_not_allowed`,
         `account_disabled`, `email_not_verified`, `reserved`, `mfa_unavailable`,
-        `social_login_unavailable`, `external_account_not_linked`, `sso_not_allowed`
+        `social_login_unavailable`, `webhooks_unavailable`, `external_account_not_linked`, `sso_not_allowed`
         (single sign-on, not ready to use), `mfa_required_by_policy` (the tenant's policy
         keeps MFA on).
       content:
@@ -4172,6 +4610,45 @@ components:
             type: object
             properties:
               data: { type: array, items: { $ref: "#/components/schemas/Session" } }
+              meta: { $ref: "#/components/schemas/Meta" }
+    WebhookConflict:
+      description: |
+        Codes: `webhook_limit_reached` (create), `webhook_disabled` (a test or a redelivery on a
+        disabled endpoint) and `conflict` (the endpoint kept changing during the write, or the
+        delivery to send again is still pending).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Webhook:
+      description: The endpoint, without its secret
+      headers:
+        ETag: { $ref: "#/components/headers/ETag" }
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              data: { $ref: "#/components/schemas/Webhook" }
+              meta: { $ref: "#/components/schemas/Meta" }
+    WebhookWithSecret:
+      description: The endpoint and its new signing secret, shown only here
+      headers:
+        ETag: { $ref: "#/components/headers/ETag" }
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              data: { $ref: "#/components/schemas/WebhookWithSecret" }
+              meta: { $ref: "#/components/schemas/Meta" }
+    WebhookDelivery:
+      description: The delivery, now pending
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              data: { $ref: "#/components/schemas/WebhookDelivery" }
               meta: { $ref: "#/components/schemas/Meta" }
   schemas:
     ExternalIdentity:
@@ -4740,7 +5217,7 @@ components:
         id: { type: string, format: uuid }
         tenant_id: { type: string, format: uuid }
         type: { type: string, example: user.login.succeeded }
-        actor_type: { type: string, enum: [user, application, root, anonymous] }
+        actor_type: { type: string, enum: [user, application, root, anonymous, system] }
         actor_id: { type: string }
         target_id: { type: string }
         ip: { type: string }
@@ -4757,10 +5234,83 @@ components:
         type: { type: string, example: user.login.succeeded }
         created_at: { type: string, format: date-time, description: UTC with milliseconds., example: "2030-01-01T12:00:00.000Z" }
         tenant_id: { type: string, format: uuid }
-        actor_type: { type: string, enum: [user, application, root, anonymous] }
+        actor_type: { type: string, enum: [user, application, root, anonymous, system] }
         actor_id: { type: string, description: Empty when there is none. }
         target_id: { type: string, description: Empty when there is none. }
         ip: { type: string }
         user_agent: { type: string }
         request_id: { type: string }
         metadata: { type: object, additionalProperties: { type: string }, description: "`{}` when empty." }
+    WebhookInput:
+      type: object
+      properties:
+        url:
+          type: string
+          format: uri
+          maxLength: 2048
+          description: |
+            An `https` URL without user name, password or fragment. An address that is not public
+            is refused, here if the URL holds it and otherwise when a delivery is sent.
+          example: https://siem.example.com/chabi
+        description: { type: string }
+        event_types:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items: { type: string, maxLength: 100, pattern: '^(\*|[a-z0-9_]+(\.[a-z0-9_]+)*(\.\*)?)$' }
+          description: |
+            Audit event types, prefixes such as `user.*`, or `*` for all. `user.*` passes
+            `user.login.failed`, not `user`. Whether such a type exists is not checked.
+          example: ["user.login.*", "user.locked"]
+        enabled: { type: boolean, description: "`true` when left out of a create." }
+    Webhook:
+      type: object
+      required: [id, tenant_id, url, description, event_types, status, disabled_reason, consecutive_failures, created_at, updated_at]
+      properties:
+        id: { type: string }
+        tenant_id: { type: string, description: Empty for an endpoint of the server. }
+        url: { type: string }
+        description: { type: string }
+        event_types: { type: array, items: { type: string } }
+        status: { type: string, enum: [active, disabled] }
+        disabled_reason:
+          type: string
+          enum: ["", admin, failures]
+          description: "`failures`: Chabi disabled it after a day in which every delivery failed. Empty while active."
+        consecutive_failures: { type: integer, description: Failed attempts since the last success. }
+        failing_since: { type: string, format: date-time, description: The first of those failures. Absent when there is none. }
+        last_success_at: { type: string, format: date-time, description: Absent when there is none. }
+        last_failure_at: { type: string, format: date-time, description: Absent when there is none. }
+        previous_secret_until: { type: string, format: date-time, description: Until when the secret before the last rotation also signs. Absent when there is none. }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    WebhookWithSecret:
+      type: object
+      required: [webhook, secret]
+      properties:
+        webhook: { $ref: "#/components/schemas/Webhook" }
+        secret: { type: string, description: The signing secret. Shown once., example: whsec_... }
+    WebhookDelivery:
+      type: object
+      required: [id, endpoint_id, event_id, event_type, event, state, attempts, last_status, last_error, created_at]
+      properties:
+        id: { type: string }
+        endpoint_id: { type: string }
+        event_id: { type: string, description: The audit event's ID. A receiver drops duplicates by it. }
+        event_type: { type: string, example: user.login.failed }
+        event:
+          allOf:
+            - $ref: "#/components/schemas/AuditLine"
+          description: The event as it is sent. `tenant_id` is empty in a test event of a server endpoint.
+        state: { type: string, enum: [pending, delivered, failed] }
+        attempts: { type: integer }
+        next_attempt_at: { type: string, format: date-time, description: Only while `pending`. }
+        last_status: { type: integer, description: "The HTTP status of the last attempt, `0` if none arrived." }
+        last_error:
+          type: string
+          enum: ["", blocked_address, dns, connect, tls, timeout, redirect, status, endpoint_not_active, secret_unreadable]
+          description: |
+            Why the last attempt failed, empty after a success. For an endpoint of a tenant, a
+            refused address (`blocked_address`) reads `dns`.
+        created_at: { type: string, format: date-time }
+        finished_at: { type: string, format: date-time, description: Absent while `pending`. }
