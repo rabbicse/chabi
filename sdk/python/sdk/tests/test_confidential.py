@@ -294,8 +294,8 @@ class ConfidentialTest(unittest.TestCase):
                                         client.request(method, path, **options)
                                     self.assertFalse(form in shown(caught.exception), "the error shows it")
                 self.assertEqual(len(fake.requests), 0)
-                # A percent sign that is not the start of an escape is nobody's secret.
-                self.refused(lambda: client.request("GET", "/api/v1/x?q=100%25+%zz"), "not_found", 404)
+                # An encoded percent sign is nobody's secret.
+                self.refused(lambda: client.request("GET", "/api/v1/x?q=100%25+%25zz"), "not_found", 404)
 
     def test_introspection_reports_the_live_state(self) -> None:
         with server_side() as (fake, client):

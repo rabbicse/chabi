@@ -107,15 +107,15 @@ test("a path cannot leave the base URL's own path", async () => {
     for (const [path, url] of [
       ["/api/v1/users/me", "http://localhost/chabi/api/v1/users/me"],
       ["/", "http://localhost/chabi/"],
-      ["/a/../b?next=/../x", "http://localhost/chabi/b?next=/../x"],
+      ["/b?next=/../x", "http://localhost/chabi/b?next=/../x"],
       ["/a..b/...", "http://localhost/chabi/a..b/..."],
     ]) {
       await http.call("GET", path);
       assert.equal(seen.pop(), url);
     }
   }
-  await createHttp({ baseUrl: "http://localhost", fetch }).call("GET", "/a/../b");
-  assert.equal(seen.pop(), "http://localhost/b", "a base URL with no path of its own has nothing to leave");
+  assert.ok((await rejection(createHttp({ baseUrl: "http://localhost", fetch }).call("GET", "/a/../b"))) instanceof TypeError);
+  assert.deepEqual(seen, [], "the rule does not depend on the base URL");
 });
 
 test("an envelope error becomes ChabiApiError", () =>
@@ -169,7 +169,7 @@ test("Retry-After is read", () =>
 
 test("the token endpoint's error shape is read", () =>
   withFake(async (chabi, http) => {
-    const form = { grant_type: "authorization_code", client_id: chabi.clientId, code: "no-such-code", redirect_uri: "https://app.example.com/cb", code_verifier: "v" };
+    const form = { grant_type: "authorization_code", client_id: chabi.clientId, code: "no-such-code", redirect_uri: "https://app.example.com/cb", code_verifier: "v".repeat(43) };
     const e = await rejection(http.call("POST", "/api/v1/oauth/token", { form }));
     assert.ok(e instanceof ChabiApiError);
     assert.equal(e.status, 400);

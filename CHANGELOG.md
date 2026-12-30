@@ -10,6 +10,43 @@ breaking changes; they are marked **Breaking**.
 
 ### Added
 
+- **Groups. New, not independently reviewed.** A tenant administrator puts users in a group, and
+  every member has the group's roles, as well as the roles assigned to them directly: in access
+  tokens, introspection, Chabi's own API, the MFA rule for administrators and the effective
+  permissions. It works over REST, GraphQL and gRPC. Groups do not nest. See
+  [groups](docs/authorization.md#groups).
+  - Twelve operations: create, get, list, update and delete a group; assign, unassign and list its
+    roles; add, remove and list its members; list a user's groups. REST: `…/groups`,
+    `…/groups/{id}/roles`, `…/groups/{id}/members` and `…/users/{id}/groups`. gRPC: `GroupService`.
+    Only the root key and administrators of the tenant can call them.
+  - **Limits:** 500 groups for each tenant, 50 roles for each group and 50 groups for each user.
+  - **A group can have a role that holds `chabi:admin`.** Its members are then administrators of
+    the tenant at once. If the tenant requires MFA of administrators, Chabi refuses those of their
+    sessions that do not meet the rule (a second step, a passkey or a remembered device does) for
+    as long as they are administrators. The sessions are not ended: they work again when the user
+    leaves the group, unless they have expired or were revoked. See [administrators through a
+    group](docs/authorization.md#administrators-through-a-group).
+  - New audit events: `group.created`, `group.updated`, `group.deleted`, `group.role.assigned`,
+    `group.role.unassigned`, `group.member.added` and `group.member.removed`. `group.role.assigned`
+    and `group.member.added` have `grants_admin` when they give `chabi:admin`. A webhook needs the
+    filter `group.*` for them; `role.*` and `user.*` do not match.
+  - **For operators:** a migration adds three tables (`0019_groups` on PostgreSQL and SQLite,
+    `0016_groups` on MySQL), and MongoDB gets four new indexes. With `CHABI_AUTO_MIGRATE=false`,
+    **run `chabi migrate` before starting this version, also if you do not use groups:** on a SQL
+    database Chabi starts without the tables, but sign-in, refresh, introspection of a user's token
+    and Chabi's own API with one then fail, also for sessions that are already open. On MongoDB it
+    does not start. An instance on the previous version does not see group roles, so **add roles
+    and members to groups only once every instance runs this version.** After a downgrade, group
+    roles no longer count, except in access tokens already issued, until they expire. The groups,
+    their roles and their members stay in the database, where the old version can neither show nor
+    remove them. **After the next upgrade they count again, administrators included.**
+  - **For apps:** each role in the effective permissions, of a user or an application, has two new
+    fields: `direct`, and `groups`, the user's groups that have it. New error codes, all `409`:
+    `group_limit_reached`, `group_role_limit_reached` and `user_group_limit_reached`. Tokens have no
+    new claims and no group names; a member's token has more roles and permissions.
+  - **SDKs** (new, not independently reviewed, not published yet): the server-side clients in Go,
+    Python (also asynchronous) and TypeScript have the twelve operations as methods.
+
 - **A tenant can close sign-up. New, not independently reviewed.** The tenant policy has a new
   setting, `sign_up`: `open` (the default, as before) or `invited`. With `invited`, nobody can
   create an account by themselves: registration, OPAQUE sign-up (experimental), a sign-in with a
@@ -31,6 +68,26 @@ breaking changes; they are marked **Breaking**.
     `If-Match` with a tag read before the upgrade answers `412`, so read the tenant again.
     During a rolling upgrade, instances on the old and the new version give different tags for
     the same tenant, so `If-Match` can answer `412` until the upgrade ends.
+
+### Changed
+
+- The audit events `role.created`, `role.permissions_set`, `user.role.assigned` and
+  `application.role.assigned` have `grants_admin` set to `true` when the role holds
+  `chabi:admin`, whatever its name is. Otherwise the key is absent. Events written by 0.3.0 or
+  earlier never have it, so the audit trail alone does not show
+  [who is an administrator now](docs/authorization.md#who-is-an-administrator-now).
+- The Go, Python and TypeScript SDKs (new, not independently reviewed, not published yet):
+  - **A path is checked before anything is sent.** One with `.` or `..` as a segment, also
+    percent-encoded, a backslash, a `#`, white space, a control character, a character outside
+    ASCII or a bad percent sign is refused. Before, TypeScript encoded or dropped some of these and
+    sent an encoded `/../`, and Python sent a bad percent sign.
+  - **Errors hide more.** In Python and TypeScript, as already in Go, an error no longer shows a
+    token, a password or a secret of the request that the answer repeats. The message then says
+    so, the request ID is left out, and the code can become `unexpected`. All three also leave out
+    a path with a secret in it, and find secrets written with `\/` or in another
+    percent-encoding. A secret that is percent-encoded twice is not found.
+  - In Go, a message or a request ID is no longer hidden because it contains the `limit`, `offset`
+    or `description` of the request.
 
 ## [0.3.0] - 2026-12-30
 

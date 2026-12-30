@@ -283,7 +283,8 @@ without TLS.
 - **Back up before upgrading.** MySQL saves each schema change as it happens, so a failed
   migration can leave some changes in place. Fix the cause and start Chabi again, and it
   will continue from that migration.
-- **Deadlocks** are retried up to four times. After that, the request fails.
+- **Deadlocks** are retried up to four times. After that, the request fails. A migration is not
+  retried: start Chabi again.
 
 ## MongoDB
 
@@ -333,7 +334,7 @@ example with one member and no TLS.
   the right name but different keys or options, Chabi leaves it alone and does not start.
   With `CHABI_AUTO_MIGRATE=false`, it also does not start if one is missing, so after
   upgrading to a version that adds indexes (passkeys add two, roles for machine clients one,
-  DPoP one), run `chabi migrate` first.
+  DPoP one, groups four), run `chabi migrate` first.
   Unique indexes are what prevent two users in a tenant from having the same email address,
   so never remove them while Chabi is running. Chabi does not check any other indexes you add, so
   do not add ones that are unique or that delete records (`expireAfterSeconds`).

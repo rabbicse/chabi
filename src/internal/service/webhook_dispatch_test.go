@@ -166,6 +166,32 @@ func TestEventsAreFannedOut(t *testing.T) {
 	}
 }
 
+func TestGroupEventsReachWebhooks(t *testing.T) {
+	w, _ := newHookWorld(t)
+	g, u := w.group(w.tenant.ID, "staff"), w.register("ada@example.com")
+	w.dispatchAll()
+	hooks := map[string]*domain.WebhookEndpoint{}
+	for _, filter := range []string{"group.*", "group.member.*", "role.*"} {
+		e, _, err := w.Svc.CreateWebhook(ctx, w.tenant.ID, service.WebhookInput{
+			URL: ptr("https://hooks.example/"), EventTypes: &[]string{filter}}, meta)
+		must(t, err)
+		hooks[filter] = e
+	}
+	must(t, w.Svc.AddGroupMember(ctx, w.tenant.ID, g.ID, u.ID, meta))
+	w.dispatchAll()
+	for filter, want := range map[string]int{"group.*": 1, "group.member.*": 1, "role.*": 0} {
+		list := w.deliveriesOf(hooks[filter])
+		if len(list) != want {
+			t.Errorf("%s got %d deliveries, want %d", filter, len(list), want)
+		}
+		for _, d := range list {
+			if d.EventType != "group.member.added" {
+				t.Errorf("%s got %s", filter, d.EventType)
+			}
+		}
+	}
+}
+
 func TestWebhookPayloadShape(t *testing.T) {
 	w, _ := newHookWorld(t)
 	e, _ := w.hook(w.tenant.ID, "https://hooks.example/")

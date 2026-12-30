@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,7 +32,7 @@ const (
 	maxAnswerBytes = 1 << 20
 	// maxMessageBytes is how much of a message is kept. Chabi's own are shorter.
 	maxMessageBytes = 256
-	// minLongSecretBytes is the length from which a secret is looked for inside a code too.
+	// minLongSecretBytes is the length from which a secret is looked for inside a code or a path too.
 	minLongSecretBytes = 16
 	defaultTimeout     = 10 * time.Second
 	userAgent          = "chabi-sdk-go/" + Version
@@ -178,8 +179,11 @@ func originOf(u *url.URL) string {
 
 // checkPath refuses a path that could lead out from under the base URL, or that cannot be
 // sent. escapePath makes the rest ready. A base URL with a path shares its host with
-// something else, which must not get the call. A query is allowed, and its text may be
-// anything.
+// something else, which must not get the call. A "." or ".." as a part of the path (see
+// hasDots) is refused as it is, and decoded up to four times: one more than in an ID, which is
+// encoded once in its path. A query is allowed, and may have dots.
+//
+// The rule is the same in the Python and the TypeScript SDK (testdata/cases.json).
 //
 // It looks at the text and must run before url.Parse, which cuts a fragment off and would
 // hide what is around it. The errors never quote the path.
@@ -195,14 +199,36 @@ func checkPath(path string) error {
 	if _, err := url.PathUnescape(path); err != nil {
 		return errors.New("chabi: a path must not hold a percent sign that is not part of an escape")
 	}
-	path, _, _ = strings.Cut(path, "?")
-	path, _ = url.PathUnescape(path)
-	for segment := range strings.FieldsFuncSeq(path, func(r rune) bool { return r == '/' || r == '\\' }) {
-		if segment == "." || segment == ".." {
-			return errors.New(`chabi: a path must not have "." or ".." as a segment`)
-		}
+	if path, _, _ = strings.Cut(path, "?"); hasDots(path, 4) {
+		return errors.New(`chabi: a path must not have "." or ".." as a segment, also percent-encoded`)
 	}
 	return nil
+}
+
+// partOfDots finds a "." or ".." between slashes or backslashes, also when something follows
+// that some servers drop, or blanks come before it. escapeOfASCII is what decodes to one
+// ASCII character.
+var (
+	partOfDots    = regexp.MustCompile(`(?:^|[/\\])[\x00-\x20\x7f]*\.\.?(?:[/\\;?#\x00-\x20\x7f]|$)`)
+	escapeOfASCII = regexp.MustCompile(`%[0-7][0-9A-Fa-f]`)
+)
+
+// hasDots reports whether a text has a "." or ".." as a part of a path (see partOfDots), as it
+// is or percent-decoded up to so many times.
+func hasDots(text string, decodings int) bool {
+	for range decodings {
+		if partOfDots.MatchString(text) {
+			return true
+		}
+		text = escapeOfASCII.ReplaceAllStringFunc(text, unescape)
+	}
+	return partOfDots.MatchString(text)
+}
+
+// unescape is the byte that a percent-escape stands for.
+func unescape(escape string) string {
+	c, _ := strconv.ParseUint(escape[1:], 16, 8)
+	return string([]byte{byte(c)})
 }
 
 // escapePath percent-encodes the characters of a path that net/url would not send as they
@@ -317,14 +343,13 @@ func (t *transport) call(ctx context.Context, r request) (json.RawMessage, error
 	if err != nil {
 		return nil, err
 	}
-	// What an error says about the call: not the query, a header or the body.
-	path, _, _ := strings.Cut(r.path, "?")
-	label := r.method + " " + path
+
+	whole, secrets := r.form != nil, secretsIn(r, body)
+	label := labelOf(r, secrets)
 
 	// An application's own transport may not look at the context, and must not hold the caller:
 	// a Session would be stuck. What it brings after that is dropped, unless givenUp takes it.
 	broken := unavailable(CodeUnavailable, label+": the HTTP client panicked", errPanicked)
-	whole, secrets := r.form != nil, secretsIn(r, body)
 	ended := apart(broken, func() (json.RawMessage, error) { return t.send(ctx, req, label, whole, secrets) })
 	select {
 	case o := <-ended:
@@ -340,6 +365,32 @@ func (t *transport) call(ctx context.Context, r request) (json.RawMessage, error
 		}
 		return nil, unavailable(CodeUnavailable, label+": no answer", causeOf(ctx, limited.Err()))
 	}
+}
+
+// labelOf is what an error says about the call: the method and the path. Not the query, a
+// header or the body, and not a path that has one of the secrets in it, such as a token that
+// was given in place of an ID.
+func labelOf(r request, secrets []string) string {
+	path, _, _ := strings.Cut(r.path, "?")
+	if quotes(path, longOnes(secrets)) || slices.ContainsFunc(strings.Split(path, "/"), func(segment string) bool {
+		decoded, _ := url.PathUnescape(segment)
+		return slices.Contains(secrets, decoded)
+	}) {
+		return r.method + " (the path repeats a secret of the request and is not shown)"
+	}
+	return r.method + " " + path
+}
+
+// longOnes are the secrets that are looked for inside another text too. A short one, such as
+// a password, may well be a part of a good code or path, and is compared with the whole of it.
+func longOnes(secrets []string) []string {
+	var long []string
+	for _, secret := range secrets {
+		if len(secret) >= minLongSecretBytes {
+			long = append(long, secret)
+		}
+	}
+	return long
 }
 
 // outcome is what a function returned.
@@ -407,14 +458,7 @@ func readAnswer(label string, res *http.Response, text []byte, whole bool, secre
 		}
 		return shorten(said)
 	}
-	// A short secret, such as a password, may well be a part of a good code, and is compared
-	// with the whole of it.
-	var long []string
-	for _, secret := range secrets {
-		if len(secret) >= minLongSecretBytes {
-			long = append(long, secret)
-		}
-	}
+	long := longOnes(secrets)
 	isCode := func(code string) bool { return isCode(code) && !slices.Contains(secrets, code) && !quotes(code, long) }
 	failure := func(code, message string, details map[string]string) *Error {
 		e := apiError(status, code, message, details)
@@ -518,6 +562,7 @@ func shorten(text string) string {
 var publicMembers = map[string]bool{
 	"client_id": true, "email": true, "name": true, "redirect_uri": true, "scope": true, "grant_type": true, "response_type": true,
 	"code_challenge": true, "code_challenge_method": true,
+	"description": true, "limit": true, "offset": true,
 }
 
 // secretsIn are the values a request sent that no error may show: the credentials of its
@@ -534,7 +579,7 @@ func secretsIn(r request, body []byte) []string {
 	if !found {
 		credentials = scheme
 	}
-	credentials = strings.TrimLeft(credentials, " ")
+	credentials = strings.Trim(credentials, " \t") // net/http sends none at the end
 	add(credentials)
 	if strings.EqualFold(scheme, "Basic") {
 		if pair, err := base64.StdEncoding.DecodeString(credentials); err == nil {
@@ -599,13 +644,25 @@ func secretsIn(r request, body []byte) []string {
 	return secrets
 }
 
+var anyEscape = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+
 // quotes reports whether a text has one of the secrets in it, whole: as it is, or escaped
 // for JSON or for a URL, in any letter case. A part of a secret is not noticed.
+//
+// Programs do not agree on what they percent-encode, so the text is decoded, as a path and as
+// a form, and not the secret encoded.
 func quotes(text string, secrets []string) bool {
-	text = strings.ToLower(text)
+	texts := []string{strings.ToLower(text)}
+	for _, encoded := range []string{text, strings.ReplaceAll(text, "+", " ")} {
+		decoded := strings.ToLower(anyEscape.ReplaceAllStringFunc(encoded, unescape))
+		if !slices.Contains(texts, decoded) {
+			texts = append(texts, decoded)
+		}
+	}
 	for _, secret := range secrets {
 		for _, spelling := range spellings(secret) {
-			if strings.Contains(text, strings.ToLower(spelling)) {
+			spelling = strings.ToLower(spelling)
+			if slices.ContainsFunc(texts, func(text string) bool { return strings.Contains(text, spelling) }) {
 				return true
 			}
 		}
@@ -613,9 +670,8 @@ func quotes(text string, secrets []string) bool {
 	return false
 }
 
-// spellings are a text as it is, as programs write it inside a JSON string (with "<", ">"
-// and "&" escaped as encoding/json does, without that, and in ASCII only), and as they
-// write it in a form and in a path.
+// spellings are a text as it is, and as programs write it inside a JSON string: with "<", ">"
+// and "&" escaped or not, in ASCII only or not, and with "/" as "\/" or not.
 func spellings(text string) []string {
 	var b strings.Builder
 	encoder := json.NewEncoder(&b)
@@ -623,7 +679,6 @@ func spellings(text string) []string {
 	encoder.Encode(text) // a string can always be written
 	plain := strings.Trim(b.String(), "\n")
 	plain = plain[1 : len(plain)-1]
-	html, _ := json.Marshal(text)
 	var ascii strings.Builder
 	for _, r := range plain {
 		if r < 0x80 {
@@ -634,8 +689,19 @@ func spellings(text string) []string {
 			fmt.Fprintf(&ascii, `\u%04x`, unit)
 		}
 	}
-	return []string{text, plain, string(html[1 : len(html)-1]), ascii.String(), url.QueryEscape(text), url.PathEscape(text)}
+	found := []string{text}
+	for _, one := range []string{plain, ascii.String()} {
+		html := htmlEscaper.Replace(one)
+		for _, spelling := range []string{one, html, strings.ReplaceAll(one, "/", `\/`), strings.ReplaceAll(html, "/", `\/`)} {
+			if !slices.Contains(found, spelling) {
+				found = append(found, spelling)
+			}
+		}
+	}
+	return found
 }
+
+var htmlEscaper = strings.NewReplacer("<", `\u003c`, ">", `\u003e`, "&", `\u0026`)
 
 // decodeAny decodes a member that may be missing or of any type. A number keeps its digits.
 func decodeAny(raw json.RawMessage) any {

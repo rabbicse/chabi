@@ -67,11 +67,11 @@ type roleStore struct {
 	err error
 }
 
-func (r *roleStore) ListUserRoles(ctx context.Context, tenantID, userID string) ([]*domain.Role, error) {
+func (r *roleStore) ListEffectiveUserRoles(ctx context.Context, tenantID, userID string) ([]*domain.EffectiveRole, error) {
 	if r.err != nil {
 		return nil, r.err
 	}
-	return r.proofStore.ListUserRoles(ctx, tenantID, userID)
+	return r.proofStore.ListEffectiveUserRoles(ctx, tenantID, userID)
 }
 
 // accessWorld has a user, ada, and a store that counts the proof records.

@@ -167,7 +167,7 @@ func pgBouncerStores(t *testing.T) func(t *testing.T) store.Store {
 }
 
 // noClose keeps the shared pool open across subtests.
-type noClose struct{ store.Store }
+type noClose struct{ *sqlstore.Store }
 
 func (noClose) Close() error { return nil }
 

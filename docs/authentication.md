@@ -177,7 +177,7 @@ What it does, and what it does not:
   ends it, as with `logout`.
 - **A session that the tenant's [MFA rule](#what-turning-a-rule-on-does) stopped can still
   be revoked**, with its refresh token or an unexpired access token. It then stays ended when
-  the rule is turned off.
+  the rule is turned off or no longer covers the user.
 - **Only that application's session ends, as with `logout`.** If it came from a shared sign-in
   ([single sign-on](#single-sign-on-not-ready), not ready to use), the shared sign-in and the
   other applications' sessions go on, and the application can be opened again without a password.
@@ -849,21 +849,29 @@ off](#if-a-user-loses-their-codes). The user is told by email. Turning on
 
 | Change | Users and sessions |
 |---|---|
-| `mfa_required` to `all` | A session opened with a second step, a passkey or a remembered device keeps working. Every other session of the tenant stops at its next check by Chabi: refresh (`invalid_refresh_token`), code exchange (`invalid_grant`), Chabi's own API (`invalid_token`) and introspection (`active: false`). A user without MFA is asked to set it up at the next sign-in. |
-| Sessions opened before this version | They recorded no sign-in method, so they count as "no second step" and stop, even for users who did use MFA. The cost is one more sign-in. |
-| `mfa_required` to `admins` | The same, for the users who hold `chabi:admin`. A user given the admin role later loses their sessions without a second step at their next check. |
+| `mfa_required` to `all` | A session opened with a second step, a passkey or a remembered device keeps working. Every other session of the tenant is refused from its next check by Chabi on: refresh (`invalid_refresh_token`), code exchange (`invalid_grant`), Chabi's own API (`invalid_token`) and introspection (`active: false`). A user without MFA is asked to set it up at the next sign-in. |
+| Sessions opened before this version | They recorded no sign-in method, so they count as "no second step" and are refused, even for users who did use MFA. The cost is one more sign-in. |
+| `mfa_required` to `admins` | The same, for the users who hold `chabi:admin`, directly or [through a group](authorization.md#administrators-through-a-group). For a user given it later, also by joining such a group, the sessions that do not meet the rule are refused from their next check on, for as long as the user holds it. |
 | `mfa_required` back to `off` | Nothing ends. Users keep the MFA they set up. |
 | A longer `password_min_length` | Applies to passwords set from now on. |
 | A lower `max_failed_logins` or a longer `lockout_seconds` | Applies to the next wrong attempt. A user already at or over the new threshold is locked by their next wrong attempt. A running lock keeps its end time. |
 
 **Nothing is revoked by the change itself;** the checks refuse the sessions. Turning the
 rule off again brings back sessions that have not expired or been revoked, with the same
-refresh tokens.
+refresh tokens. With `admins`, so does taking `chabi:admin` away from the user: if they lose
+the role or leave the group, their refused sessions work again. To end sessions for good,
+revoke them: `GET /api/v1/tenants/{tenant_id}/sessions?user_id=…&active=true&limit=100` lists
+them, refused ones too, and `DELETE /api/v1/tenants/{tenant_id}/sessions/{id}` ends one. Read
+[every page](api.md#pagination-and-filtering), as sessions on a page you do not read stay open.
+
 A shared sign-in ([single sign-on](configuration.md#single-sign-on-not-ready), not
 ready) opened without a second step is not used either: opening an application from it
 answers `login_required`, with no session and no code, and the sign-in that follows asks
-for the second step or for enrolment. It does not end, so turning the rule off brings it
-back too.
+for the second step or for enrolment. It does not end, so turning the rule off, or taking
+`chabi:admin` away under `admins`, brings it back too. Revoking sessions does not end it
+either; `DELETE /api/v1/tenants/{tenant_id}/users/{id}/sso-sessions` does, with the sessions
+opened from it. Disabling the user ends all of their sessions and shared sign-ins.
+
 **Access tokens that your applications verify themselves** stay valid until they expire,
 as with any revocation; use [introspection](#verifying-tokens-in-your-application) where
 that matters.

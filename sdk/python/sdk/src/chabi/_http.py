@@ -15,6 +15,7 @@ import urllib.parse
 import urllib.request
 from typing import IO, Any, Callable
 
+from ._secrets import RequestSecrets
 from ._wire import MAX_BODY_BYTES, Request, Response, check_headers, check_path
 from .errors import ChabiError, ChabiUnavailableError
 
@@ -181,8 +182,15 @@ def wire_headers(request: Request) -> list[tuple[bytes, bytes]]:
 
 
 def place_of(request: Request, where: str | None = None) -> str:
-    """What an error says of a request: the method, and the path without the query or ``where`` in its place."""
-    return f"{request.method} {request.path.split('?', 1)[0] if where is None else where}"
+    """What an error says of a request: the method, and the path without the query or ``where`` in its place.
+
+    Not a path that has a secret of the request in it, such as a token given in place of an ID.
+    """
+    if where is None:
+        where = request.path.split("?", 1)[0]
+        if RequestSecrets(request.path, request.headers, request.body).in_path(where):
+            where = "(the path repeats a secret of the request and is not shown)"
+    return f"{request.method} {where}"
 
 
 def is_redirect(status: int) -> bool:
@@ -222,7 +230,6 @@ def send(url: str, request: Request, timeout: float, *, where: str | None = None
     when it is made.
     """
     check_outgoing(url, request)
-    place = place_of(request, where)
     outgoing = urllib.request.Request(
         url, data=request.body, headers=dict(request.headers), method=request.method
     )
@@ -258,10 +265,15 @@ def send(url: str, request: Request, timeout: float, *, where: str | None = None
         # answer), the caller gets one error, and not this one as its cause.
         failure = failure_of(error)
     if failure is not None:
-        raise unanswered(place, failure)
+        raise unanswered(place_of(request, where), failure)
     if redirect:
-        raise redirected(place)
+        raise redirected(place_of(request, where))
     return Response(status, headers, body)
+
+
+def answer_to(request: Request, given: Response) -> Response:
+    """What a transport gave, with the request it is for: see ``read``."""
+    return Response(given.status, given.headers, given.body, request)
 
 
 def exchange(transport: Transport, request: Request) -> Response:
@@ -272,11 +284,13 @@ def exchange(transport: Transport, request: Request) -> Response:
     by ``ChabiUnavailableError("unavailable")`` with a ``TransportFailure`` as its cause.
     """
     try:
-        return transport(request)
+        given = transport(request)
     except ChabiError:
         raise
     except Exception as error:  # noqa: BLE001
         failure = failure_of(error)
+    else:
+        return answer_to(request, given)
     raise unanswered(place_of(request), failure)
 
 

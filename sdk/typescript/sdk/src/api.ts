@@ -79,24 +79,24 @@ export function namesClientSecret(body: unknown): boolean {
  * is a name from this file. It never holds the answer or a value from it: an answer of
  * the wrong shape can still hold a token.
  */
-function invalid(member: string): ChabiUnavailableError {
+export function invalid(member: string): ChabiUnavailableError {
   return new ChabiUnavailableError("invalid_response", `the answer is not the documented shape: ${member} is missing or of the wrong type`);
 }
 
-function objectOf(value: unknown, what: string): Record<string, unknown> {
+export function objectOf(value: unknown, what: string): Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw invalid(what);
   return value as Record<string, unknown>;
 }
 
 /** A member that has to be there: a string that is not empty. */
-function text(raw: Record<string, unknown>, name: string): string {
+export function text(raw: Record<string, unknown>, name: string): string {
   const value = raw[name];
   if (typeof value !== "string" || value === "") throw invalid(name);
   return value;
 }
 
 /** A member that may be absent (or null, or empty), and is a string when it is there. */
-function optionalText(raw: Record<string, unknown>, name: string): string | undefined {
+export function optionalText(raw: Record<string, unknown>, name: string): string | undefined {
   const value = raw[name];
   if (value === undefined || value === null || value === "") return undefined;
   if (typeof value !== "string") throw invalid(name);
@@ -115,7 +115,7 @@ function optionalCount(raw: Record<string, unknown>, name: string): number | und
 }
 
 /** A list of strings; absent or null is the empty list. */
-function texts(raw: Record<string, unknown>, name: string): string[] {
+export function texts(raw: Record<string, unknown>, name: string): string[] {
   const value = raw[name];
   if (value === undefined || value === null) return [];
   if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) throw invalid(name);
@@ -228,13 +228,13 @@ export function toIntrospection(answer: unknown): Introspection {
 // ---- what the application passed in ----
 // These errors name the argument and never its value.
 
-function need(value: unknown, name: string): string {
+export function need(value: unknown, name: string): string {
   if (typeof value !== "string" || value === "") throw new TypeError(`${name} must be a string that is not empty`);
   return value;
 }
 
 /** Sets `body[member]` when the application gave the option. */
-function putText(body: Record<string, unknown>, member: string, value: unknown, name: string): void {
+export function putText(body: Record<string, unknown>, member: string, value: unknown, name: string): void {
   if (value === undefined) return;
   if (typeof value !== "string") throw new TypeError(`${name} must be a string`);
   body[member] = value;
@@ -246,7 +246,7 @@ function putFlag(body: Record<string, unknown>, member: string, value: unknown, 
   body[member] = value;
 }
 
-function input(value: unknown): Record<string, unknown> {
+export function input(value: unknown): Record<string, unknown> {
   if (typeof value !== "object" || value === null) throw new TypeError("the call takes an object");
   return value as Record<string, unknown>;
 }
@@ -260,7 +260,7 @@ function putSecondStep(body: Record<string, unknown>, from: Record<string, unkno
 
 // ---- the routes ----
 
-type Route = readonly [method: Method, path: string];
+export type Route = readonly [method: Method, path: string];
 
 const route = (method: Method, path: string): Route => Object.freeze([method, path] as const);
 
@@ -275,8 +275,26 @@ const INTROSPECT = route("POST", "/api/v1/auth/introspect");
 const AUTHORIZE = route("POST", "/api/v1/oauth/authorize");
 const TOKEN = route("POST", "/api/v1/oauth/token");
 
+// The operations on groups: groups.ts puts the IDs in.
+export const CREATE_GROUP = route("POST", "/api/v1/tenants/{tenant_id}/groups");
+export const LIST_GROUPS = route("GET", "/api/v1/tenants/{tenant_id}/groups");
+export const GET_GROUP = route("GET", "/api/v1/tenants/{tenant_id}/groups/{id}");
+export const UPDATE_GROUP = route("PATCH", "/api/v1/tenants/{tenant_id}/groups/{id}");
+export const DELETE_GROUP = route("DELETE", "/api/v1/tenants/{tenant_id}/groups/{id}");
+export const LIST_GROUP_ROLES = route("GET", "/api/v1/tenants/{tenant_id}/groups/{id}/roles");
+export const ASSIGN_GROUP_ROLE = route("PUT", "/api/v1/tenants/{tenant_id}/groups/{id}/roles/{role_id}");
+export const UNASSIGN_GROUP_ROLE = route("DELETE", "/api/v1/tenants/{tenant_id}/groups/{id}/roles/{role_id}");
+export const LIST_GROUP_MEMBERS = route("GET", "/api/v1/tenants/{tenant_id}/groups/{id}/members");
+export const ADD_GROUP_MEMBER = route("PUT", "/api/v1/tenants/{tenant_id}/groups/{id}/members/{user_id}");
+export const REMOVE_GROUP_MEMBER = route("DELETE", "/api/v1/tenants/{tenant_id}/groups/{id}/members/{user_id}");
+export const LIST_USER_GROUPS = route("GET", "/api/v1/tenants/{tenant_id}/users/{id}/groups");
+
 /** Every route an operation calls (`request` takes its own). A test looks each one up in src/api/openapi.yaml. */
-export const ROUTES: readonly Route[] = Object.freeze([REGISTER, LOGIN, LOGIN_MFA, ENROLL, REFRESH, LOGOUT, PROFILE, INTROSPECT, AUTHORIZE, TOKEN]);
+export const ROUTES: readonly Route[] = Object.freeze([
+  REGISTER, LOGIN, LOGIN_MFA, ENROLL, REFRESH, LOGOUT, PROFILE, INTROSPECT, AUTHORIZE, TOKEN,
+  CREATE_GROUP, LIST_GROUPS, GET_GROUP, UPDATE_GROUP, DELETE_GROUP, LIST_GROUP_ROLES, ASSIGN_GROUP_ROLE,
+  UNASSIGN_GROUP_ROLE, LIST_GROUP_MEMBERS, ADD_GROUP_MEMBER, REMOVE_GROUP_MEMBER, LIST_USER_GROUPS,
+]);
 
 export class AuthApi {
   readonly #http: Http;

@@ -31,7 +31,7 @@ var (
 		chabipb.File_chabi_v1_tenant_proto, chabipb.File_chabi_v1_application_proto, chabipb.File_chabi_v1_user_proto,
 		chabipb.File_chabi_v1_role_proto, chabipb.File_chabi_v1_session_proto, chabipb.File_chabi_v1_audit_proto,
 		chabipb.File_chabi_v1_identity_provider_proto,
-		chabipb.File_chabi_v1_device_proto, chabipb.File_chabi_v1_webhook_proto,
+		chabipb.File_chabi_v1_device_proto, chabipb.File_chabi_v1_webhook_proto, chabipb.File_chabi_v1_group_proto,
 	}
 	allFiles = append(append(append([]protoreflect.FileDescriptor{chabipb.File_chabi_v1_types_proto},
 		credentialFiles...), accountFiles...), managementFiles...)
@@ -80,8 +80,8 @@ func TestPrivilegeChecks(t *testing.T) {
 	adminRole := h.adminRole(tid)
 
 	management := methodsOf(managementFiles)
-	if len(management) != 59 {
-		t.Fatalf("the management API has %d RPCs, want 59", len(management))
+	if len(management) != 71 {
+		t.Fatalf("the management API has %d RPCs, want 71", len(management))
 	}
 	// An ordinary user is refused by every management RPC of their own
 	// tenant, and so is anyone without a valid credential.
@@ -435,6 +435,84 @@ func TestCrossTenantAccessIsDenied(t *testing.T) {
 	}
 	if r := must(h.apps.ListApplicationRoles(h.root(), &chabipb.ListApplicationRolesRequest{TenantId: tidB, ApplicationId: appB}))(t); len(r.GetRoles()) != 1 || r.GetRoles()[0].GetId() != clerkB {
 		t.Fatalf("B's application roles changed: %v", r)
+	}
+
+	// Groups stay in their tenant, by the same two rules, with real IDs. B's
+	// group has a role of B and the victim as its member.
+	newGroup := func(tid string) string {
+		t.Helper()
+		return must(h.groups.CreateGroup(h.root(), &chabipb.CreateGroupRequest{TenantId: tid, Name: "crew"}))(t).GetGroup().GetId()
+	}
+	crewA, crewB := newGroup(tidA), newGroup(tidB)
+	must(h.groups.AssignGroupRole(h.root(), &chabipb.AssignGroupRoleRequest{TenantId: tidB, GroupId: crewB, RoleId: clerkB}))(t)
+	must(h.groups.AddGroupMember(h.root(), &chabipb.AddGroupMemberRequest{TenantId: tidB, GroupId: crewB, UserId: victim}))(t)
+	taken := "taken-over"
+	for _, c := range []struct {
+		tenant string
+		code   codes.Code
+		reason string
+	}{{tidB, codes.PermissionDenied, "forbidden"}, {tidA, codes.NotFound, "not_found"}} {
+		for name, call := range map[string]func() error{
+			"GetGroup": func() error {
+				_, err := h.groups.GetGroup(admin, &chabipb.GetGroupRequest{TenantId: c.tenant, Id: crewB})
+				return err
+			},
+			"UpdateGroup": func() error {
+				_, err := h.groups.UpdateGroup(admin, &chabipb.UpdateGroupRequest{TenantId: c.tenant, Id: crewB, Name: &taken})
+				return err
+			},
+			"DeleteGroup": func() error {
+				_, err := h.groups.DeleteGroup(admin, &chabipb.DeleteGroupRequest{TenantId: c.tenant, Id: crewB})
+				return err
+			},
+			"AssignGroupRole": func() error {
+				_, err := h.groups.AssignGroupRole(admin, &chabipb.AssignGroupRoleRequest{TenantId: c.tenant, GroupId: crewB, RoleId: clerkA})
+				return err
+			},
+			"UnassignGroupRole": func() error {
+				_, err := h.groups.UnassignGroupRole(admin, &chabipb.UnassignGroupRoleRequest{TenantId: c.tenant, GroupId: crewB, RoleId: clerkB})
+				return err
+			},
+			"ListGroupRoles": func() error {
+				_, err := h.groups.ListGroupRoles(admin, &chabipb.ListGroupRolesRequest{TenantId: c.tenant, GroupId: crewB})
+				return err
+			},
+			"AddGroupMember": func() error {
+				_, err := h.groups.AddGroupMember(admin, &chabipb.AddGroupMemberRequest{TenantId: c.tenant, GroupId: crewB, UserId: adminID})
+				return err
+			},
+			"RemoveGroupMember": func() error {
+				_, err := h.groups.RemoveGroupMember(admin, &chabipb.RemoveGroupMemberRequest{TenantId: c.tenant, GroupId: crewB, UserId: victim})
+				return err
+			},
+			"ListGroupMembers": func() error {
+				_, err := h.groups.ListGroupMembers(admin, &chabipb.ListGroupMembersRequest{TenantId: c.tenant, GroupId: crewB})
+				return err
+			},
+			"ListUserGroups": func() error {
+				_, err := h.groups.ListUserGroups(admin, &chabipb.ListUserGroupsRequest{TenantId: c.tenant, UserId: victim})
+				return err
+			},
+		} {
+			t.Run(name+" of tenant B's group: "+c.reason, func(t *testing.T) { expect(t, call(), c.code, c.reason) })
+		}
+	}
+	// Nor does A's own group take a role or a user of B.
+	_, err = h.groups.AssignGroupRole(admin, &chabipb.AssignGroupRoleRequest{TenantId: tidA, GroupId: crewA, RoleId: clerkB})
+	expect(t, err, codes.NotFound, "not_found")
+	_, err = h.groups.AddGroupMember(admin, &chabipb.AddGroupMemberRequest{TenantId: tidA, GroupId: crewA, UserId: victim})
+	expect(t, err, codes.NotFound, "not_found")
+	if l := must(h.groups.ListGroups(admin, &chabipb.ListGroupsRequest{TenantId: tidA}))(t); l.GetTotal() != 1 || l.GetGroups()[0].GetId() != crewA {
+		t.Fatalf("A's groups: %v", l)
+	}
+	if g := must(h.groups.ListUserGroups(h.root(), &chabipb.ListUserGroupsRequest{TenantId: tidB, UserId: victim}))(t).GetGroups(); len(g) != 1 || g[0].GetId() != crewB || g[0].GetName() != "crew" {
+		t.Fatalf("the victim's groups changed: %v", g)
+	}
+	if r := must(h.groups.ListGroupRoles(h.root(), &chabipb.ListGroupRolesRequest{TenantId: tidB, GroupId: crewB}))(t).GetRoles(); len(r) != 1 || r[0].GetId() != clerkB {
+		t.Fatalf("the roles of B's group changed: %v", r)
+	}
+	if m := must(h.groups.ListGroupMembers(h.root(), &chabipb.ListGroupMembersRequest{TenantId: tidB, GroupId: crewB}))(t); m.GetTotal() != 1 {
+		t.Fatalf("the members of B's group changed: %v", m)
 	}
 
 	// Nor can A's administrator decide whether B's application needs DPoP.

@@ -332,8 +332,8 @@ server), and an `mfa_required` value it does not know counts as `all`. Every enf
 point calls it, and nothing else reads `CHABI_PASSWORD_MIN_LENGTH`,
 `CHABI_MAX_FAILED_LOGINS` or `CHABI_LOCKOUT_DURATION`. The tenant is read with
 `store.GetTenant` from the main database, never the cached lookup, so a change applies at
-once. `admins` reads the user's roles at each check, and an error reading the tenant or the
-roles is returned, never taken as "not covered".
+once. `admins` reads the user's roles, those of their groups included, at each check, and an
+error reading the tenant or the roles is returned, never taken as "not covered".
 
 **Closing sign-up** (`sign_up`, new, not independently reviewed) is one check,
 `checkSignUpOpen`, on the same `effectivePolicy`. A stored value it does not know counts as
@@ -381,8 +381,9 @@ user gets `mfa_unavailable` and nothing opens.
 `webauthn`, `passkey` or `remembered`, the session counts as ended (`invalid_grant`,
 `invalid_refresh_token`, `invalid_token`, `active: false`). An empty list, from a session
 saved before this was recorded, does not meet the rule. Refresh checks before it spends
-the refresh token, and again after, so a refused token is not spent and turning the rule
-off brings the session back. Nothing is revoked.
+the refresh token, and again after, so a refused token is not spent. Nothing is revoked: turning
+the rule off brings the session back, and so does, with `admins`, a user who no longer holds
+`chabi:admin`.
 
 **On password and MFA changes.** Registration, an administrator's create, a password change
 and a reset use the tenant's effective minimum. A reset looks its token up without
@@ -971,7 +972,7 @@ hours old. A secret that cannot be opened (`secret_unreadable`) counts for the d
 | `jti` | ✓ | ✓ | Unique ID |
 | `sid` | Users only | ✓ | Session ID |
 | `tid`, `client_id` | ✓ | – | Tenant ID and client ID |
-| `roles`, `permissions` | If any | – | Their values when the token was issued. A client-credentials token narrowed by `scope` has no `roles` |
+| `roles`, `permissions` | If any | – | Their values when the token was issued. A user's groups count, but no claim names a group. A client-credentials token narrowed by `scope` has no `roles` |
 | `scope` | Client credentials only, if any | – | The names in `permissions`, joined by spaces |
 | `email` | Users only | With the `email` scope | Email address |
 | `email_verified` | – | With the `email` scope | Whether the email address is verified |
@@ -1133,6 +1134,7 @@ erDiagram
     tenants ||--o{ users : ""
     tenants ||--o{ roles : ""
     tenants ||--o{ permissions : ""
+    tenants ||--o{ user_groups : ""
     tenants ||--o{ audit_events : ""
     tenants ||--o{ legacy_credentials : ""
     tenants ||--o{ user_mfa : ""
@@ -1140,6 +1142,10 @@ erDiagram
     applications ||--o{ application_roles : ""
     roles ||--o{ application_roles : ""
     roles ||--o{ user_roles : ""
+    user_groups ||--o{ user_group_roles : ""
+    roles ||--o{ user_group_roles : ""
+    user_groups ||--o{ user_group_members : ""
+    users ||--o{ user_group_members : ""
     roles ||--o{ role_permissions : ""
     permissions ||--o{ role_permissions : ""
     users ||--o| legacy_credentials : ""
@@ -1209,6 +1215,24 @@ erDiagram
     application_roles {
         text application_id PK, FK
         text role_id PK, FK
+        bigint created_at
+    }
+    user_groups {
+        text id PK
+        text tenant_id FK
+        text name
+        text description
+        bigint created_at
+        bigint updated_at
+    }
+    user_group_roles {
+        text group_id PK, FK
+        text role_id PK, FK
+        bigint created_at
+    }
+    user_group_members {
+        text group_id PK, FK
+        text user_id PK, FK
         bigint created_at
     }
     role_permissions {
@@ -1334,7 +1358,7 @@ erDiagram
     }
 ```
 
-**Within each tenant, these are unique:** application, role and permission names, user
+**Within each tenant, these are unique:** application, role, permission and group names, user
 email addresses, and legacy usernames.
 
 **Every foreign key deletes related rows automatically** (`ON DELETE CASCADE`). Audit
@@ -1753,6 +1777,7 @@ erDiagram
 | `idx_users_tenant_created` | `users (tenant_id, created_at)` |
 | `idx_user_roles_role` | `user_roles (role_id)` |
 | `idx_application_roles_role` | `application_roles (role_id)` |
+| `idx_user_group_roles_role`, `idx_user_group_members_user` | `user_group_roles (role_id)`, `user_group_members (user_id)` |
 | `idx_sessions_user`, `idx_sessions_expires` | `sessions (tenant_id, user_id)`, `(expires_at)` |
 | `idx_sessions_sso` | `sessions (sso_session_id)` |
 | `idx_sso_sessions_user`, `idx_sso_sessions_application`, `idx_sso_sessions_expires` | `sso_sessions (tenant_id, user_id)`, `(application_id)`, `(expires_at)` |
@@ -1800,6 +1825,24 @@ cascades of `user_roles` (migration `0015_application_roles` on PostgreSQL and S
 of `{role_id, created_at}`, indexed by `roles.role_id`; a document written before has no
 list and reads as no roles. The cached application record does not hold roles.
 
+**Groups** (new, not independently reviewed) add three tables: `user_groups`, `user_group_roles`
+and `user_group_members` (migration `0019_groups` on PostgreSQL and SQLite, `0016_groups` on
+MySQL). They are not called `groups` because that is a reserved word in MySQL. `updated_at`, and
+so the `ETag`, covers the name and description only, not the roles and members.
+
+`ListEffectiveUserRoles` returns each role of a user once, with its permissions, whether it is
+assigned directly, and the user's groups that have it. `rolesOf` (tokens, introspection, Chabi's
+own API, the profile and the MFA rule) and `EffectivePermissions` both use it. The SQL stores read
+the direct and the group roles in one query, and the permissions in a second. An instance on the
+previous version does not read the tables, so it leaves group roles out of everything it answers.
+Nothing about groups is cached.
+
+**These reads are not one snapshot, on any database.** If an administrator changes something in
+between, one answer can mix the state before and after: a user who is taken out of a group just
+before one of its roles gets another permission can still be given that permission. A token made
+from such an answer keeps it until it expires. The next refresh reads everything again. The SQL
+stores have one such gap, between their two queries, and MongoDB has up to three.
+
 **Tokens bound to a key** (new, not independently reviewed) add two columns with defaults,
 `applications.require_dpop` (false) and `refresh_tokens.dpop_jkt` (empty: not bound), and the
 table `dpop_proofs` (migration `0018_dpop` on PostgreSQL and SQLite, `0015_dpop` on MySQL). It
@@ -1837,6 +1880,7 @@ is how the SQL stores do it:
 | `DetachSession` | Needs all four IDs, a session that is not revoked or expired, and a non-empty link. The caller checks the shared sign-in before and after |
 | `ConsumeOPAQUELogin` | `UPDATE … SET used_at = ? WHERE id = ? AND used_at IS NULL AND expires_at > ?`. A used or expired sign-in is not found |
 | `SetOPAQUERecord` | One transaction: set the user's `password_hash` to the marker, then replace their record |
+| `CreateGroup`, `AssignGroupRole`, `AddGroupMember` | One transaction: lock the row that the limit belongs to (the tenant, the group, the user), count, then insert. The lock is `UPDATE … SET updated_at = updated_at`, which changes nothing and which all three databases have. It is the first statement, because on MySQL a read before it would fix an older snapshot for the count. An entry that is there already is a success, also at the limit |
 | `ClaimWebhookEvents`, `ClaimWebhookDeliveries` | Read the candidates, then `UPDATE … SET lease_token = ?, lease_until = ? WHERE id = ? AND lease_until < ?` for each, and for a delivery also that it is pending and due. A row that another worker took no longer matches |
 | `FanOutWebhookEvent` | One transaction: delete the outbox row that holds the token, then insert the deliveries, skipping an ID that is there |
 | `FinishWebhookAttempt` | Needs the token and `state = 'pending'`, and clears the lease |
@@ -1846,11 +1890,19 @@ After a consume method's `UPDATE`, it reads the row with a separate query. Mongo
 one conditional update of one record, and the memory store uses a lock, for the same
 result.
 
-In the SQL stores, `SetRolePermissions` uses a transaction, and so does writing an audit event with its
-outbox row when webhooks are on. So do migrations, as far as
-each [database allows](#database-differences). **Most use cases that write more than once do not.** For example, if creating a tenant fails
-partway through, the tenant can exist without its admin permission, role or the link
-between them.
+**The locks of groups are short, but on MySQL more requests wait for them.** There, inserting a row
+with a foreign key needs a shared lock on the row it points to. So while `CreateGroup` holds the
+tenant's row, every insert that names this tenant waits: users, sessions and audit events among
+them, and with them sign-ins. In the same way, `AssignGroupRole` holds the group's row and
+`AddGroupMember` the user's. The lock ends with the transaction, after a count and an insert. On
+PostgreSQL such inserts do not wait, because the update changes no key column. SQLite has one
+writer at a time in any case.
+
+In the SQL stores, `SetRolePermissions` uses a transaction, and so do the three writes of groups
+above and writing an audit event with its outbox row when webhooks are on. So do migrations, as far
+as each [database allows](#database-differences). **Most use cases that write more than once do
+not.** For example, if creating a tenant fails partway through, the tenant can exist without its
+admin permission, role or the link between them.
 
 ### Database differences
 
@@ -1864,7 +1916,7 @@ These are the SQL databases. [MongoDB](#mongodb) has its own section.
 | If a migration fails | Everything is rolled back | Finished schema changes stay. The next run starts that file again, so every statement in it must be safe to repeat. Errors 1060 and 1061 (column or index already exists) are skipped, so each `ALTER TABLE` makes only one change | Everything is rolled back |
 | Failed sign-in count | `UPDATE … RETURNING` | `LAST_INSERT_ID(expr)`, read from the same update | `UPDATE … RETURNING` |
 | Text comparison | Exact | Exact, because every table uses `utf8mb4_0900_bin` | Exact |
-| Deadlocks | Returned as errors | The single statement, or the whole `SetRolePermissions` transaction, is tried up to 5 times, with short random waits | Only one writer at a time |
+| Deadlocks (`40P01` on PostgreSQL, 1213 on MySQL) | As on MySQL, except that the failed sign-in count is not tried again | A single write, or the whole transaction it is part of, is tried up to 5 times, with short random waits. Then the request fails. Migrations are not tried again | Only one writer at a time |
 | Connection settings | With `CHABI_DB_PGBOUNCER=true`, `default_query_exec_mode=exec` unless the DSN sets a mode | Always `clientFoundRows=true`, `interpolateParams=false`, `multiStatements=false` and `sql_mode='TRADITIONAL'` | Foreign keys on, 5 s busy timeout, WAL mode. **Skipped if the DSN contains `_pragma=`** |
 
 **MySQL must count matched rows, not changed rows** (`clientFoundRows`). Otherwise, an
@@ -1878,7 +1930,8 @@ update that changes nothing would look as if its row did not exist.
 `database/sql`. Each table becomes a collection, with three differences: each user
 contains their role assignments and MFA record, each role contains its permission IDs,
 and there is no `schema_migrations`. An application with roles also contains its role
-assignments. The schema is a list of indexes in `schema.go`.
+assignments, a group its roles, and a user the groups they are in. The schema is a list of indexes
+in `schema.go`.
 
 MongoDB has no foreign keys, so **the order of the steps stops a record from outliving its
 parent**. A parent can be a user, application or session:
@@ -1945,6 +1998,22 @@ link is a child of its user, so it is inserted with `insertChild`. A login is a 
 and `ConsumeExternalLogin` is one conditional update. Cleanup deletes expired logins. Generic
 providers add fields and no index; a document without the fields reads as a built-in provider
 or link.
+
+**Groups** (new) are in a `user_groups` collection. Each document has a `roles` list of
+`{role_id, created_at}`, and each user document a `groups` list of `{group_id, created_at}`; a
+missing list means none. The new indexes are unique on `(tenant_id, name)` and `(tenant_id, slot)`,
+on `roles.role_id`, and on `(tenant_id, groups.group_id, created_at, _id)` of `users`.
+
+- **500 groups for each tenant.** Each group takes a free `slot`, a number from 0 to 499. The unique
+  index lets only one group have it, so there is no 501st, and no counter that could drift. A create
+  that finds its slot taken tries another. Slots are never shown.
+- **50 roles for each group, 50 groups for each user.** One conditional update adds the entry only
+  if the list has no 50th entry and does not have this one yet.
+- **Leftovers.** A deleted group or role can stay named in a user or group document. Reads ignore
+  such an entry, and it does not count towards a limit: when a list looks full, the leftovers are
+  removed and the write is tried again.
+- **The merged roles take up to four reads:** the user, their groups, the roles and the permissions,
+  one after the other. As on SQL, they are not one snapshot.
 
 **Webhooks** (new) use three collections: `webhook_endpoints`, `webhook_outbox` and
 `webhook_deliveries`, with indexes for the same reads as SQL. As there are new indexes, run
@@ -2178,6 +2247,7 @@ until it expires. The new refresh token does not work, because the session is re
 | Known devices | Off; each application can turn them on (`track_devices`). 50 for each user (fixed); a new one past that replaces the least recently seen. Names up to 64 characters |
 | DPoP proof (new, not independently reviewed) | At most 60 s old and 10 s ahead, 4096 bytes, `jti` of 1 to 128 characters (fixed). Each application can require one (`require_dpop`, off) |
 | Remembering a device for MFA | Off; each tenant can set 1 to 30 days |
+| Groups (new, not independently reviewed) | 500 for each tenant, 50 roles for each group, 50 groups for each user (fixed). The store holds these, also when requests race |
 | Webhooks: endpoints for each tenant, and for the server | About 10 each (fixed): two creates at the same moment can both pass the check |
 | Webhooks: filters for each endpoint, length of one, URL, description | 50, 100 characters, 2048 bytes and 200 bytes (fixed) |
 | Webhooks: body, connect time, attempt, lease | 256 KiB, 5 s, 10 s, 1 min (fixed) |
@@ -2211,7 +2281,8 @@ until it expires. The new refresh token does not work, because the session is re
 | Social sign-in | `user.external.signed_up`, `user.external.linked`, `user.external.unlinked` (with a `reason` when a password reset removed the link), **`user.external.failed`** (with a `reason`), `identity_provider.updated` (with the `issuer` of a generic provider), `identity_provider.deleted`. They never hold a client secret, code, `state` or provider token |
 | Tokens and sessions | `token.refreshed`, **`token.reuse_detected`**, `token.code_exchanged`, **`code.reuse_detected`**, `token.client_credentials`, `token.refused` (a token would have been over 16 KiB; `reason` and `client_id` only), `session.revoked`, `token.revoked` (a token revocation ended a session; the actor is the application) |
 | Single sign-on (not ready to use) | `sso.started`, `sso.used`, `sso.renewed`, `sso.ended` (with a `reason`; `incomplete=true` if a step failed), `session.sso_detached`, `application.sso.updated`, `tenant.sso_application.changed`. They hold IDs, counts, fixed words and the `client_id`, never an `sso_token` |
-| Roles and permissions | `role.created`, `role.updated`, `role.deleted`, `role.permissions_set`, `permission.created`, `permission.deleted`, `user.role.assigned`, `user.role.unassigned`, `application.role.assigned`, `application.role.unassigned` |
+| Roles and permissions | `role.created`, `role.updated`, `role.deleted`, `role.permissions_set`, `permission.created`, `permission.deleted`, `user.role.assigned`, `user.role.unassigned`, `application.role.assigned`, `application.role.unassigned`. Four of them mark administrator grants with `grants_admin`; see below |
+| Groups (new) | `group.created`, `group.updated`, `group.deleted` (all with the `name`), `group.role.assigned` (`role_id`, `member_count`, `grants_admin`), `group.role.unassigned` (`role_id`), `group.member.added` (`user_id`, `grants_admin`), `group.member.removed` (`user_id`). The target is the group |
 | Tenants and apps | `tenant.created`, `tenant.updated`, `tenant.policy.updated` (with the old values as `…_was`), `application.created`, `application.updated`, `application.deleted`, `application.secret_rotated` |
 | Webhooks | `webhook.created`, `webhook.updated`, `webhook.deleted`, `webhook.secret_rotated`, `webhook.disabled` (by Chabi, after failures only). They hold the host of the URL. Changes to a server-wide endpoint are in the log at `info` instead. `webhook.test` is only sent to an endpoint, and is not in the trail |
 
@@ -2228,6 +2299,26 @@ thumbprint in `dpop_jkt` when the tokens are bound. A refused proof is logged, n
 that a stranger cannot fill the trail. The exception is a proof refused after the sign-in steps
 have passed, which is mostly a replayed one: it is `user.login.failed` with the reason
 `dpop_proof`.
+
+**Administrator grants.** `role.created`, `role.permissions_set`, `user.role.assigned` and
+`application.role.assigned` have `grants_admin` set to `true` when the role holds
+`chabi:admin`, whatever its name is; otherwise the key is absent. `role.permissions_set` has it
+each time the role holds the permission after the change, also if it did before, and also when
+the list of names was cut before it. An application never gets the permission itself in a
+token. If the role cannot be read, the assignment is refused.
+
+`group.role.assigned` has it when the role holds the permission, and `group.member.added` when any
+role of the group does. Both read this, and `member_count`, just before the write; if that read
+fails, the grant is refused. Repeating a grant records it again. The members of a group also become
+administrators when a role that the group has gets the permission, which is recorded as
+`role.permissions_set`.
+
+**Two grants at the same moment can hide each other.** If a group gets an administrator role between
+the read and the write of `AddGroupMember`, `group.member.added` has no `grants_admin`, although the
+user is an administrator from then on. `group.role.assigned` has it, but its `member_count` may not
+count that user.
+
+Events written by 0.3.0 or earlier never have `grants_admin`.
 
 An event includes its time, tenant, type and caller. It can also include the affected
 item, IP address, user agent, request ID and extra details. Cancelling a request does

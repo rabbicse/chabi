@@ -9,12 +9,18 @@
  *
  * New, not independently reviewed, not published yet.
  */
-import { AuthApi, connect, namesClientSecret } from "./api.js";
+import {
+  ADD_GROUP_MEMBER, ASSIGN_GROUP_ROLE, AuthApi, CREATE_GROUP, DELETE_GROUP, GET_GROUP, LIST_GROUPS, LIST_GROUP_MEMBERS, LIST_GROUP_ROLES,
+  LIST_USER_GROUPS, REMOVE_GROUP_MEMBER, UNASSIGN_GROUP_ROLE, UPDATE_GROUP, connect, namesClientSecret, toUser,
+} from "./api.js";
 import type { CallExtra, Credentials, DeviceOptions, Method, SecondStep } from "./api.js";
 import type { ClientOptions } from "./client.js";
+import { changedGroup, manage, newGroup, toGroup, toList, toRole } from "./groups.js";
 import { assertHeader } from "./http.js";
 import type { Pkce } from "./pkce.js";
-import type { Authorization, Introspection, MfaEnrollment, Profile, Tokens, User } from "./types.js";
+import type {
+  Authorization, Group, GroupInput, GroupUpdate, Introspection, MfaEnrollment, Page, Profile, Role, Tokens, User,
+} from "./types.js";
 import { VERSION } from "./version.js";
 
 export { RefreshGate } from "./refresh-gate.js";
@@ -99,8 +105,12 @@ function extraOf(call: Call | undefined): CallExtra {
 
 /**
  * One for the whole server: it keeps nothing about a user. The client ID and the secret go
- * as HTTP Basic with every call but `profile`, `authorize`, and `request` with `bearer` or
- * with `identify: false`, and the secret goes nowhere else.
+ * as HTTP Basic with every call but `profile`, `authorize`, those for groups, and `request`
+ * with `bearer` or with `identify: false`, and the secret goes nowhere else.
+ *
+ * The methods for groups are an administrator's. `bearer` is the access token of one, or
+ * Chabi's root key: whoever has either controls the tenant, or all of Chabi, so it must not
+ * leave the server either. They give the `data` of an answer only, without its `ETag`.
  *
  * The last argument of a call takes `forwarded`, the address and the agent of the user it
  * is made for. Without it Chabi sees this server's address and the SDK's name.
@@ -257,6 +267,89 @@ export class ConfidentialClient {
     call?: Call,
   ): Promise<T> {
     return this.#api.request<T>(method, path, options, extraOf(call));
+  }
+
+  // ---- groups, for an administrator of the tenant ----
+
+  /**
+   * Makes a group. The name is unique in the tenant (`name_taken`), and a tenant has at
+   * most 500 groups (`group_limit_reached`).
+   */
+  async createGroup(bearer: string, tenantId: string, input: GroupInput, call?: Call): Promise<Group> {
+    return toGroup(await manage(this.#api, CREATE_GROUP, bearer, { tenantId }, { body: newGroup(input) }, extraOf(call)));
+  }
+
+  /** One page of the tenant's groups, the newest first. */
+  async listGroups(bearer: string, tenantId: string, page?: Page, call?: Call): Promise<Group[]> {
+    return toList(await manage(this.#api, LIST_GROUPS, bearer, { tenantId }, { page }, extraOf(call)), toGroup);
+  }
+
+  /** A group, without its roles and members. */
+  async getGroup(bearer: string, tenantId: string, groupId: string, call?: Call): Promise<Group> {
+    return toGroup(await manage(this.#api, GET_GROUP, bearer, { tenantId, groupId }, {}, extraOf(call)));
+  }
+
+  /**
+   * Changes what is given; an empty name is refused. The roles and members stay. It overwrites
+   * what somebody else changed since the group was read.
+   */
+  async updateGroup(bearer: string, tenantId: string, groupId: string, input: GroupUpdate, call?: Call): Promise<Group> {
+    return toGroup(await manage(this.#api, UPDATE_GROUP, bearer, { tenantId, groupId }, { body: changedGroup(input) }, extraOf(call)));
+  }
+
+  /** Deletes a group. Its members stay users, and lose the roles they had only through it. */
+  async deleteGroup(bearer: string, tenantId: string, groupId: string, call?: Call): Promise<void> {
+    await manage(this.#api, DELETE_GROUP, bearer, { tenantId, groupId }, {}, extraOf(call));
+  }
+
+  /** All roles of a group, sorted by name. There are at most 50. */
+  async listGroupRoles(bearer: string, tenantId: string, groupId: string, call?: Call): Promise<Role[]> {
+    return toList(await manage(this.#api, LIST_GROUP_ROLES, bearer, { tenantId, groupId }, {}, extraOf(call)), toRole);
+  }
+
+  /**
+   * Gives a role to every member of a group, those who join later too. It can be repeated.
+   * A role with the permission `chabi:admin` makes all of them administrators of the
+   * tenant. A group has at most 50 roles (`group_role_limit_reached`).
+   */
+  async assignGroupRole(bearer: string, tenantId: string, groupId: string, roleId: string, call?: Call): Promise<void> {
+    await manage(this.#api, ASSIGN_GROUP_ROLE, bearer, { tenantId, groupId, roleId }, {}, extraOf(call));
+  }
+
+  /**
+   * Takes a role from a group. A member keeps it who also has it directly or through
+   * another group, and access tokens that were issued keep it until they expire. A second
+   * time it is `not_found`.
+   */
+  async unassignGroupRole(bearer: string, tenantId: string, groupId: string, roleId: string, call?: Call): Promise<void> {
+    await manage(this.#api, UNASSIGN_GROUP_ROLE, bearer, { tenantId, groupId, roleId }, {}, extraOf(call));
+  }
+
+  /** One page of the users in a group, the newest user first. */
+  async listGroupMembers(bearer: string, tenantId: string, groupId: string, page?: Page, call?: Call): Promise<User[]> {
+    return toList(await manage(this.#api, LIST_GROUP_MEMBERS, bearer, { tenantId, groupId }, { page }, extraOf(call)), toUser);
+  }
+
+  /**
+   * Puts a user into a group, and so gives them all of its roles. It can be repeated. If one
+   * of the roles has the permission `chabi:admin`, the user becomes an administrator of the
+   * tenant. A user is in at most 50 groups (`user_group_limit_reached`).
+   */
+  async addGroupMember(bearer: string, tenantId: string, groupId: string, userId: string, call?: Call): Promise<void> {
+    await manage(this.#api, ADD_GROUP_MEMBER, bearer, { tenantId, groupId, userId }, {}, extraOf(call));
+  }
+
+  /**
+   * Takes a user out of a group, and with it the roles they had only through it. Access
+   * tokens that were issued keep them until they expire. A second time it is `not_found`.
+   */
+  async removeGroupMember(bearer: string, tenantId: string, groupId: string, userId: string, call?: Call): Promise<void> {
+    await manage(this.#api, REMOVE_GROUP_MEMBER, bearer, { tenantId, groupId, userId }, {}, extraOf(call));
+  }
+
+  /** All groups a user is in, sorted by name. There are at most 50. */
+  async listUserGroups(bearer: string, tenantId: string, userId: string, call?: Call): Promise<Group[]> {
+    return toList(await manage(this.#api, LIST_USER_GROUPS, bearer, { tenantId, userId }, {}, extraOf(call)), toGroup);
   }
 
   /** What a logged client shows. */

@@ -191,9 +191,12 @@ an authenticator app code (TOTP), a recovery code or a
   MFA gets an `enrollment_token` instead of a session, and no session or token exists until
   the first code of the new authenticator is right. The token is sealed under its own label,
   so it cannot be used as an `mfa_token` or the reverse, and it stops working once MFA is
-  on. A covered user's sessions opened without a second step stop at their next check by
-  Chabi, a covered user cannot turn MFA off, and the rule is read from the main database,
+  on. A covered user's sessions that do not meet the rule are refused from their next check by
+  Chabi on, a covered user cannot turn MFA off, and the rule is read from the main database,
   never the cache.
+  Refused is not revoked: the sessions work again if the rule is turned off or, with `admins`,
+  if the user stops being an administrator, and so do shared sign-ins (single sign-on, not
+  ready). [How to end both](authentication.md#what-turning-a-rule-on-does).
   Access tokens and introspection say how the user signed in (`amr`, `auth_time`). See
   [tenant policy](authentication.md#tenant-policy).
 - **A stolen user token is not enough to change MFA,** for a user with a password.
@@ -214,7 +217,7 @@ It also has limits:
   administrator turns the user's MFA off. The user is told by email, and
   `CHABI_REQUIRE_EMAIL_VERIFICATION` at least makes sure the address was verified first.
 - **A tenant's rule does not reach access tokens that applications verify themselves.**
-  Turning it on stops sessions at their next check by Chabi; an access token already issued
+  Turning it on makes Chabi refuse sessions at their next check; an access token already issued
   passes offline checks until it expires. Check `amr` in your API, or use introspection.
 - **A passkey counts as a second factor on the authenticator's own word.** Chabi does not
   check attestation, so a passkey meets the tenant's rule and gets `user` and `mfa` in `amr`

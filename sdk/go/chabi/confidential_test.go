@@ -132,6 +132,9 @@ func TestTheConfidentialClientUsesHTTPBasic(t *testing.T) {
 	for _, name := range []string{"Register", "Login", "LoginMFA", "Introspect", "Profile", "Refresh", "Logout", "Authorize", "ExchangeCode", "ClientCredentials", "Request"} {
 		methods[name] = true
 	}
+	for _, g := range groupCalls() { // see groups_test.go
+		methods[g.name] = true
+	}
 	for m := range reflect.TypeFor[*ConfidentialClient]().Methods() {
 		if !methods[m.Name] {
 			t.Errorf("callsOf has no line for %s", m.Name)

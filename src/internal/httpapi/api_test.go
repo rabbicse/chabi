@@ -382,6 +382,12 @@ func TestPrivilegeEscalation(t *testing.T) {
 	var list []struct{ ID string }
 	json.Unmarshal(roles.Body.Data, &list)
 	adminRole := list[0].ID
+	group := base + "/groups/" + h.expect(h.do("POST", base+"/groups", adminKey, M{"name": "crew"}), 201, "").get(t, "id")
+	_, grant := h.token(url.Values{"grant_type": {"client_credentials"}}, client)
+	machine, _ := grant["access_token"].(string)
+	if machine == "" {
+		t.Fatalf("no machine token: %v", grant)
+	}
 
 	// An ordinary user is refused by every management endpoint of their own tenant.
 	attempts := []struct {
@@ -405,6 +411,18 @@ func TestPrivilegeEscalation(t *testing.T) {
 		{"PATCH", base + "/roles/" + adminRole, M{"description": "x"}},
 		{"DELETE", base + "/roles/" + adminRole, nil},
 		{"PUT", base + "/roles/" + adminRole + "/permissions", M{"permissions": []string{}}},
+		{"POST", base + "/groups", M{"name": "mine"}},
+		{"GET", base + "/groups", nil},
+		{"GET", group, nil},
+		{"PATCH", group, M{"description": "x"}},
+		{"GET", group + "/roles", nil},
+		{"PUT", group + "/roles/" + adminRole, nil},
+		{"GET", group + "/members", nil},
+		{"PUT", group + "/members/" + uid, nil}, // self-promotion through a group
+		{"GET", base + "/users/" + uid + "/groups", nil},
+		{"DELETE", group + "/members/" + uid, nil},
+		{"DELETE", group + "/roles/" + adminRole, nil},
+		{"DELETE", group, nil},
 		{"POST", base + "/permissions", M{"name": "x:y"}},
 		{"GET", base + "/permissions", nil},
 		{"DELETE", base + "/permissions/whatever", nil},
@@ -426,7 +444,7 @@ func TestPrivilegeEscalation(t *testing.T) {
 		{"PATCH", "/api/v1/tenants/" + tid, M{"status": "suspended"}},
 	}
 	for _, a := range attempts {
-		for who, token := range map[string]string{"user": access, "anonymous": "", "garbage": "not-a-token", "almost the admin key": adminKey + "x"} {
+		for who, token := range map[string]string{"user": access, "machine client": machine, "anonymous": "", "garbage": "not-a-token", "almost the admin key": adminKey + "x"} {
 			r := h.do(a.method, a.path, token, a.body)
 			want := 401
 			if who == "user" {
@@ -601,6 +619,66 @@ func TestCrossTenantAccessIsDenied(t *testing.T) {
 	}
 	if r := h.expect(h.do("GET", b+"/applications/"+apps[0].ID+"/roles", adminKey, nil), 200, ""); !strings.Contains(r.Raw, roleB) || strings.Contains(r.Raw, roleA) {
 		t.Fatalf("B's application roles changed: %s", r.Raw)
+	}
+
+	// Groups stay in their tenant. B's group has a role and a member of B, so
+	// that a leak would show them. A's administrator gets nowhere under B's
+	// path, nor with B's group, role or user under A's own.
+	groupB := h.expect(h.do("POST", b+"/groups", adminKey, M{"name": "crew-b"}), 201, "").get(t, "id")
+	groupA := h.expect(h.do("POST", a+"/groups", accessA, M{"name": "crew-a"}), 201, "").get(t, "id")
+	h.expect(h.do("PUT", b+"/groups/"+groupB+"/roles/"+roleB, adminKey, nil), 204, "")
+	h.expect(h.do("PUT", b+"/groups/"+groupB+"/members/"+victim, adminKey, nil), 204, "")
+	type call struct {
+		method, path string
+		body         any
+	}
+	refused := func(status int, code string, calls ...call) {
+		t.Helper()
+		for _, c := range calls {
+			if r := h.do(c.method, c.path, accessA, c.body); r.Status != status || r.code() != code {
+				t.Errorf("%s %s as A's administrator: got %d %q, want %d %q", c.method, c.path, r.Status, r.code(), status, code)
+			}
+		}
+	}
+	// Every route that names a group or a user of B, under the tenant path tp.
+	// role and user are what the group is to get.
+	withIDs := func(tp, role, user string) []call {
+		g := tp + "/groups/" + groupB
+		return []call{
+			{"GET", g, nil}, {"PATCH", g, M{"name": "taken-over"}},
+			{"GET", g + "/roles", nil}, {"PUT", g + "/roles/" + role, nil}, {"DELETE", g + "/roles/" + roleB, nil},
+			{"GET", g + "/members", nil}, {"PUT", g + "/members/" + user, nil}, {"DELETE", g + "/members/" + victim, nil},
+			{"GET", tp + "/users/" + victim + "/groups", nil},
+			{"DELETE", g, nil},
+		}
+	}
+	refused(403, "forbidden", call{"POST", b + "/groups", M{"name": "backdoor"}}, call{"GET", b + "/groups", nil})
+	refused(403, "forbidden", withIDs(b, roleB, victim)...)
+	refused(404, "not_found", withIDs(a, roleA, adminA)...)
+	refused(404, "not_found",
+		call{"PUT", a + "/groups/" + groupA + "/roles/" + roleB, nil},
+		call{"DELETE", a + "/groups/" + groupA + "/roles/" + roleB, nil},
+		call{"PUT", a + "/groups/" + groupA + "/members/" + victim, nil},
+		call{"DELETE", a + "/groups/" + groupA + "/members/" + victim, nil})
+	for path, want := range map[string]string{
+		a + "/groups":                        groupA,
+		a + "/groups/" + groupA + "/roles":   "",
+		a + "/groups/" + groupA + "/members": "",
+		b + "/groups":                        groupB,
+		b + "/groups/" + groupB + "/roles":   roleB,
+		b + "/groups/" + groupB + "/members": victim,
+		b + "/users/" + victim + "/groups":   groupB,
+	} {
+		var ids []string
+		for _, x := range data[[]struct{ ID, Name string }](t, h.expect(h.do("GET", path, adminKey, nil), 200, "")) {
+			ids = append(ids, x.ID)
+		}
+		if got := strings.Join(ids, " "); got != want {
+			t.Errorf("GET %s: got %q, want %q", path, got, want)
+		}
+	}
+	if r := h.expect(h.do("GET", b+"/groups/"+groupB, adminKey, nil), 200, ""); r.get(t, "name") != "crew-b" {
+		t.Errorf("B's group changed: %s", r.Raw)
 	}
 }
 

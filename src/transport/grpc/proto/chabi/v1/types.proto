@@ -185,7 +185,8 @@ message Permission {
   google.protobuf.Timestamp created_at = 5;
 }
 
-// Role is a named set of permissions that is assigned to users.
+// Role is a named set of permissions. It is assigned to users, groups and
+// confidential applications.
 message Role {
   string id = 1;
   string tenant_id = 2;

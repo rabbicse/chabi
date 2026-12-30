@@ -107,10 +107,21 @@ func roleMsg(r *domain.Role) *chabipb.Role {
 	}
 }
 
+func groupMsg(g *domain.Group) *chabipb.Group {
+	return &chabipb.Group{
+		Id: g.ID, TenantId: g.TenantID, Name: g.Name, Description: g.Description,
+		CreatedAt: timestamp(g.CreatedAt), UpdatedAt: timestamp(g.UpdatedAt), Etag: service.ETag(g),
+	}
+}
+
 func effectivePermissionMsg(p domain.EffectivePermission) *chabipb.EffectivePermission {
 	return &chabipb.EffectivePermission{Permission: p.Permission, Reserved: p.Reserved, Roles: each(p.Roles, func(r domain.RoleRef) *chabipb.RoleRef {
-		return &chabipb.RoleRef{Id: r.ID, Name: r.Name}
+		return &chabipb.RoleRef{Id: r.ID, Name: r.Name, Direct: r.Direct, Groups: each(r.Groups, groupRefMsg)}
 	})}
+}
+
+func groupRefMsg(g domain.GroupRef) *chabipb.GroupRef {
+	return &chabipb.GroupRef{Id: g.ID, Name: g.Name}
 }
 
 func sessionMsg(s *domain.Session) *chabipb.Session {

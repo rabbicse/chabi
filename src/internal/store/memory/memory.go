@@ -23,6 +23,9 @@ type Store struct {
 	roles              map[string]*domain.Role
 	userRoles          map[string]map[string]bool // userID -> roleID
 	appRoles           map[string]map[string]bool // applicationID -> roleID
+	groups             map[string]*domain.Group
+	groupRoles         map[string]map[string]bool // groupID -> roleID
+	userGroups         map[string]map[string]bool // userID -> groupID
 	sessions           map[string]*domain.Session
 	refresh            map[string]*domain.RefreshToken       // by hash
 	verify             map[string]*domain.VerificationToken  // by hash
@@ -60,6 +63,9 @@ func New() *Store {
 		roles:              map[string]*domain.Role{},
 		userRoles:          map[string]map[string]bool{},
 		appRoles:           map[string]map[string]bool{},
+		groups:             map[string]*domain.Group{},
+		groupRoles:         map[string]map[string]bool{},
+		userGroups:         map[string]map[string]bool{},
 		sessions:           map[string]*domain.Session{},
 		refresh:            map[string]*domain.RefreshToken{},
 		verify:             map[string]*domain.VerificationToken{},
@@ -465,6 +471,7 @@ func (s *Store) DeleteUser(_ context.Context, tenantID, id string) error {
 	}
 	delete(s.users, id)
 	delete(s.userRoles, id)
+	delete(s.userGroups, id)
 	delete(s.legacy, id)
 	delete(s.mfa, id)
 	s.deleteWebAuthnLocked(func(c *domain.WebAuthnCredential) bool { return c.UserID == id })
@@ -674,6 +681,9 @@ func (s *Store) DeleteRole(_ context.Context, tenantID, id string) error {
 		delete(set, id)
 	}
 	for _, set := range s.appRoles {
+		delete(set, id)
+	}
+	for _, set := range s.groupRoles {
 		delete(set, id)
 	}
 	return nil

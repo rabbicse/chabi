@@ -667,15 +667,19 @@ func (s *Service) issueTokens(ctx context.Context, app *domain.Application, u *d
 		RefreshToken: refresh, RefreshExpiresIn: int64(sess.ExpiresAt.Sub(now).Seconds()), SessionID: sess.ID}, nil
 }
 
+// rolesOf is what the user may do now: the names of the roles assigned to them
+// or to a group they are in, each once, and the permissions of those roles.
+// A user's tokens, Chabi's own API, introspection, the profile and the MFA rule
+// for administrators get their answer here.
 func (s *Service) rolesOf(ctx context.Context, tenantID, userID string) (roles, perms []string, err error) {
-	list, err := s.store.ListUserRoles(ctx, tenantID, userID)
+	list, err := s.store.ListEffectiveUserRoles(ctx, tenantID, userID)
 	if err != nil {
 		return nil, nil, err
 	}
 	set := map[string]bool{}
 	for _, r := range list {
-		roles = append(roles, r.Name)
-		for _, p := range r.Permissions {
+		roles = append(roles, r.Role.Name)
+		for _, p := range r.Role.Permissions {
 			set[p] = true
 		}
 	}

@@ -697,7 +697,9 @@ func (s *Service) createRole(ctx context.Context, tenantID, name, description st
 			return nil, err
 		}
 	}
-	s.audit(ctx, tenantID, "role.created", m, r.ID, map[string]string{"name": r.Name})
+	md := map[string]string{"name": r.Name}
+	noteAdminPermission(md, permissions)
+	s.audit(ctx, tenantID, "role.created", m, r.ID, md)
 	return s.store.GetRole(ctx, tenantID, r.ID)
 }
 
@@ -794,7 +796,9 @@ func (s *Service) SetRolePermissions(ctx context.Context, tenantID, roleID strin
 		return nil, err
 	}
 	list, count := auditNames(names)
-	s.audit(ctx, tenantID, "role.permissions_set", m, roleID, map[string]string{"permissions": list, "permission_count": itoa(count)})
+	md := map[string]string{"permissions": list, "permission_count": itoa(count)}
+	noteAdminPermission(md, names) // the whole list: list may be cut
+	s.audit(ctx, tenantID, "role.permissions_set", m, roleID, md)
 	return s.store.GetRole(ctx, tenantID, roleID)
 }
 
@@ -826,11 +830,19 @@ func auditNames(names []string) (list string, distinct int) {
 	return b.String(), len(seen)
 }
 
+// AssignRole gives the user the role. The role is read before the write, so that
+// a failed read refuses the grant instead of leaving it without its record.
 func (s *Service) AssignRole(ctx context.Context, tenantID, userID, roleID string, m Meta) error {
+	r, err := s.store.GetRole(ctx, tenantID, roleID)
+	if err != nil {
+		return err
+	}
 	if err := s.store.AssignRole(ctx, tenantID, userID, roleID, s.now()); err != nil {
 		return err
 	}
-	s.audit(ctx, tenantID, "user.role.assigned", m, userID, map[string]string{"role_id": roleID})
+	md := map[string]string{"role_id": roleID}
+	noteAdminGrant(md, r)
+	s.audit(ctx, tenantID, "user.role.assigned", m, userID, md)
 	return nil
 }
 
@@ -842,6 +854,9 @@ func (s *Service) UnassignRole(ctx context.Context, tenantID, userID, roleID str
 	return nil
 }
 
+// ListUserRoles lists the roles assigned to the user directly, which are the
+// ones UnassignRole can take away. What the user may do also counts the roles
+// of their groups: see rolesOf and EffectivePermissions.
 func (s *Service) ListUserRoles(ctx context.Context, tenantID, userID string) ([]*domain.Role, error) {
 	if _, err := s.store.GetUser(ctx, tenantID, userID); err != nil {
 		return nil, err
@@ -849,23 +864,27 @@ func (s *Service) ListUserRoles(ctx context.Context, tenantID, userID string) ([
 	return s.store.ListUserRoles(ctx, tenantID, userID)
 }
 
-// EffectivePermissions lists every permission the user holds through the
-// roles assigned to them, each with the roles that grant it. Permissions are
-// sorted by name and roles by name. It reads only and writes no audit event.
+// EffectivePermissions lists every permission the user holds through their
+// roles, assigned to them or to a group they are in, each with the roles that
+// grant it and where those come from. Permissions are sorted by name and roles
+// by name. It reads only and writes no audit event.
 func (s *Service) EffectivePermissions(ctx context.Context, tenantID, userID string) ([]domain.EffectivePermission, error) {
-	roles, err := s.ListUserRoles(ctx, tenantID, userID)
+	if _, err := s.store.GetUser(ctx, tenantID, userID); err != nil {
+		return nil, err
+	}
+	roles, err := s.store.ListEffectiveUserRoles(ctx, tenantID, userID)
 	if err != nil {
 		return nil, err
 	}
 	by := map[string][]domain.RoleRef{}
 	for _, r := range roles {
 		seen := map[string]bool{}
-		for _, p := range r.Permissions {
+		for _, p := range r.Role.Permissions {
 			if seen[p] {
 				continue
 			}
 			seen[p] = true
-			by[p] = append(by[p], domain.RoleRef{ID: r.ID, Name: r.Name})
+			by[p] = append(by[p], domain.RoleRef{ID: r.Role.ID, Name: r.Role.Name, Direct: r.Direct, Groups: r.Groups})
 		}
 	}
 	out := make([]domain.EffectivePermission, 0, len(by))

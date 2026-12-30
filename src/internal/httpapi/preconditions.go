@@ -38,6 +38,7 @@ var conditionalRoutes = map[string]headerUse{
 	"GET " + tenantPath + "/applications/{id}": useIfNoneMatch,
 	"GET " + tenantPath + "/users/{id}":        useIfNoneMatch,
 	"GET " + tenantPath + "/roles/{id}":        useIfNoneMatch,
+	"GET " + tenantPath + "/groups/{id}":       useIfNoneMatch,
 	"GET /api/v1/users/me":                     useIfNoneMatch,
 
 	"PATCH " + tenantPath:                                  useIfMatch,
@@ -45,6 +46,7 @@ var conditionalRoutes = map[string]headerUse{
 	"PATCH " + tenantPath + "/applications/{id}":           useIfMatch,
 	"PATCH " + tenantPath + "/users/{id}":                  useIfMatch,
 	"PATCH " + tenantPath + "/roles/{id}":                  useIfMatch,
+	"PATCH " + tenantPath + "/groups/{id}":                 useIfMatch,
 	"PUT " + tenantPath + "/roles/{id}/permissions":        useIfMatch,
 	"PATCH /api/v1/users/me":                               useIfMatch,
 	"PUT " + tenantPath + "/identity-providers/{provider}": useIfMatch | useIfNoneMatch,

@@ -21,7 +21,7 @@ import (
 // representation the API returns, update changes it.
 type conditional struct {
 	name   string
-	kind   string // the record kind the write reads: tenant, application, user, role, idp
+	kind   string // the record kind the write reads: tenant, application, user, role, idp, group
 	get    func(t *testing.T) any
 	update func(m service.Meta) (any, error)
 }
@@ -40,7 +40,7 @@ func wantPrecondition(t *testing.T, err error) {
 	}
 }
 
-// conditionals returns the seven writes that take If-Match, each on its own
+// conditionals returns the eight writes that take If-Match, each on its own
 // record in w's tenant.
 func conditionals(t *testing.T, w *world) []conditional {
 	t.Helper()
@@ -57,6 +57,8 @@ func conditionals(t *testing.T, w *world) []conditional {
 	must(t, err)
 	_, err = w.Svc.SetIdentityProvider(ctx, tn.ID, "google", service.IdentityProviderInput{ClientID: ptr("cid"), ClientSecret: ptr("s")}, meta)
 	must(t, err)
+
+	g := w.group(tn.ID, "staff")
 
 	var n atomic.Int64
 	next := func() string { return fmt.Sprintf("name-%d", n.Add(1)) }
@@ -91,6 +93,11 @@ func conditionals(t *testing.T, w *world) []conditional {
 			func(t *testing.T) any { return got(w.Svc.GetRole(ctx, tn.ID, r2.ID)) },
 			func(m service.Meta) (any, error) {
 				return w.Svc.SetRolePermissions(ctx, tn.ID, r2.ID, []string{[]string{"docs:read", "docs:write"}[n.Add(1)%2]}, m)
+			}},
+		{"UpdateGroup", "group",
+			func(t *testing.T) any { return got(w.Svc.GetGroup(ctx, tn.ID, g.ID)) },
+			func(m service.Meta) (any, error) {
+				return w.Svc.UpdateGroup(ctx, tn.ID, g.ID, ptr(next()), nil, m)
 			}},
 		{"UpdateProfile", "user",
 			func(t *testing.T) any {
@@ -271,6 +278,12 @@ func (b *barrierStore) GetRole(c context.Context, tenantID, id string) (*domain.
 	return v, err
 }
 
+func (b *barrierStore) GetGroup(c context.Context, tenantID, id string) (*domain.Group, error) {
+	v, err := b.Store.GetGroup(c, tenantID, id)
+	b.wait("group")
+	return v, err
+}
+
 func (b *barrierStore) GetIdentityProvider(c context.Context, tenantID, provider string) (*domain.IdentityProvider, error) {
 	v, err := b.Store.GetIdentityProvider(c, tenantID, provider)
 	b.wait("idp")
@@ -356,6 +369,8 @@ func updatedAt(t *testing.T, update func(service.Meta) (any, error)) time.Time {
 	case *service.Profile:
 		return v.UpdatedAt
 	case *domain.Role:
+		return v.UpdatedAt
+	case *domain.Group:
 		return v.UpdatedAt
 	case *service.IdentityProviderView:
 		return v.UpdatedAt
@@ -599,6 +614,13 @@ func (s *staleStore) UpdateRole(c context.Context, r *domain.Role, expect time.T
 	return s.Store.UpdateRole(c, r, expect)
 }
 
+func (s *staleStore) UpdateGroup(c context.Context, g *domain.Group, expect time.Time) error {
+	if err := s.guard(); err != nil {
+		return err
+	}
+	return s.Store.UpdateGroup(c, g, expect)
+}
+
 func (s *staleStore) SetRolePermissions(c context.Context, tenantID, roleID string, names []string, at, expect time.Time) error {
 	if err := s.guard(); err != nil {
 		return err
@@ -641,6 +663,9 @@ func bump(t *testing.T, st store.Store, w *world, kind string, read func(*testin
 		case *domain.Role:
 			v.UpdatedAt = v.UpdatedAt.Add(ms)
 			must(t, st.UpdateRole(ctx, v, time.Time{}))
+		case *domain.Group:
+			v.UpdatedAt = v.UpdatedAt.Add(ms)
+			must(t, st.UpdateGroup(ctx, v, time.Time{}))
 		case *service.IdentityProviderView:
 			p, err := st.GetIdentityProvider(ctx, w.tenant.ID, v.Provider)
 			must(t, err)

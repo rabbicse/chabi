@@ -88,8 +88,9 @@ type write struct {
 // every resource that carries a tag.
 type conditionalFixture struct {
 	*socialHarness
-	roleID string
-	all    []tagged
+	roleID    string
+	groupPath string
+	all       []tagged
 }
 
 func newConditionalFixture(t *testing.T) *conditionalFixture {
@@ -98,7 +99,8 @@ func newConditionalFixture(t *testing.T) *conditionalFixture {
 	tp := "/api/v1/tenants/" + h.tenantID
 	role := h.expect(h.do("POST", tp+"/roles", adminKey, M{"name": "editor"}), 201, "")
 	roleID := role.get(t, "id")
-	f := &conditionalFixture{socialHarness: h, roleID: roleID}
+	groupPath := tp + "/groups/" + h.expect(h.do("POST", tp+"/groups", adminKey, M{"name": "staff"}), 201, "").get(t, "id")
+	f := &conditionalFixture{socialHarness: h, roleID: roleID, groupPath: groupPath}
 	f.all = []tagged{
 		{"tenant", tp, adminKey, []write{{"PATCH", tp, M{"name": "Acme Two"}}}},
 		{"application", tp + "/applications/" + h.appID("web"), adminKey,
@@ -108,6 +110,7 @@ func newConditionalFixture(t *testing.T) *conditionalFixture {
 			{"PATCH", tp + "/roles/" + roleID, M{"description": "edits"}},
 			{"PUT", tp + "/roles/" + roleID + "/permissions", M{"permissions": []string{}}},
 		}},
+		{"group", groupPath, adminKey, []write{{"PATCH", groupPath, M{"description": "everyone"}}}},
 		{"me", "/api/v1/users/me", h.access, []write{{"PATCH", "/api/v1/users/me", M{"name": "Ada M"}}}},
 		// The policy carries the tenant's tag.
 		{"policy", tp + "/policy", adminKey, []write{{"PATCH", tp + "/policy", M{"password_min_length": 20}}}},
@@ -125,8 +128,9 @@ func TestETagHeaders(t *testing.T) {
 		{tp + "/applications", tp + "/applications/"},
 		{tp + "/users", tp + "/users/"},
 		{tp + "/roles", tp + "/roles/"},
+		{tp + "/groups", tp + "/groups/"},
 	}
-	bodies := []M{{"slug": "beta", "name": "Beta"}, {"name": "mobile"}, {"email": "bob@example.com", "password": password}, {"name": "viewer"}}
+	bodies := []M{{"slug": "beta", "name": "Beta"}, {"name": "mobile"}, {"email": "bob@example.com", "password": password}, {"name": "viewer"}, {"name": "crew"}}
 	for i, c := range creates {
 		r := f.expect(f.do("POST", c.path, adminKey, bodies[i]), 201, "")
 		got := f.expect(f.do("GET", c.get+r.get(t, "id"), adminKey, nil), 200, "")
@@ -195,7 +199,8 @@ func TestETagHeaders(t *testing.T) {
 	f.expect(f.send("PUT", f.idpPath("google"), adminKey, M{"enabled": false}, http.Header{"If-Match": {idp}}), 200, "")
 
 	// Lists carry no tag.
-	for _, path := range []string{"/api/v1/tenants", tp + "/applications", tp + "/users", tp + "/roles", tp + "/permissions", tp + "/identity-providers"} {
+	for _, path := range []string{"/api/v1/tenants", tp + "/applications", tp + "/users", tp + "/roles", tp + "/permissions", tp + "/identity-providers",
+		tp + "/groups", f.groupPath + "/roles", f.groupPath + "/members", tp + "/users/" + f.userID + "/groups"} {
 		if r := f.expect(f.do("GET", path, adminKey, nil), 200, ""); r.Header.Get("ETag") != "" {
 			t.Fatalf("GET %s has an ETag", path)
 		}
@@ -385,6 +390,10 @@ func TestPreconditionOnUnsupportedRoute(t *testing.T) {
 		{"GET", tp + "/roles", adminKey, nil},
 		{"GET", "/api/v1/tenants", adminKey, nil},
 		{"GET", tp + "/identity-providers", adminKey, nil},
+		{"POST", tp + "/groups", adminKey, M{"name": "other"}},
+		{"DELETE", f.groupPath, adminKey, nil},
+		{"PUT", f.groupPath + "/roles/" + f.roleID, adminKey, nil},
+		{"PUT", f.groupPath + "/members/" + f.userID, adminKey, nil},
 		{"POST", "/api/v1/users/me/password", f.access, M{"current_password": password, "new_password": password + "!"}},
 	}
 	for _, c := range cases {
@@ -484,6 +493,7 @@ func TestIdempotencyKeyOnUnsupportedRoute(t *testing.T) {
 		body               any
 	}{
 		{"PATCH", tp + "/roles/" + f.roleID, adminKey, M{"description": "d"}},
+		{"POST", tp + "/groups", adminKey, M{"name": "other"}},
 		{"DELETE", tp + "/roles/" + f.roleID, adminKey, nil},
 		{"POST", tp + "/applications/" + f.appID("web") + "/rotate-secret", adminKey, nil},
 		{"PUT", f.idpPath("google"), adminKey, M{"client_id": "a", "client_secret": "b"}},
