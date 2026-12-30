@@ -361,8 +361,16 @@ func TestConfigSocialOIDCDefaultsOff(t *testing.T) {
 	if err != nil || c.SocialOIDC {
 		t.Fatalf("unset: %v, %v", c.SocialOIDC, err)
 	}
-	c, err = load(env(map[string]string{"CHABI_SOCIAL_OIDC": "true"}))
+	key := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32)))
+	c, err = load(env(map[string]string{"CHABI_SOCIAL_OIDC": "true", "CHABI_SOCIAL_KEY": key}))
 	if err != nil || !c.SocialOIDC {
-		t.Fatalf("true: %v, %v", c.SocialOIDC, err)
+		t.Fatalf("true: %+v, %v", c, err)
+	}
+}
+
+func TestConfigSocialOIDCNeedsTheKey(t *testing.T) {
+	_, err := load(env(map[string]string{"CHABI_SOCIAL_OIDC": "true"}))
+	if err == nil || err.Error() != "CHABI_SOCIAL_OIDC needs CHABI_SOCIAL_KEY" {
+		t.Fatalf("got %v", err)
 	}
 }

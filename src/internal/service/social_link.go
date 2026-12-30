@@ -263,6 +263,15 @@ func (s *Service) keepLastSignInMethod(ctx context.Context, u *domain.User, x *d
 	if len(left) > 0 {
 		return nil
 	}
+	// A password reset may have run since the user was read: it sets a password
+	// and removes every link, and must not get one back. Only a reset that does
+	// both between this read and the restore is missed.
+	if cur, err = s.store.GetUser(ctx, u.TenantID, u.ID); err != nil {
+		return stands("read_user", err)
+	}
+	if cur.PasswordHash != "" {
+		return nil
+	}
 	if err := s.store.CreateExternalIdentity(ctx, x); err != nil {
 		return stands("restore", err)
 	}

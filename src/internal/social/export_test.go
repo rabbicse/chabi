@@ -13,6 +13,14 @@ func SetMaxCachedIssuers(n int) (restore func()) {
 	return func() { maxCachedIssuers = old }
 }
 
+// SetExchangeTimeout changes the time one exchange may take until restore is
+// called.
+func SetExchangeTimeout(d time.Duration) (restore func()) {
+	old := exchangeTimeout
+	exchangeTimeout = d
+	return func() { exchangeTimeout = old }
+}
+
 // CachedIssuers is the number of issuers in the cache.
 func (c *Client) CachedIssuers() int {
 	c.issuersMu.Lock()
@@ -29,8 +37,8 @@ func (c *Client) CachedAuthMethods(issuer string) []string {
 	if e == nil {
 		return nil
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	e.mu.lock(context.Background())
+	defer e.mu.unlock()
 	return e.doc.AuthMethods
 }
 

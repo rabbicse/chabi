@@ -153,6 +153,8 @@ type Service struct {
 	social      *social.Client
 	// socialOIDC is true when generic providers are on (needs socialVault).
 	socialOIDC bool
+	// discoveries limits the creates of generic providers in progress.
+	discoveries discoverySlots
 	// webauthn is nil unless security keys are on.
 	webauthn fido.Verifier
 	// passkeys is true when passwordless passkeys are on (needs webauthn).

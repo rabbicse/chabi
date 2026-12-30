@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/rabbicse/chabi/src/jwt"
@@ -35,6 +34,12 @@ const (
 // maxCachedIssuers bounds the cache; a variable so that tests can lower it.
 var maxCachedIssuers = 256
 
+// exchangeTimeout bounds one whole exchange, which can make four requests, each
+// with the client's own timeout. It has to end well before the server's write
+// timeout (30 seconds by default): after that the user would be signed in while
+// the client sees a dropped connection. A variable so that tests can lower it.
+var exchangeTimeout = 20 * time.Second
+
 // discovery is what is read of a provider's discovery document.
 type discovery struct {
 	Issuer        string `json:"issuer"`
@@ -48,8 +53,12 @@ type discovery struct {
 
 // issuerEntry is the cache of one issuer. Client.issuersMu guards used, users
 // and loaded; mu guards the rest.
+//
+// mu is held during a request. What is fetched under it is for every caller, so
+// the contexts given to the functions that take it never end with one caller's:
+// they have no end, or the end of the time an exchange may take.
 type issuerEntry struct {
-	mu sync.Mutex
+	mu entryLock
 
 	doc        *discovery
 	docAt      time.Time // when doc was fetched
@@ -66,6 +75,21 @@ type issuerEntry struct {
 	users  int  // callers between entry and release
 	loaded bool // the last fetch of the document succeeded
 }
+
+// entryLock is a mutex whose waiters can give up. Make it with capacity 1.
+type entryLock chan struct{}
+
+// lock reports whether it took the lock before ctx ended.
+func (l entryLock) lock(ctx context.Context) bool {
+	select {
+	case l <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (l entryLock) unlock() { <-l }
 
 // entry returns the cache of issuer, adding it if needed. The caller must
 // release it. The lock is never held during a request, so that a slow issuer
@@ -84,7 +108,7 @@ func (c *Client) entry(issuer string, now time.Time) *issuerEntry {
 		}
 		for len(c.issuers) >= maxCachedIssuers && c.evictLocked(false) {
 		}
-		e = &issuerEntry{}
+		e = &issuerEntry{mu: make(entryLock, 1)}
 		c.issuers[issuer] = e
 	}
 	e.used = now
@@ -138,13 +162,16 @@ func (c *Client) discover(ctx context.Context, issuer string, now time.Time) (*d
 	}
 	e := c.entry(issuer, now)
 	defer c.release(e)
-	return c.discoverEntry(ctx, e, issuer, now)
+	return c.discoverEntry(context.WithoutCancel(ctx), e, issuer, now)
 }
 
-// discoverEntry is discover on an entry the caller holds.
+// discoverEntry is discover on an entry the caller holds. For ctx, see
+// issuerEntry.
 func (c *Client) discoverEntry(ctx context.Context, e *issuerEntry, issuer string, now time.Time) (*discovery, *Failure) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	if !e.mu.lock(ctx) {
+		return nil, fail("provider_timeout")
+	}
+	defer e.mu.unlock()
 	if e.doc != nil && now.Sub(e.docAt) < discoveryMaxAge {
 		return e.doc, nil
 	}
@@ -154,7 +181,7 @@ func (c *Client) discoverEntry(ctx context.Context, e *issuerEntry, issuer strin
 	e.docAttempt = now
 	doc, f := c.fetchDiscovery(ctx, issuer)
 	if f != nil {
-		e.docFail = f.Reason
+		e.docFail = rememberedReason(ctx, f)
 		c.setLoaded(e, false)
 		return nil, f
 	}
@@ -169,14 +196,21 @@ func (c *Client) discoverEntry(ctx context.Context, e *issuerEntry, issuer strin
 	return doc, nil
 }
 
+// rememberedReason is the reason of f to give to later callers, or "" if the
+// fetch was cut short because one exchange had used up its time, which says
+// nothing about the provider: the next caller then tries again.
+func rememberedReason(ctx context.Context, f *Failure) string {
+	if ctx.Err() != nil {
+		return ""
+	}
+	return f.Reason
+}
+
 func (c *Client) fetchDiscovery(ctx context.Context, issuer string) (*discovery, *Failure) {
-	// Shared by every caller, so it must not end with this caller's context
-	// (see fetchLocked). The client's own timeout bounds it.
 	// Discovery section 4.1: a terminating "/" is removed before the path is
 	// added. Only the URL: the issuer itself is compared as written.
 	location := strings.TrimSuffix(issuer, "/") + "/.well-known/openid-configuration"
-	raw, f := c.doWith(c.guarded, context.WithoutCancel(ctx), "GET", location, nil,
-		map[string]string{"Accept": "application/json"})
+	raw, f := c.doWith(c.guarded, ctx, "GET", location, nil, map[string]string{"Accept": "application/json"})
 	if f != nil {
 		return nil, f
 	}
@@ -256,7 +290,8 @@ func (c *Client) OIDCAuthorizationURL(ctx context.Context, p OIDCProvider, redir
 }
 
 // OIDCExchange redeems the authorization code and returns the identity in the
-// verified ID token. Any provider-side problem is a *Failure.
+// verified ID token. Any provider-side problem is a *Failure. All its requests,
+// and its waits for those of others, take at most exchangeTimeout together.
 func (c *Client) OIDCExchange(ctx context.Context, p OIDCProvider, code, redirectURI, verifier, nonce string, now time.Time) (*Identity, error) {
 	// An empty client ID would match an empty audience.
 	if p.ClientID == "" || p.ClientSecret == "" {
@@ -265,10 +300,16 @@ func (c *Client) OIDCExchange(ctx context.Context, p OIDCProvider, code, redirec
 	if c.CheckIssuer(p.Issuer) != nil {
 		return nil, fail("issuer_invalid")
 	}
+	// Both contexts end after the same time. Only the redeeming of the code
+	// also ends with the caller: the document and the keys are for everyone.
+	shared, cancel := context.WithTimeout(context.WithoutCancel(ctx), exchangeTimeout)
+	defer cancel()
+	ctx, cancelOwn := context.WithTimeout(ctx, exchangeTimeout)
+	defer cancelOwn()
 	// Held to the end, so that the document and the keys are one entry's.
 	e := c.entry(p.Issuer, now)
 	defer c.release(e)
-	doc, f := c.discoverEntry(ctx, e, p.Issuer, now)
+	doc, f := c.discoverEntry(shared, e, p.Issuer, now)
 	if f != nil {
 		return nil, f
 	}
@@ -276,7 +317,7 @@ func (c *Client) OIDCExchange(ctx context.Context, p OIDCProvider, code, redirec
 	if f != nil {
 		return nil, f
 	}
-	payload, f := c.verifyIssuerToken(ctx, e, token, now)
+	payload, f := c.verifyIssuerToken(shared, e, token, now)
 	if f != nil {
 		return nil, f
 	}
@@ -333,6 +374,8 @@ func (c *Client) verifyIssuerToken(ctx context.Context, e *issuerEntry, token st
 	if errors.Is(err, jwt.ErrUnknownKey) {
 		if keys = c.refetchIssuerKeys(ctx, e, now, gen); keys != nil {
 			payload, err = jwt.VerifySignature(token, keys)
+		} else if ctx.Err() != nil {
+			return nil, fail("provider_timeout") // not the token's fault
 		}
 	}
 	if err != nil {
@@ -343,8 +386,10 @@ func (c *Client) verifyIssuerToken(ctx context.Context, e *issuerEntry, token st
 
 // issuerKeys is currentKeys for one issuer. e must hold a document.
 func (c *Client) issuerKeys(ctx context.Context, e *issuerEntry, now time.Time) (jwt.KeyFunc, int, *Failure) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	if !e.mu.lock(ctx) {
+		return nil, 0, fail("provider_timeout")
+	}
+	defer e.mu.unlock()
 	if e.keys != nil && now.Sub(e.keysAt) < jwksMaxAge {
 		return e.keys, e.gen, nil
 	}
@@ -359,8 +404,10 @@ func (c *Client) issuerKeys(ctx context.Context, e *issuerEntry, now time.Time) 
 
 // refetchIssuerKeys is refetchIfStale for one issuer.
 func (c *Client) refetchIssuerKeys(ctx context.Context, e *issuerEntry, now time.Time, gen int) jwt.KeyFunc {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	if !e.mu.lock(ctx) {
+		return nil
+	}
+	defer e.mu.unlock()
 	if e.gen != gen {
 		return e.keys
 	}
@@ -377,8 +424,7 @@ func (c *Client) refetchIssuerKeys(ctx context.Context, e *issuerEntry, now time
 // that of the document held now, which may be newer than the caller's.
 func (c *Client) fetchKeysLocked(ctx context.Context, e *issuerEntry, now time.Time) *Failure {
 	e.keysAttempt = now
-	raw, f := c.doWith(c.guarded, context.WithoutCancel(ctx), "GET", e.doc.JWKS, nil,
-		map[string]string{"Accept": "application/json"})
+	raw, f := c.doWith(c.guarded, ctx, "GET", e.doc.JWKS, nil, map[string]string{"Accept": "application/json"})
 	if f == nil {
 		var set jwt.JWKS
 		if json.Unmarshal(raw, &set) != nil || !acceptableKeys(set) {
@@ -389,7 +435,7 @@ func (c *Client) fetchKeysLocked(ctx context.Context, e *issuerEntry, now time.T
 			return nil
 		}
 	}
-	e.keysFail = f.Reason
+	e.keysFail = rememberedReason(ctx, f)
 	return f
 }
 

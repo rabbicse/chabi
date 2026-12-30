@@ -285,7 +285,8 @@ func (s *Service) SetIdentityProvider(ctx context.Context, tenantID, provider st
 //
 // The limit is approximate: creates that run at the same moment can each count
 // the providers before the others are stored, and pass it by as many. It only
-// has to keep one tenant from storing providers without end.
+// has to keep one tenant from storing providers without end. How many documents
+// are read at the same time is limited strictly, by discoverySlots.
 func (s *Service) checkNewProvider(ctx context.Context, p *domain.IdentityProvider) error {
 	if s.social.CheckIssuer(p.Issuer) != nil {
 		return domain.Invalid("issuer", "must be an https URL without query or fragment, at most 255 bytes")
@@ -297,6 +298,11 @@ func (s *Service) checkNewProvider(ctx context.Context, p *domain.IdentityProvid
 	if len(ps) >= maxProvidersPerTenant {
 		return domain.Invalid("provider", "at most "+itoa(maxProvidersPerTenant)+" providers per tenant")
 	}
+	release, err := s.discoveries.take(p.TenantID)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if err := s.social.Discover(ctx, p.Issuer, s.now()); err != nil {
 		reason := failureReason(err)
 		s.log.Warn("identity provider refused: discovery failed", "provider", p.Provider, "reason", reason,

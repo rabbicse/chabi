@@ -330,6 +330,35 @@ func TestResetSweepsLinksAgainAfterSessionsEnd(t *testing.T) {
 	})
 }
 
+// An unlink of the last way in puts the link back. If a reset runs just before
+// that, the user has a password now, and the link must stay gone.
+func TestUnlinkDoesNotUndoAReset(t *testing.T) {
+	forEachReset(t, func(t *testing.T, w *socialWorld, reset func(string) error) {
+		w.configureOIDC("acme-sso", signUpOn)
+		tok, u, err := w.signInAt(w.app, "acme-sso", oidcAda)
+		must(t, err)
+		w.link(u.ID, "google", "g-1")
+		ids := w.links(u.ID)
+		lists := 0
+		w.rec.afterList = func() {
+			switch lists++; lists {
+			case 1: // the other link goes, as another unlink would remove it
+				must(t, w.rec.Store.DeleteExternalIdentity(ctx, w.tenant.ID, u.ID, ids[1].ID))
+			case 2: // the unlink has read the user, who has no password yet
+				w.rec.afterList = nil
+				must(t, reset(u.Email))
+			}
+		}
+		must(t, w.Svc.UnlinkExternalIdentity(ctx, w.principal(tok), ids[0].ID, "", meta))
+		if lists != 2 {
+			t.Fatalf("%d lists: the reset did not run", lists)
+		}
+		if left := w.links(u.ID); len(left) != 0 {
+			t.Fatalf("a link came back after the reset: %+v", left)
+		}
+	})
+}
+
 func TestResetEmailMentionsLinks(t *testing.T) {
 	w := newGenericWorld(t, withPasskeys)
 	w.configureOIDC("acme-sso", nil)

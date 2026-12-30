@@ -60,6 +60,14 @@ func SealProviderSecret(s *Service, tenantID, provider, secret string) string {
 	return s.socialVault.Seal(secretPurpose, secretOwner(tenantID, provider), []byte(secret))
 }
 
+// DiscoverySlots is the number of creates reading a discovery document, and of
+// tenants that the limit keeps in memory.
+func (s *Service) DiscoverySlots() (total, tenants int) {
+	s.discoveries.mu.Lock()
+	defer s.discoveries.mu.Unlock()
+	return s.discoveries.total, len(s.discoveries.tenants)
+}
+
 // ExternalNonceOpensWith reports whether the sealed nonce of l opens for owner.
 func (s *Service) ExternalNonceOpensWith(l *domain.ExternalLogin, owner string) bool {
 	_, err := s.socialVault.Open(sealExternalNonce, owner, l.Nonce)

@@ -284,6 +284,9 @@ func (c *Config) validate() []error {
 	if c.MFAKey != "" && len(c.MFAKey) < 32 {
 		bad("CHABI_MFA_KEY must be at least 32 characters")
 	}
+	if c.SocialOIDC && len(c.SocialKey) == 0 {
+		bad("CHABI_SOCIAL_OIDC needs CHABI_SOCIAL_KEY")
+	}
 	if c.RSABits < 2048 {
 		bad("CHABI_RSA_BITS must be at least 2048")
 	}
