@@ -36,7 +36,7 @@
 <p align="center">
   <a href="https://cdn.jsdelivr.net/gh/rabbicse/chabi@7dbdae713df0544485ce489728dc12eca660d3c1/assets/video/chabi-promo.mp4"><img src="assets/video/chabi-promo-preview.webp" alt="Animated preview of the Chabi film: an app's sign-in page and the work behind it, a golden key and a blue door, an API checking a token itself, a refresh token used twice ending the session, REST, GraphQL and gRPC with the same rules, and SQLite, PostgreSQL, MySQL and MongoDB." width="800"></a>
   <br>
-  <sub><b><a href="https://cdn.jsdelivr.net/gh/rabbicse/chabi@7dbdae713df0544485ce489728dc12eca660d3c1/assets/video/chabi-promo.mp4">▶ Watch the film with sound</a></b> (88 seconds)</sub>
+  <sub><b><a href="https://cdn.jsdelivr.net/gh/rabbicse/chabi@7dbdae713df0544485ce489728dc12eca660d3c1/assets/video/chabi-promo.mp4">▶ Watch the film with sound</a></b> (88 seconds) or <a href="https://youtu.be/a4r3Znwbi2o">on YouTube</a></sub>
 </p>
 
 Every app has a sign-in page. Behind it is the work nobody sees: password resets, lockouts,
