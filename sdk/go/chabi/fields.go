@@ -3,12 +3,15 @@ package chabi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
+	"unicode/utf8"
 )
 
 // This file has the values of a tenant's user fields: what is sent, what is read, and what a
@@ -93,6 +96,9 @@ func (a *authAPI) UpdateProfile(ctx context.Context, accessToken Secret, update 
 	}
 	body := members{}
 	if update.Name != nil {
+		if err := checkText("ProfileUpdate.Name", *update.Name); err != nil {
+			return nil, err
+		}
 		body["name"] = *update.Name
 	}
 	if err := body.fields("ProfileUpdate.Fields", update.Fields); err != nil {
@@ -105,9 +111,30 @@ func (a *authAPI) UpdateProfile(ctx context.Context, accessToken Secret, update 
 	return profileOf(answer)
 }
 
+// possibleName is what the name of a field looks like (src/internal/service/userfields.go).
+var possibleName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}$`)
+
+// valueIn is what an error calls a value. A name that no field can have may be what a user typed,
+// and is not repeated.
+func valueIn(what, name string) string {
+	if !possibleName.MatchString(name) {
+		return "chabi: " + what + ": a value in fields"
+	}
+	return fmt.Sprintf("chabi: %s: the value for %q", what, name)
+}
+
+// checkText refuses what json.Marshal would change: a byte that is not UTF-8 becomes another
+// character, and Chabi would keep that one.
+func checkText(what, text string) error {
+	if !utf8.ValidString(text) {
+		return fmt.Errorf("chabi: %s is not valid UTF-8", what)
+	}
+	return nil
+}
+
 // fields puts the values of user fields into a body, or refuses one that is of a type no field
 // has. That includes the float types, also for a whole number: a large one has been rounded by
-// then. The error names the field and not the value.
+// then. The error does not show the value: see valueIn.
 func (m members) fields(what string, given map[string]any) error {
 	if len(given) == 0 {
 		return nil
@@ -116,15 +143,19 @@ func (m members) fields(what string, given map[string]any) error {
 	for _, name := range slices.Sorted(maps.Keys(given)) { // the same error every time
 		value := given[name]
 		switch v := value.(type) {
-		case nil, string, bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
+		case string:
+			if !utf8.ValidString(v) {
+				return errors.New(valueIn(what, name) + " is not valid UTF-8")
+			}
+		case nil, bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
 		case json.Number:
 			whole, err := strconv.ParseInt(v.String(), 10, 64)
 			if err != nil { // err quotes the value
-				return fmt.Errorf("chabi: %s: the number for %q is not a whole number, or is too large", what, name)
+				return errors.New(valueIn(what, name) + " is not a whole number, or is too large")
 			}
 			value = whole
 		default:
-			return fmt.Errorf("chabi: %s: the value for %q must be a string, a bool, nil or an integer type; decode JSON with UseNumber, because a float64 may have lost digits", what, name)
+			return errors.New(valueIn(what, name) + " must be a string, a bool, nil or an integer type; decode JSON with UseNumber, because a float64 may have lost digits")
 		}
 		values[name] = value
 	}

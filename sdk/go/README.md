@@ -332,6 +332,8 @@ func leaveTeam(ctx context.Context, client *chabi.ConfidentialClient, accessToke
   `nil`. **A `float64` is refused before anything is sent**, because a large number in it has been rounded.
   `encoding/json` makes one of every number in a `map[string]any`, so decode a browser's JSON with
   `Decoder.UseNumber`. Chabi takes whole numbers from -9007199254740991 to 9007199254740991.
+  A string that is not valid UTF-8 is refused too, also as `Registration.Name` or `ProfileUpdate.Name`.
+  The error names the field if a field can have that name, and never shows the value.
 - **`UpdateProfile`** sends what is given: a `Name` that is not nil, and the values in `Fields`. The others
   stay. A user can set only the fields that `SignUpFields` lists. For a value or a field that Chabi does not
   accept, the code is `validation_failed`, and `Details()` has the key `fields.<name>`. There is no
@@ -532,9 +534,9 @@ the error.
 ### What an error hides
 
 **An error hides what it would repeat of your request.** An answer can come from a proxy or a debugging
-server that repeats the request. When its message or its request ID has one of the values below in it,
-the message is replaced by one that says so, and `RequestID` is empty. The path of the call is left out of
-an error when it has a value of 16 bytes or more in it, or a shorter one as a whole segment.
+server that repeats the request. When its message has one of the values below in it, the message is
+replaced by one that says so. The path of the call is left out of an error when it has a value of 16 bytes
+or more in it, or a shorter one as a whole segment.
 
 - **Which values count:** the credentials in `Authorization` (the token, or the application's
   credentials and the client secret alone), and **every text and number in the body and the query**, whatever it
@@ -545,6 +547,10 @@ an error when it has a value of 16 bytes or more in it, or a shorter one as a wh
 - **So a harmless message can be hidden too, and a short value hides many.** After `Request` with the
   body `{"status":"active"}` each message with "active" in it is hidden, and after `{"days":3}` each
   with a "3".
+- **`RequestID`** is empty when it has one of these values in it. A value of the body with less than
+  16 bytes hides only an ID that is that value and nothing else, because a "3" is in many an ID by chance.
+  The credentials in `Authorization`, a client secret in the body and the values of the query hide an
+  ID that has them in it at any length.
 - **The code can change.** `Code` is Chabi's own unless it equals one of these values, contains one of
   16 bytes or more, or cannot be a code (letters, digits, `_`, `.` and `-`, at most 64). An error answer
   then has the code `unexpected`, as one without a code has, and an answer with a 2xx status is read
