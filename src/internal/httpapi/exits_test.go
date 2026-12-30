@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -139,6 +140,17 @@ var userExits = map[string]userExit{
 		h.declareCanaries(h.tenantID)
 		id, record := h.registration(opaqueSignUpStart, h.client, M{"email": "ada@example.com", "fields": shownValue()})
 		return []response{h.expect(h.do("POST", opaqueSignUpEnd, h.client, M{"registration_id": id, "record": record}), 201, "")}
+	}},
+	"acceptInvitation": {run: func(t *testing.T) []response {
+		w := newInviteWorld(t)
+		_, token := w.invite(invitee, M{"fields": bothValues()})
+		return []response{w.expect(w.accept(token, nil), 201, "")}
+	}},
+	"opaqueInvitationFinish": {run: func(t *testing.T) []response {
+		w := newInviteWorld(t)
+		_, token := w.invite(invitee, M{"fields": bothValues()})
+		id, record := w.registration(opaqueInviteStart, w.client, M{"token": token})
+		return []response{w.expect(w.opaqueFinish(token, id, record), 201, "")}
 	}},
 	"finishExternalSignIn": {tokens: true, run: externalSignIn},
 	"refresh": {noUser: true, tokens: true, run: func(t *testing.T) []response {
@@ -511,6 +523,18 @@ func TestRefusalsDoNotTellOfAHiddenField(t *testing.T) {
 				return h.do("POST", opaqueSignUpStart, h.client,
 					M{"email": "bob@example.com", "registration_request": req, "fields": fields})
 			},
+		}
+		for what, body := range map[string]M{
+			"/api/v1/auth/invitations/accept":      {"password": password},
+			"/api/v1/auth/opaque/invitation/start": {"registration_request": b64(regRequest)},
+		} {
+			token := *data[invited](t, h.expect(h.do("POST", "/api/v1/tenants/"+h.tenantID+"/invitations", adminKey,
+				M{"email": strings.ReplaceAll(what, "/", "") + "@example.com", "send_email": false, "fields": bothValues()}), 201, "")).Token
+			writes[what] = func(fields M) response {
+				sent := M{"token": token, "fields": fields}
+				maps.Copy(sent, body)
+				return h.do("POST", what, h.client, sent)
+			}
 		}
 		for what, write := range writes {
 			hidden, unknown := write(hiddenOnly()), write(unknownOnly())

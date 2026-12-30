@@ -136,6 +136,12 @@ func (a *API) routes() {
 	a.handle("POST /api/v1/auth/opaque/register/finish", a.opaqueSignUpFinish)
 	a.handle("POST /api/v1/auth/opaque/reset/start", a.opaqueResetStart)
 	a.handle("POST /api/v1/auth/opaque/reset/finish", a.opaqueResetFinish)
+	// Invitations (new, not independently reviewed). They work while sign-up is
+	// closed. The OPAQUE pair is not_found while CHABI_OPAQUE_KEY is unset.
+	a.handle("POST /api/v1/auth/invitations/inspect", a.inspectInvitation)
+	a.handle("POST /api/v1/auth/invitations/accept", a.acceptInvitation)
+	a.handle("POST /api/v1/auth/opaque/invitation/start", a.opaqueInvitationStart)
+	a.handle("POST /api/v1/auth/opaque/invitation/finish", a.opaqueInvitationFinish)
 	// Social sign-in (Google, GitHub, generic OpenID Connect providers):
 	// not_found while CHABI_SOCIAL_KEY is unset.
 	a.handle("POST /api/v1/auth/external/{provider}/start", a.startExternal)
@@ -256,6 +262,13 @@ func (a *API) routes() {
 	a.handle("GET "+t+"/user-fields/{id}", a.getUserField)
 	a.handle("PATCH "+t+"/user-fields/{id}", a.updateUserField)
 	a.handle("DELETE "+t+"/user-fields/{id}", a.deleteUserField)
+
+	// Invitations (new, not independently reviewed).
+	a.handle("POST "+t+"/invitations", a.createInvitation)
+	a.handle("GET "+t+"/invitations", a.listInvitations)
+	a.handle("GET "+t+"/invitations/{id}", a.getInvitation)
+	a.handle("POST "+t+"/invitations/{id}/resend", a.resendInvitation)
+	a.handle("DELETE "+t+"/invitations/{id}", a.revokeInvitation)
 
 	a.handle("GET "+t+"/sessions", a.listSessions)
 	a.handle("DELETE "+t+"/sessions/{id}", a.revokeSession)

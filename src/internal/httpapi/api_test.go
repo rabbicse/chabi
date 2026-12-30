@@ -435,6 +435,11 @@ func TestPrivilegeEscalation(t *testing.T) {
 		{"GET", base + "/user-fields/x", nil},
 		{"PATCH", base + "/user-fields/x", M{"label": "x"}},
 		{"DELETE", base + "/user-fields/x", nil},
+		{"POST", base + "/invitations", M{"email": "x@example.com", "role_ids": []string{adminRole}}},
+		{"GET", base + "/invitations", nil},
+		{"GET", base + "/invitations/x", nil},
+		{"POST", base + "/invitations/x/resend", M{}},
+		{"DELETE", base + "/invitations/x", nil},
 		{"POST", base + "/permissions", M{"name": "x:y"}},
 		{"GET", base + "/permissions", nil},
 		{"DELETE", base + "/permissions/whatever", nil},
@@ -691,6 +696,32 @@ func TestCrossTenantAccessIsDenied(t *testing.T) {
 	}
 	if r := h.expect(h.do("GET", b+"/groups/"+groupB, adminKey, nil), 200, ""); r.get(t, "name") != "crew-b" {
 		t.Errorf("B's group changed: %s", r.Raw)
+	}
+
+	// Invitations too, and a token of B opens nothing for an application of A.
+	sent := data[invited](t, h.expect(h.do("POST", b+"/invitations", adminKey, M{"email": "new@example.com", "send_email": false}), 201, ""))
+	invitationB := func() string {
+		t.Helper()
+		return string(h.expect(h.do("GET", b+"/invitations/"+sent.id(), adminKey, nil), 200, "").Body.Data)
+	}
+	before := invitationB()
+	refused(403, "forbidden", call{"POST", b + "/invitations", M{"email": "x@example.com"}}, call{"GET", b + "/invitations", nil})
+	for _, c := range []struct {
+		base, code string
+		status     int
+	}{{b, "forbidden", 403}, {a, "not_found", 404}} {
+		one := c.base + "/invitations/" + sent.id()
+		refused(c.status, c.code, call{"GET", one, nil}, call{"POST", one + "/resend", M{"send_email": false}}, call{"DELETE", one, nil})
+	}
+	if r := h.expect(h.do("GET", a+"/invitations", accessA, nil), 200, ""); string(r.Body.Data) != "[]" {
+		t.Errorf("A sees invitations of B: %s", r.Raw)
+	}
+	refused(400, "validation_failed", call{"POST", a + "/invitations", M{"email": "x@example.com", "role_ids": []string{roleB}}},
+		call{"POST", a + "/invitations", M{"email": "x@example.com", "group_ids": []string{groupB}}})
+	h.expect(h.do("POST", "/api/v1/auth/invitations/inspect", clientA, M{"token": *sent.Token}), 400, "invalid_verification_token")
+	h.expect(h.do("POST", "/api/v1/auth/invitations/accept", clientA, M{"token": *sent.Token, "password": password}), 400, "invalid_verification_token")
+	if got := invitationB(); got != before {
+		t.Errorf("the invitation of B changed from %s to %s", before, got)
 	}
 }
 
