@@ -14,7 +14,8 @@ import (
 // Every self-service way to create a user calls it, before the address is
 // looked up, so that the answer says nothing about who has an account:
 // Register, OPAQUESignUpStart and OPAQUESignUpFinish, externalSignIn and
-// LegacyRegister. AdminCreateUser does not: administrators can always create
+// LegacyRegister. AcceptInvitation does not, as an invitation is the way in, nor
+// does AdminCreateUser: administrators can always create
 // users.
 //
 // A sign-up that has passed the check when the setting changes may still

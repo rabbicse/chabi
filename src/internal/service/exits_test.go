@@ -42,6 +42,7 @@ var userExits = map[string]audience{
 	"Service.GetProfile":          toUser,
 	"Service.UpdateProfile":       toUser,
 	"Service.UserInfo":            toUser,
+	"Service.AcceptInvitation":    toUser,
 
 	"Service.AdminCreateUser":  toAdmin,
 	"Service.GetUser":          toAdmin,
