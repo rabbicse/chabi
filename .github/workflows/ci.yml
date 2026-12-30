@@ -169,6 +169,7 @@ jobs:
             TestInstancesShareState TestInstancesShareStateMySQL TestInstancesShareStateMongoDB \
             TestInstancesShareState/SSO TestInstancesShareStateMySQL/SSO TestInstancesShareStateMongoDB/SSO \
             TestInstancesShareState/UserFields TestInstancesShareStateMySQL/UserFields TestInstancesShareStateMongoDB/UserFields \
+            TestInstancesShareState/Invitations TestInstancesShareStateMySQL/Invitations TestInstancesShareStateMongoDB/Invitations \
             TestMySQLConformance TestMySQLConcurrentMigration TestMySQLMigrationResumes \
             TestMySQLSchema TestMySQLRejectsTextItCannotStore TestMySQLRetriesDeadlocks \
             TestMongoConformance TestMongoNothingOutlivesItsParent TestMongoDeletesAreAllOrNothing \
@@ -276,6 +277,9 @@ jobs:
             TestRedisWithEachDatabase/postgres/cache-aside TestRedisWithEachDatabase/postgres/write-through \
             TestRedisWithEachDatabase/mysql/cache-aside TestRedisWithEachDatabase/mysql/write-through \
             TestRedisWithEachDatabase/mongodb/cache-aside TestRedisWithEachDatabase/mongodb/write-through \
+            TestRedisWithEachDatabase/postgres/cache-aside/Invitations TestRedisWithEachDatabase/postgres/write-through/Invitations \
+            TestRedisWithEachDatabase/mysql/cache-aside/Invitations TestRedisWithEachDatabase/mysql/write-through/Invitations \
+            TestRedisWithEachDatabase/mongodb/cache-aside/Invitations TestRedisWithEachDatabase/mongodb/write-through/Invitations \
             TestRedisWithEachDatabase/postgres/cache-aside/SSO TestRedisWithEachDatabase/postgres/cache-aside/SSOIgnoresAnOldCopy TestRedisWithEachDatabase/postgres/cache-aside/SSORedisOutage \
             TestRedisWithEachDatabase/postgres/write-through/SSO TestRedisWithEachDatabase/postgres/write-through/SSOIgnoresAnOldCopy TestRedisWithEachDatabase/postgres/write-through/SSORedisOutage \
             TestRedisWithEachDatabase/mysql/cache-aside/SSO TestRedisWithEachDatabase/mysql/cache-aside/SSOIgnoresAnOldCopy TestRedisWithEachDatabase/mysql/cache-aside/SSORedisOutage \
