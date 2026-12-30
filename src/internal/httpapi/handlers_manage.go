@@ -98,6 +98,7 @@ type tenantPolicyRequest struct {
 	PasswordMinLength *int    `json:"password_min_length"`
 	MaxFailedLogins   *int    `json:"max_failed_logins"`
 	LockoutSeconds    *int    `json:"lockout_seconds"`
+	SignUp            *string `json:"sign_up"`
 }
 
 func (a *API) getTenantPolicy(w http.ResponseWriter, r *http.Request) error {
@@ -122,7 +123,8 @@ func (a *API) updateTenantPolicy(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	p, err := a.svc.UpdateTenantPolicy(r.Context(), tenantID, service.TenantPolicyInput{MFARequired: req.MFARequired,
-		PasswordMinLength: req.PasswordMinLength, MaxFailedLogins: req.MaxFailedLogins, LockoutSeconds: req.LockoutSeconds}, m)
+		PasswordMinLength: req.PasswordMinLength, MaxFailedLogins: req.MaxFailedLogins, LockoutSeconds: req.LockoutSeconds,
+		SignUp: req.SignUp}, m)
 	if err != nil {
 		return err
 	}

@@ -96,7 +96,7 @@ func (a *api) UpdateTenantPolicy(ctx context.Context, req *chabipb.UpdateTenantP
 	}
 	p, err := a.svc.UpdateTenantPolicy(ctx, req.GetTenantId(), service.TenantPolicyInput{MFARequired: req.MfaRequired,
 		PasswordMinLength: widen(req.PasswordMinLength), MaxFailedLogins: widen(req.MaxFailedLogins),
-		LockoutSeconds: widen(req.LockoutSeconds)}, m)
+		LockoutSeconds: widen(req.LockoutSeconds), SignUp: req.SignUp}, m)
 	if err != nil {
 		return nil, err
 	}

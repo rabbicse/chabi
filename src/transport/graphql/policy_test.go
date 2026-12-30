@@ -16,8 +16,8 @@ import (
 	"github.com/rabbicse/chabi/src/internal/security"
 )
 
-const policyFields = `mfaRequired passwordMinLength maxFailedLogins lockoutSeconds
-	effective { mfaRequired passwordMinLength maxFailedLogins lockoutSeconds }
+const policyFields = `mfaRequired passwordMinLength maxFailedLogins lockoutSeconds signUp
+	effective { mfaRequired passwordMinLength maxFailedLogins lockoutSeconds signUp }
 	limits { passwordMinLength { min max } maxFailedLogins { min max } lockoutSeconds { min max } }
 	etag`
 
