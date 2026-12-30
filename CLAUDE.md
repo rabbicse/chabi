@@ -95,6 +95,11 @@ server settings, so never point them at a server that anything else uses.
   (`domain.MaxGroupsPerTenant` and its siblings) are held in each store, not in the service. In
   MongoDB a user's groups and a group's roles are arrays in their documents: change them only with
   `$push` and `$pull`. Group names go in no token.
+- **Custom user fields** (new, not independently reviewed): a user leaves the service only as a
+  `UserView` (for the user) or an `AdminUserView` (for an administrator), and only
+  `internal/service/views.go` makes them. **A new operation that answers with a user goes into the
+  `userExits` lists** of the three transports' `exits_test.go`. Read the declarations of fields from the
+  main store, never from the cache. Never put a value in a log, an audit event, an error or a webhook.
 - **Invitations and closed sign-up** (new, not independently reviewed). `checkSignUpOpen`
   (`internal/service/signup.go`) is the one check of a tenant's `sign_up`: **every new self-service way to
   create a user must call it, before the address is looked up.** `AcceptInvitation` and
