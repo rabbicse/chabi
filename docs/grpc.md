@@ -122,7 +122,7 @@ A failed RPC returns a gRPC status. Its code tells the kind of failure:
 
 | gRPC code | REST status | Meaning |
 |---|---|---|
-| `INVALID_ARGUMENT` | 400, 422 | The request is invalid, or an idempotency key was reused with a different request (`idempotency_key_reused`), or the access token would be too large to issue (`token_too_large`), both REST `422`. Check the `reason`. |
+| `INVALID_ARGUMENT` | 400, 422 | The request is invalid, or an idempotency key was reused with a different request (`idempotency_key_reused`), or the access token would be too large to issue (`token_too_large`). Both are REST `422`, except that the OAuth token endpoint answers `400` for `token_too_large`. Check the `reason`. |
 | `UNAUTHENTICATED` | 401 | Credentials are missing or wrong. |
 | `PERMISSION_DENIED` | 403 | The caller is known but may not do this. |
 | `NOT_FOUND` | 404 | No such resource in this tenant. |
