@@ -567,6 +567,17 @@ type deliverStore struct {
 	onGet func() error
 	// onFinish runs before the result of an attempt is written.
 	onFinish func()
+	// onClaim runs before each claim, and its error is the answer.
+	onClaim func() error
+}
+
+func (s *deliverStore) ClaimWebhookDeliveries(ctx context.Context, now, leaseUntil time.Time, token string, limit int, skipTenants []string) ([]*domain.WebhookDelivery, error) {
+	if s.onClaim != nil {
+		if err := s.onClaim(); err != nil {
+			return nil, err
+		}
+	}
+	return s.Store.ClaimWebhookDeliveries(ctx, now, leaseUntil, token, limit, skipTenants)
 }
 
 func (s *deliverStore) GetWebhookEndpoint(ctx context.Context, tenantID, id string) (*domain.WebhookEndpoint, error) {
@@ -792,6 +803,112 @@ func TestDeliveryIsNotSentNearTheEndOfItsLease(t *testing.T) {
 	w.Clock.Advance(time.Minute)
 	if n := w.pass(); n != 1 || w.only(e).Attempts != 1 {
 		t.Errorf("not sent by the next claim: %d", n)
+	}
+}
+
+// A tenant whose receiver never answers in time does not hold up the others,
+// however long its backlog is.
+func TestSlowTenantDoesNotHoldUpOthers(t *testing.T) {
+	setup := func(t *testing.T) (*world, *fakeSender, *domain.WebhookEndpoint) {
+		w, f := newHookWorld(t)
+		slow, _ := w.pokeHook(w.tenant.ID)
+		for range 200 {
+			w.emit()
+		}
+		w.dispatchAll()
+		w.Clock.Advance(time.Second)
+		f.answer(webhook.Result{Reason: webhook.ReasonTimeout})
+		return w, f, slow
+	}
+	onePass := func(t *testing.T, w *world) {
+		t.Helper()
+		if n, err := w.Svc.DeliverWebhooks(ctx); n != 20 || err != nil {
+			t.Errorf("a pass recorded %d, %v, want 20", n, err)
+		}
+	}
+	// attempted counts the deliveries of e that were tried.
+	attempted := func(w *world, e *domain.WebhookEndpoint) (n int) {
+		for _, d := range w.deliveriesOf(e) {
+			n += d.Attempts
+		}
+		return n
+	}
+
+	t.Run("alone", func(t *testing.T) {
+		w, f, slow := setup(t)
+		onePass(t, w)
+		if attempted(w, slow) != 20 || len(f.sent()) != 20 {
+			t.Errorf("%d attempts, %d requests, want 20", attempted(w, slow), len(f.sent()))
+		}
+	})
+	t.Run("another tenant", func(t *testing.T) {
+		w, _, slow := setup(t)
+		other, _, _ := w.newTenant("globex")
+		hook, _ := w.pokeHook(other.ID)
+		w.tenant = other
+		w.emit()
+		w.dispatchAll()
+		onePass(t, w)
+		if attempted(w, hook) != 1 || attempted(w, slow) != 19 {
+			t.Errorf("%d attempts for the other tenant and %d for the slow one, want 1 and 19", attempted(w, hook), attempted(w, slow))
+		}
+	})
+	t.Run("server-wide and many tenants", func(t *testing.T) {
+		w, _, slow := setup(t)
+		var hooks []*domain.WebhookEndpoint
+		server, _ := w.pokeHook("")
+		for _, slug := range []string{"b1", "b2", "b3"} {
+			tn, _, _ := w.newTenant(slug)
+			hook, _ := w.pokeHook(tn.ID)
+			hooks = append(hooks, hook)
+			w.tenant = tn
+			for range 7 {
+				w.emit()
+			}
+		}
+		w.dispatchAll()
+		onePass(t, w)
+		// Four shares, each with a tenant that the ones before did not have.
+		busy := 0
+		for _, e := range append(hooks, slow, server) {
+			if attempted(w, e) > 0 {
+				busy++
+			}
+		}
+		if busy < 4 {
+			t.Errorf("%d tenants in the pass, want at least 4", busy)
+		}
+	})
+}
+
+// TestFailedClaimKeepsTheOnesBefore: when a later claim of a pass fails, what
+// was claimed before is still sent, and the error is reported.
+func TestFailedClaimKeepsTheOnesBefore(t *testing.T) {
+	st := &deliverStore{Store: memory.New()}
+	f := &fakeSender{}
+	w := newWorldOn(t, st, hookOptions(f))
+	w.pokeHook(w.tenant.ID)
+	for range 9 {
+		w.emit()
+	}
+	w.dispatchAll()
+	broken := errors.New("store unavailable")
+	claims := 0
+	st.onClaim = func() error {
+		if claims++; claims > 1 {
+			return broken
+		}
+		return nil
+	}
+	if n, err := w.Svc.DeliverWebhooks(ctx); n != 5 || !errors.Is(err, broken) {
+		t.Errorf("a pass recorded %d, %v, want 5 and the error", n, err)
+	}
+	if n := len(f.sent()); n != 5 {
+		t.Errorf("%d requests, want 5", n)
+	}
+	st.onClaim = nil
+	if n, err := w.Svc.DeliverWebhooks(ctx); n != 4 || err != nil {
+		t.Errorf("the next pass recorded %d, %v, want 4", n, err)
 	}
 }
 

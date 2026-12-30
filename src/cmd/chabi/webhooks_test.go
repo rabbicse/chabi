@@ -184,7 +184,7 @@ func TestSQLiteWebhookClaimKeepsWhatItTook(t *testing.T) {
 	if err != nil || len(events) != 1 || events[0].ID != "1" {
 		t.Fatalf("events = %d, %v; want the first row and no error", len(events), err)
 	}
-	deliveries, err := w.ClaimWebhookDeliveries(ctx, now, until, "a", 10)
+	deliveries, err := w.ClaimWebhookDeliveries(ctx, now, until, "a", 10, nil)
 	if err != nil || len(deliveries) != 1 || deliveries[0].ID != "1" {
 		t.Fatalf("deliveries = %d, %v; want the first row and no error", len(deliveries), err)
 	}
@@ -192,7 +192,7 @@ func TestSQLiteWebhookClaimKeepsWhatItTook(t *testing.T) {
 	if events, err := w.ClaimWebhookEvents(ctx, now, until, "b", 10); err == nil || len(events) != 0 {
 		t.Fatalf("events = %d, %v; want the error", len(events), err)
 	}
-	if deliveries, err := w.ClaimWebhookDeliveries(ctx, now, until, "b", 10); err == nil || len(deliveries) != 0 {
+	if deliveries, err := w.ClaimWebhookDeliveries(ctx, now, until, "b", 10, nil); err == nil || len(deliveries) != 0 {
 		t.Fatalf("deliveries = %d, %v; want the error", len(deliveries), err)
 	}
 }

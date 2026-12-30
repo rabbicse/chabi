@@ -262,13 +262,13 @@ func (s *Store) ListWebhookDeliveries(_ context.Context, tenantID, endpointID st
 	return out, total, nil
 }
 
-func (s *Store) ClaimWebhookDeliveries(_ context.Context, now, leaseUntil time.Time, token string, limit int) ([]*domain.WebhookDelivery, error) {
+func (s *Store) ClaimWebhookDeliveries(_ context.Context, now, leaseUntil time.Time, token string, limit int, skipTenants []string) ([]*domain.WebhookDelivery, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var due []*domain.WebhookDelivery
 	for _, d := range s.webhookDeliveries {
 		if d.State == domain.DeliveryPending && d.NextAttemptAt.UnixMilli() <= now.UnixMilli() &&
-			d.LeaseUntil.UnixMilli() < now.UnixMilli() {
+			d.LeaseUntil.UnixMilli() < now.UnixMilli() && !slices.Contains(skipTenants, d.TenantID) {
 			due = append(due, d)
 		}
 	}

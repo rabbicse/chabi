@@ -180,8 +180,10 @@ type Webhooks interface {
 	// ClaimWebhookDeliveries takes, as ClaimWebhookEvents does, up to limit
 	// pending deliveries with NextAttemptAt at or before now and LeaseUntil
 	// before now, earliest NextAttemptAt first and ties by ID ascending. The
-	// conditional write checks the state again, not only the lease.
-	ClaimWebhookDeliveries(ctx context.Context, now, leaseUntil time.Time, token string, limit int) ([]*domain.WebhookDelivery, error)
+	// conditional write checks the state again, not only the lease. It leaves
+	// out the deliveries of skipTenants, in which "" means the server-wide
+	// ones; without "" those are not left out.
+	ClaimWebhookDeliveries(ctx context.Context, now, leaseUntil time.Time, token string, limit int, skipTenants []string) ([]*domain.WebhookDelivery, error)
 	// FinishWebhookAttempt writes State, Attempts, NextAttemptAt, LastStatus,
 	// LastError, FinishedAt and ExpiresAt of d and clears the lease, only if
 	// the delivery is pending and holds token. Otherwise it returns ErrStale.

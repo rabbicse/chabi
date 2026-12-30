@@ -383,7 +383,7 @@ func claimEvents(t *testing.T, w store.Webhooks, now time.Time, token string, li
 
 func claimDeliveries(t *testing.T, w store.Webhooks, now time.Time, token string, limit int) []*domain.WebhookDelivery {
 	t.Helper()
-	deliveries, err := w.ClaimWebhookDeliveries(ctx, now, now.Add(time.Minute), token, limit)
+	deliveries, err := w.ClaimWebhookDeliveries(ctx, now, now.Add(time.Minute), token, limit, nil)
 	must(t, err)
 	return deliveries
 }
@@ -564,7 +564,7 @@ func testWebhookDeliveryClaimRace(t *testing.T, f fixture) {
 		ids = append(ids, f.delivery(w, e, ts(time.Duration(i)*time.Millisecond)).ID)
 	}
 	claimRace(t, ids, func(token string) ([]string, error) {
-		deliveries, err := w.ClaimWebhookDeliveries(ctx, ts(time.Hour), ts(2*time.Hour), token, 5)
+		deliveries, err := w.ClaimWebhookDeliveries(ctx, ts(time.Hour), ts(2*time.Hour), token, 5, nil)
 		return deliveryIDs(deliveries), err
 	})
 }
@@ -892,6 +892,56 @@ func testWebhookClaimOrder(t *testing.T, f fixture) {
 	}
 }
 
+// testWebhookClaimSkipsTenants: a claim leaves out the tenants it is given, so
+// that a tenant with a long backlog cannot take every claim. "" is the
+// server-wide deliveries, which are left out only if it is given.
+func testWebhookClaimSkipsTenants(t *testing.T, f fixture) {
+	w := f.st
+	a, b := f.tenant("acme").ID, f.tenant("other").ID
+	add := func(tenantID string, n int, from time.Duration) []string {
+		t.Helper()
+		e := f.endpoint(w, tenantID, ts(0))
+		ids := []string{}
+		for i := range n {
+			ids = append(ids, f.delivery(w, e, ts(from+time.Duration(i)*time.Second)).ID)
+		}
+		return ids
+	}
+	const limit = 5
+	ofA, ofB, server := add(a, limit+2, 0), add(b, 2, time.Minute), add("", 1, 2*time.Minute)
+
+	at := time.Hour
+	for _, c := range []struct {
+		name string
+		skip []string
+		want []string
+	}{
+		{"nobody", nil, ofA[:limit]},
+		{"nobody, not nil", []string{}, ofA[:limit]},
+		{"A", []string{a}, slices.Concat(ofB, server)},
+		{"A and B", []string{a, b}, server},
+		{"server-wide", []string{""}, ofA[:limit]},
+		{"A and server-wide", []string{a, ""}, ofB},
+		{"B and server-wide", []string{"", b}, ofA[:limit]},
+		{"everybody", []string{a, b, ""}, []string{}},
+		{"a stranger and A", []string{"no-such-tenant", a}, slices.Concat(ofB, server)},
+	} {
+		at += 2 * time.Minute // the leases of the claim before are over
+		got, err := w.ClaimWebhookDeliveries(ctx, ts(at), ts(at+time.Minute), "c", limit, c.skip)
+		must(t, err)
+		if !slices.Equal(deliveryIDs(got), c.want) {
+			t.Errorf("skipping %s: claimed %v, want %v", c.name, deliveryIDs(got), c.want)
+		}
+	}
+	// More than the limit is due without the skip, so nothing hides behind it.
+	at += 2 * time.Minute
+	got, err := w.ClaimWebhookDeliveries(ctx, ts(at), ts(at+time.Minute), "c", 100, []string{""})
+	must(t, err)
+	if !slices.Equal(deliveryIDs(got), slices.Concat(ofA, ofB)) {
+		t.Errorf("skipping server-wide: claimed %v", deliveryIDs(got))
+	}
+}
+
 // claimsToTheMillisecond: due times and leases that differ by less than a
 // millisecond are the same time.
 func claimsToTheMillisecond(t *testing.T, w store.Webhooks, e *domain.WebhookEndpoint) {
@@ -903,7 +953,7 @@ func claimsToTheMillisecond(t *testing.T, w store.Webhooks, e *domain.WebhookEnd
 	a, o := outboxEvent(e.TenantID, ts(0))
 	must(t, w.AppendAuditEventWithOutbox(ctx, a, o))
 
-	got, err := w.ClaimWebhookDeliveries(ctx, ts(early), ts(time.Minute+early), "one", 10)
+	got, err := w.ClaimWebhookDeliveries(ctx, ts(early), ts(time.Minute+early), "one", 10, nil)
 	must(t, err)
 	if !slices.Equal(deliveryIDs(got), []string{d.ID}) {
 		t.Fatalf("claimed %v: due within this millisecond", deliveryIDs(got))
@@ -962,7 +1012,7 @@ func testWebhookFinishedClaimRace(t *testing.T, f fixture) {
 		ids = append(ids, f.delivery(w, e, ts(time.Duration(i)*time.Millisecond)).ID)
 	}
 	claimRace(t, ids, func(token string) ([]string, error) {
-		deliveries, err := w.ClaimWebhookDeliveries(ctx, ts(time.Hour), ts(2*time.Hour), token, 5)
+		deliveries, err := w.ClaimWebhookDeliveries(ctx, ts(time.Hour), ts(2*time.Hour), token, 5, nil)
 		if err != nil {
 			return nil, err
 		}

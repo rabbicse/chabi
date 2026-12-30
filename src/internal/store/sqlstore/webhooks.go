@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/rabbicse/chabi/src/internal/domain"
@@ -29,6 +30,32 @@ func webhookTenant(tenantID string) (string, []any) {
 		return "tenant_id IS NULL", nil
 	}
 	return "tenant_id = ?", []any{tenantID}
+}
+
+// notTenants is the condition that leaves out the records of these tenants, and
+// with "" among them the server-wide ones; it is "" for none. NULL needs its own
+// test: neither "NULL NOT IN ('a')" nor "x NOT IN (NULL)" is ever true.
+func notTenants(tenantIDs []string) (string, []any) {
+	if len(tenantIDs) == 0 {
+		return "", nil
+	}
+	var named []any
+	serverWide := false
+	for _, id := range tenantIDs {
+		if id == "" {
+			serverWide = true
+		} else {
+			named = append(named, id)
+		}
+	}
+	if len(named) == 0 {
+		return "tenant_id IS NOT NULL", nil
+	}
+	in := "tenant_id NOT IN (?" + strings.Repeat(",?", len(named)-1) + ")"
+	if serverWide {
+		return in, named // not true for NULL
+	}
+	return "(tenant_id IS NULL OR " + in + ")", named
 }
 
 // endpointKey selects one endpoint of exactly that tenant.
@@ -381,9 +408,12 @@ func (s *Store) ListWebhookDeliveries(ctx context.Context, tenantID, endpointID 
 	return list(ctx, s, webhookDeliveryCols, "webhook_deliveries", where, args, p, scanWebhookDelivery)
 }
 
-func (s *Store) ClaimWebhookDeliveries(ctx context.Context, now, leaseUntil time.Time, token string, limit int) ([]*domain.WebhookDelivery, error) {
-	return claim(ctx, s, "webhook_deliveries", webhookDeliveryCols, "next_attempt_at, id",
-		"state = ? AND next_attempt_at <= ? AND lease_until < ?", []any{domain.DeliveryPending, ms(now), ms(now)},
+func (s *Store) ClaimWebhookDeliveries(ctx context.Context, now, leaseUntil time.Time, token string, limit int, skipTenants []string) ([]*domain.WebhookDelivery, error) {
+	due, args := "state = ? AND next_attempt_at <= ? AND lease_until < ?", []any{domain.DeliveryPending, ms(now), ms(now)}
+	if skip, skipArgs := notTenants(skipTenants); skip != "" {
+		due, args = due+" AND "+skip, append(args, skipArgs...)
+	}
+	return claim(ctx, s, "webhook_deliveries", webhookDeliveryCols, "next_attempt_at, id", due, args,
 		leaseUntil, token, limit, scanWebhookDelivery)
 }
 

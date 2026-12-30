@@ -25,8 +25,9 @@ func TestMongoWebhookClaimsUseAnIndex(t *testing.T) {
 		c *mongo.Collection
 		q claimQuery
 	}{
-		"events":     {st.webhookOutbox, eventsDue(now, 10)},
-		"deliveries": {st.webhookDeliveries, deliveriesDue(now, 10)},
+		"events":                     {st.webhookOutbox, eventsDue(now, 10)},
+		"deliveries":                 {st.webhookDeliveries, deliveriesDue(now, 10, nil)},
+		"deliveries of some tenants": {st.webhookDeliveries, deliveriesDue(now, 10, []string{"t1", ""})},
 	} {
 		var got struct {
 			Planner struct {
@@ -248,7 +249,7 @@ func TestMongoWebhookClaimKeepsWhatItTook(t *testing.T) {
 	}
 	for name, claim := range map[string]func(context.Context) (int, error){
 		"deliveries": func(ctx context.Context) (int, error) {
-			got, err := st.ClaimWebhookDeliveries(ctx, now, now.Add(time.Minute), "c", 10)
+			got, err := st.ClaimWebhookDeliveries(ctx, now, now.Add(time.Minute), "c", 10, nil)
 			return len(got), err
 		},
 		"events": func(ctx context.Context) (int, error) {

@@ -155,9 +155,15 @@ func eventsDue(now time.Time, limit int) claimQuery {
 	return claimQuery{bson.D{eq("lease_until", bson.D{eq("$lt", now)})}, asc("created_at", "_id"), limit}
 }
 
-func deliveriesDue(now time.Time, limit int) claimQuery {
-	return claimQuery{bson.D{eq("state", domain.DeliveryPending), eq("next_attempt_at", bson.D{eq("$lte", now)}),
-		eq("lease_until", bson.D{eq("$lt", now)})}, asc("next_attempt_at", "_id"), limit}
+// deliveriesDue leaves out the tenants in skip. A server-wide delivery has the
+// tenant ID "".
+func deliveriesDue(now time.Time, limit int, skip []string) claimQuery {
+	filter := bson.D{eq("state", domain.DeliveryPending), eq("next_attempt_at", bson.D{eq("$lte", now)}),
+		eq("lease_until", bson.D{eq("$lt", now)})}
+	if len(skip) > 0 { // $nin refuses null, which a nil slice would be
+		filter = append(filter, eq("tenant_id", bson.D{eq("$nin", skip)}))
+	}
+	return claimQuery{filter, asc("next_attempt_at", "_id"), limit}
 }
 
 // claim finds candidates, then takes each with one write that checks all of the
@@ -299,8 +305,8 @@ func (s *Store) ListWebhookDeliveries(ctx context.Context, tenantID, endpointID 
 	return list(ctx, s.webhookDeliveries, filter, p, toWebhookDelivery)
 }
 
-func (s *Store) ClaimWebhookDeliveries(ctx context.Context, now, leaseUntil time.Time, token string, limit int) ([]*domain.WebhookDelivery, error) {
-	return claim(ctx, s.webhookDeliveries, deliveriesDue(now, limit), leaseUntil, token, toWebhookDelivery)
+func (s *Store) ClaimWebhookDeliveries(ctx context.Context, now, leaseUntil time.Time, token string, limit int, skipTenants []string) ([]*domain.WebhookDelivery, error) {
+	return claim(ctx, s.webhookDeliveries, deliveriesDue(now, limit, skipTenants), leaseUntil, token, toWebhookDelivery)
 }
 
 func (s *Store) FinishWebhookAttempt(ctx context.Context, d *domain.WebhookDelivery, token string) error {

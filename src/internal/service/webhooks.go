@@ -35,8 +35,11 @@ const (
 	// every database.
 	webhookMaxFilterLength = 100
 
-	webhookLease       = time.Minute
-	webhookBatch       = 20
+	webhookLease = time.Minute
+	webhookBatch = 20
+	// webhookShare is how many deliveries of a pass are claimed before the
+	// tenants that have some give way to the others.
+	webhookShare       = 5
 	webhookParallel    = 8
 	webhookMaxAttempts = 10
 	// webhookSendTimeout ends a send that the sender's own, shorter limit did
@@ -427,11 +430,8 @@ func (s *Service) DeliverWebhooks(ctx context.Context) (int, error) {
 	if !s.WebhooksEnabled() {
 		return 0, nil
 	}
-	now, token := s.now(), security.NewID()
-	claimed, err := s.store.ClaimWebhookDeliveries(ctx, now, now.Add(webhookLease), token, webhookBatch)
-	if err != nil {
-		return 0, err
-	}
+	token := security.NewID()
+	claimed, claimErr := s.claimBatch(ctx, token)
 	var (
 		workers    sync.WaitGroup
 		handled    atomic.Int64
@@ -450,7 +450,43 @@ func (s *Service) DeliverWebhooks(ctx context.Context) (int, error) {
 		})
 	}
 	workers.Wait()
-	return int(handled.Load()), errors.Join(errs...)
+	return int(handled.Load()), errors.Join(claimErr, errors.Join(errs...))
+}
+
+// claimBatch claims up to webhookBatch due deliveries for one pass, in shares
+// of webhookShare: each share leaves out the tenants that the ones before had,
+// so that a tenant with a long backlog and slow receivers does not hold up the
+// others. When no other tenant has anything due, the rest of the batch goes to
+// whoever is first. An error does not undo what was claimed before it.
+//
+// The leases of a pass end at most webhookLease after its last claim;
+// deliverWebhook looks at each one's own.
+func (s *Service) claimBatch(ctx context.Context, token string) ([]*domain.WebhookDelivery, error) {
+	var claimed []*domain.WebhookDelivery
+	claim := func(limit int, skip []string) (int, error) {
+		now := s.now()
+		got, err := s.store.ClaimWebhookDeliveries(ctx, now, now.Add(webhookLease), token, limit, skip)
+		claimed = append(claimed, got...)
+		return len(got), err
+	}
+	var had []string
+	for len(claimed) < webhookBatch {
+		limit := min(webhookShare, webhookBatch-len(claimed))
+		n, err := claim(limit, had)
+		if err != nil || len(had) == 0 && n < limit {
+			return claimed, err // a short first share: nothing else is due
+		}
+		if n == 0 {
+			_, err := claim(webhookBatch-len(claimed), nil)
+			return claimed, err
+		}
+		for _, d := range claimed[len(claimed)-n:] {
+			if !slices.Contains(had, d.TenantID) {
+				had = append(had, d.TenantID)
+			}
+		}
+	}
+	return claimed, nil
 }
 
 // deliverWebhook makes one attempt at a claimed delivery and reports whether
