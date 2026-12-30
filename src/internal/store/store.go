@@ -222,9 +222,10 @@ type Store interface {
 	GetTenant(ctx context.Context, id string) (*domain.Tenant, error)
 	ListTenants(ctx context.Context, p Page) ([]*domain.Tenant, int, error)
 	// UpdateTenant writes Slug, Name, Status, MFARememberDays, the policy
-	// fields (MFARequired, PasswordMinLength, MaxFailedLogins, LockoutSeconds)
-	// and UpdatedAt. It never writes ID, CreatedAt or SSOApplicationID. CreateTenant and UpdateTenant write an empty MFARequired as
-	// domain.MFARequiredOff.
+	// fields (MFARequired, PasswordMinLength, MaxFailedLogins, LockoutSeconds,
+	// SignUp) and UpdatedAt. It never writes ID, CreatedAt or SSOApplicationID.
+	// Every read returns an empty MFARequired as domain.MFARequiredOff and an
+	// empty SignUp as domain.SignUpOpen; any other value is returned as stored.
 	UpdateTenant(ctx context.Context, t *domain.Tenant, expect time.Time) error
 	// SetTenantSSOApplication sets SSOApplicationID, or clears it if
 	// applicationID is "". It does not check that the application exists. It is

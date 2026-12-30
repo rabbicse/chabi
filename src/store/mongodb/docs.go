@@ -27,6 +27,7 @@ type tenantDoc struct {
 	PasswordMinLength int    `bson:"password_min_length"`
 	MaxFailedLogins   int    `bson:"max_failed_logins"`
 	LockoutSeconds    int    `bson:"lockout_seconds"`
+	SignUp            string `bson:"sign_up"`
 }
 
 // applicationDoc leaves out "roles", a list of {role_id, created_at} that

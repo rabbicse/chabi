@@ -56,10 +56,10 @@ func (s *Service) createTenant(ctx context.Context, in TenantInput, m Meta) (*do
 		return nil, err
 	}
 	now := s.now()
-	// MFARequired is written as stores read it back, so that the answer's
-	// ETag matches the next read's.
+	// MFARequired and SignUp are written as stores read them back, so that the
+	// answer's ETag matches the next read's.
 	t := &domain.Tenant{ID: security.NewID(), Slug: *in.Slug, Name: name, Status: domain.StatusActive, CreatedAt: now, UpdatedAt: now,
-		MFARequired: domain.MFARequiredOff}
+		MFARequired: domain.MFARequiredOff, SignUp: domain.SignUpOpen}
 	if err := s.store.CreateTenant(ctx, t); err != nil {
 		if errors.Is(err, domain.ErrConflict) {
 			return nil, domain.E(domain.KindConflict, "slug_taken", "a tenant with this slug already exists")

@@ -81,3 +81,44 @@ func TestMongoOldSessionHasNoAuthMethods(t *testing.T) {
 		t.Fatalf("old shared sign-in has methods %v", x.AuthMethods)
 	}
 }
+
+// TestMongoTenantWithoutSignUp: a tenant document written before the sign_up
+// setting has no such field. It reads as open, in GetTenant and ListTenants,
+// and an update adds the field.
+func TestMongoTenantWithoutSignUp(t *testing.T) {
+	st := newStore(t)
+	ctx := t.Context()
+	id := security.NewID()
+	_, err := st.tenants.InsertOne(ctx, bson.D{eq("_id", id), eq("slug", id), eq("name", "old"),
+		eq("status", domain.StatusActive), eq("created_at", now), eq("updated_at", now),
+		eq("sso_application_id", ""), eq("mfa_remember_days", 0), eq("mfa_required", domain.MFARequiredOff),
+		eq("password_min_length", 0), eq("max_failed_logins", 0), eq("lockout_seconds", 0)})
+	must(t, err)
+	got, err := st.GetTenant(ctx, id)
+	must(t, err)
+	if got.SignUp != domain.SignUpOpen {
+		t.Fatalf("GetTenant: sign_up = %q, want open", got.SignUp)
+	}
+	all, _, err := st.ListTenants(ctx, store.Page{Limit: 100})
+	must(t, err)
+	found := false
+	for _, tn := range all {
+		if tn.ID == id {
+			found = true
+			if tn.SignUp != domain.SignUpOpen {
+				t.Fatalf("ListTenants: sign_up = %q, want open", tn.SignUp)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("ListTenants did not return the old tenant")
+	}
+	next := *got
+	next.SignUp, next.UpdatedAt = domain.SignUpInvited, now.Add(time.Millisecond)
+	must(t, st.UpdateTenant(ctx, &next, got.UpdatedAt))
+	got, err = st.GetTenant(ctx, id)
+	must(t, err)
+	if got.SignUp != domain.SignUpInvited {
+		t.Fatalf("after an update: sign_up = %q, want invited", got.SignUp)
+	}
+}

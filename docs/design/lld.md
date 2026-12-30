@@ -1769,9 +1769,15 @@ empty for sessions saved before it). Stores read an empty `mfa_required` as `off
 MongoDB the same fields are on the tenant, session and shared sign-in documents, with no
 index; documents written before them read as `off`, 0 and an empty list. A session opened
 from a shared sign-in copies its list, and renewing a shared sign-in replaces it with
-`auth_time`. The cached tenant record is kind `tenant:4`. An instance on the previous
-version ignores the columns and does not enforce the policy, so a tenant should turn a rule
-on only after every instance runs this version.
+`auth_time`. An instance on the previous version ignores the columns and does not enforce
+the policy, so a tenant should turn a rule on only after every instance runs this version.
+
+**The sign-up setting** (new, not independently reviewed) adds one column with a default,
+`tenants.sign_up` (`open`; migration `0022_sign_up` on PostgreSQL and SQLite, `0019_sign_up` on
+MySQL). Stores read an empty value, or a MongoDB document without the field, as `open`. The
+cached tenant record is kind `tenant:5`. An instance on the previous version ignores the
+setting and keeps sign-up open, so a tenant should close sign-up only after every instance
+runs this version.
 
 **Roles for machine clients** add one table, `application_roles`, with the foreign keys and
 cascades of `user_roles` (migration `0015_application_roles` on PostgreSQL and SQLite,

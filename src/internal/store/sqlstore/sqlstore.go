@@ -311,20 +311,30 @@ func mfaRequiredOrOff(v string) string {
 	return v
 }
 
+func signUpOrOpen(v string) string {
+	if v == "" {
+		return domain.SignUpOpen
+	}
+	return v
+}
+
 // joinMethods stores a session's sign-in methods as one string, joined with
 // single spaces; scans read them back with strings.Fields.
 func joinMethods(m []string) string { return strings.Join(m, " ") }
 
-const tenantCols = "id, slug, name, status, created_at, updated_at, sso_application_id, mfa_remember_days, mfa_required, password_min_length, max_failed_logins, lockout_seconds"
+const tenantCols = "id, slug, name, status, created_at, updated_at, sso_application_id, mfa_remember_days, mfa_required, password_min_length, max_failed_logins, lockout_seconds, sign_up"
 
 func scanTenant(r scanner) (*domain.Tenant, error) {
 	var t domain.Tenant
 	var c, u int64
 	if err := r.Scan(&t.ID, &t.Slug, &t.Name, &t.Status, &c, &u, &t.SSOApplicationID, &t.MFARememberDays,
-		&t.MFARequired, &t.PasswordMinLength, &t.MaxFailedLogins, &t.LockoutSeconds); err != nil {
+		&t.MFARequired, &t.PasswordMinLength, &t.MaxFailedLogins, &t.LockoutSeconds, &t.SignUp); err != nil {
 		return nil, mapErr(err)
 	}
 	t.CreatedAt, t.UpdatedAt = fromMs(c), fromMs(u)
+	if t.SignUp == "" {
+		t.SignUp = domain.SignUpOpen
+	}
 	if t.MFARequired == "" {
 		t.MFARequired = domain.MFARequiredOff
 	}
@@ -332,9 +342,9 @@ func scanTenant(r scanner) (*domain.Tenant, error) {
 }
 
 func (s *Store) CreateTenant(ctx context.Context, t *domain.Tenant) error {
-	_, err := s.exec(ctx, "INSERT INTO tenants ("+tenantCols+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+	_, err := s.exec(ctx, "INSERT INTO tenants ("+tenantCols+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		t.ID, t.Slug, t.Name, t.Status, ms(t.CreatedAt), ms(t.UpdatedAt), t.SSOApplicationID, t.MFARememberDays,
-		mfaRequiredOrOff(t.MFARequired), t.PasswordMinLength, t.MaxFailedLogins, t.LockoutSeconds)
+		mfaRequiredOrOff(t.MFARequired), t.PasswordMinLength, t.MaxFailedLogins, t.LockoutSeconds, signUpOrOpen(t.SignUp))
 	return err
 }
 
@@ -347,8 +357,8 @@ func (s *Store) ListTenants(ctx context.Context, p store.Page) ([]*domain.Tenant
 }
 
 func (s *Store) UpdateTenant(ctx context.Context, t *domain.Tenant, expect time.Time) error {
-	return s.execCAS(ctx, expect, "UPDATE tenants SET slug = ?, name = ?, status = ?, mfa_remember_days = ?, mfa_required = ?, password_min_length = ?, max_failed_logins = ?, lockout_seconds = ?, updated_at = ? WHERE id = ?",
-		[]any{t.Slug, t.Name, t.Status, t.MFARememberDays, mfaRequiredOrOff(t.MFARequired), t.PasswordMinLength, t.MaxFailedLogins, t.LockoutSeconds, ms(t.UpdatedAt), t.ID}, "tenants", "id = ?", t.ID)
+	return s.execCAS(ctx, expect, "UPDATE tenants SET slug = ?, name = ?, status = ?, mfa_remember_days = ?, mfa_required = ?, password_min_length = ?, max_failed_logins = ?, lockout_seconds = ?, sign_up = ?, updated_at = ? WHERE id = ?",
+		[]any{t.Slug, t.Name, t.Status, t.MFARememberDays, mfaRequiredOrOff(t.MFARequired), t.PasswordMinLength, t.MaxFailedLogins, t.LockoutSeconds, signUpOrOpen(t.SignUp), ms(t.UpdatedAt), t.ID}, "tenants", "id = ?", t.ID)
 }
 
 func (s *Store) SetTenantSSOApplication(ctx context.Context, tenantID, applicationID string, at time.Time) error {
