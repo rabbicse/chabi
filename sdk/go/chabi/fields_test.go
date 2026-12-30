@@ -508,10 +508,10 @@ func TestARefusedValueNamesOnlyAPossibleField(t *testing.T) {
 	for name, named := range map[string]bool{
 		"badge": true, "a": true, long[1:]: true, long: false, "MARKER": false, "marker@example.com": false, "9marker": false, "marker\n": false, "": false, broken: false,
 	} {
-		for what, value := range map[string]any{"a float64": 1.5, "a json.Number": number("1.5"), "a broken string": broken} {
+		for what, value := range map[string]any{"a float64": 4938.170625, "a json.Number": number("4938.170625"), "a broken string": broken} {
 			fields := map[string]any{name: value}
 			for _, err := range []error{register(Registration{Fields: fields}), update(ProfileUpdate{Fields: fields})} {
-				notSent(t, what, c, 0, err, "MARKER", "1.5")
+				notSent(t, what, c, 0, err, "MARKER", "4938.170625")
 				if err == nil {
 					continue
 				}

@@ -74,8 +74,11 @@ func printedWith(v any, verbs []string) map[string]string {
 	}
 	forms["Sprint"] = fmt.Sprint(v)
 	var text, encoded bytes.Buffer
-	slog.New(slog.NewTextHandler(&text, nil)).Info("m", "value", v)
-	slog.New(slog.NewJSONHandler(&encoded, nil)).Info("m", "value", v)
+	// Without a time, whose digits could be those of a marker.
+	record := slog.NewRecord(time.Time{}, slog.LevelInfo, "m", 0)
+	record.Add("value", v)
+	slog.NewTextHandler(&text, nil).Handle(context.Background(), record)
+	slog.NewJSONHandler(&encoded, nil).Handle(context.Background(), record)
 	forms["slog text"], forms[slogJSON] = text.String(), encoded.String()
 	return forms
 }
