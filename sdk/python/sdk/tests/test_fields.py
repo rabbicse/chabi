@@ -27,6 +27,7 @@ from chabi.aio import AsyncConfidentialClient, AsyncPublicClient, _exchange
 from chabi.client import ConfidentialClient, PublicClient
 from chabi.verify import Verifier
 from tests.fake_chabi import SIGN_UP_FIELDS, FakeChabi
+from tests.test_cases import CASES
 from tests.test_client import EMAIL, LOGIN, ME, PASSWORD, REGISTER, body_of, having, sent, shown, without
 from tests.test_confidential import SECRET, basic, server_side
 from tests.test_verify import payload_of, sign
@@ -50,31 +51,11 @@ HIDDEN = "status 400; the message repeats a secret of the request and is not sho
 FORWARDED = Forwarded(ip="203.0.113.9")
 
 
-# The same cases as in the section "fields" that the three SDKs are to share (sdk/testdata/cases.json).
-MALFORMED = (
-    "[]",
-    '[{"badge":7}]',
-    '"MARKER"',
-    "7",
-    "true",
-    '{"badge":1.5}',
-    '{"badge":-0.5}',
-    '{"badge":9223372036854775808}',
-    '{"badge":-9223372036854775809}',
-    '{"team":null}',
-    '{"team":["MARKER"]}',
-    '{"team":{"MARKER":"MARKER"}}',
-)
-REPEATS: tuple[tuple[dict[str, Any], str], ...] = (
-    ({"team": "MARKER"}, "no MARKER here"),
-    ({"badge": 493817}, "badge 493817 is taken"),
-    ({"remote": False}, "remote cannot be false"),
-    ({"remote": True}, "remote cannot be true"),
-    ({"email": "MARKER"}, "no MARKER here"),
-    ({"description": "MARKER"}, "no MARKER here"),
-    ({"limit": 493817}, "limit 493817 is too much"),
-    ({"limit": False}, "limit cannot be False"),
-)
+# Beside the shared cases: true as well, and False as Python writes it.
+MORE_REPEATS: list[dict[str, Any]] = [
+    {"name": "true", "fields": {"remote": True}, "text": "remote cannot be true"},
+    {"name": "False", "fields": {"limit": False}, "text": "limit cannot be False"},
+]
 
 
 def types_of(fields: Any) -> dict[str, type]:
@@ -414,13 +395,14 @@ class HiddenFieldsTest(unittest.TestCase):
 
 
 class SharedFieldsTest(unittest.TestCase):
-    """The cases that the Go and the TypeScript SDK decide the same way."""
+    """The section ``fields`` of the cases that the Go and the TypeScript SDK read too."""
 
     def test_malformed_fields_are_refused_in_an_answer_and_in_a_token(self) -> None:
         with FakeChabi() as fake:
             verifier = Verifier(fake.issuer, fake.client_id)
             payload = payload_of(fake.sign_access_token())
-            for text in MALFORMED:
+            self.assertTrue(CASES["fields"]["malformed"])
+            for text in CASES["fields"]["malformed"]:
                 answer = f'{{"data":{{"id":"u","email":"{EMAIL}","fields":{text}}}}}'.encode()
                 for client in over(lambda _, answer=answer: Response(200, {}, answer)):
                     with self.subTest(text, client=type(client).__name__):
@@ -442,12 +424,13 @@ class SharedFieldsTest(unittest.TestCase):
                 self.assertEqual(verifier.verify(fake.sign_access_token(fields={"a": number})).fields, {"a": number})
 
     def test_a_message_that_repeats_a_value_is_not_shown(self) -> None:
-        for fields, said in REPEATS:
-            body = json.dumps({"error": {"code": "invalid_input", "message": said}}).encode()
+        self.assertTrue(CASES["fields"]["repeats"])
+        for case in (*CASES["fields"]["repeats"], *MORE_REPEATS):
+            body = json.dumps({"error": {"code": "invalid_input", "message": case["text"]}}).encode()
             for client in over(lambda _, body=body: Response(400, {}, body)):
-                with self.subTest(said, client=type(client).__name__):
+                with self.subTest(case["name"], client=type(client).__name__):
                     with self.assertRaises(ChabiApiError) as caught:
-                        done(client.update_profile("AT-MARKER", fields=fields))
+                        done(client.update_profile("AT-MARKER", fields=case["fields"]))
                     self.assertEqual((caught.exception.code, caught.exception.message), ("invalid_input", HIDDEN))
 
 
