@@ -144,6 +144,11 @@ breaking changes; they are marked **Breaking**.
 
 ### Fixed
 
+- **GraphQL `invalid_query` messages no longer repeat the request.** They came from the GraphQL
+  library and quoted what was sent, so a mistyped document or a variable of the wrong type could
+  send a password, a reset token or a client secret back to the caller. Chabi now writes these
+  messages itself, from fixed text and names of its schema, so their wording has changed. The code,
+  `locations` and the request ID are as before.
 - **A very long webhook backlog of one tenant no longer holds up the deliveries of the others.** To
   find the others' deliveries, the database read past everything that was due for that tenant, and
   with a backlog long enough, the search ran out of time. It now stays short, however long the

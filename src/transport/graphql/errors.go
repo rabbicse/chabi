@@ -3,7 +3,6 @@ package graphqlapi
 import (
 	"context"
 	"errors"
-	"strings"
 
 	gqlerrors "github.com/graph-gophers/graphql-go/errors"
 
@@ -38,13 +37,9 @@ func (h *Handler) present(e *gqlerrors.QueryError, requestID string) {
 		h.log.Error("execution error", "request_id", requestID, "transport", "graphql", "path", e.Path, "error", e.Message)
 		de = errInternal
 	default:
-		// The engine refused the document; its message says why.
-		msg := e.Message
-		if !h.introspection {
-			// "Did you mean ...?" would name parts of the schema nobody asked about.
-			msg, _, _ = strings.Cut(msg, " Did you mean")
-		}
-		de = domain.E(domain.KindInvalid, codeInvalidQuery, msg)
+		// The engine refused the document. Its message repeats parts of the
+		// request, so the client gets one of ours.
+		de = domain.E(domain.KindInvalid, codeInvalidQuery, queryMessage(e.Message, h.names, h.introspection))
 	}
 	e.Message = de.Message
 	e.Extensions = extensions(de, requestID)

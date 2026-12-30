@@ -192,13 +192,17 @@ GraphQL:
 | `invalid_query` | The document was refused before execution: a syntax error, an unknown field or argument, a value of the wrong type, or one of the limits below. `message` says which. The response has no `data`. |
 | `internal_error` | Something failed inside Chabi. The message is always `an internal error occurred`; the cause is in the server log under the same request ID. |
 
+An `invalid_query` message does not repeat what was sent: no value, variable, unknown name or
+`operationName`. It is made of fixed text and names of the schema, and `locations`, when there is
+one, says where to look. With introspection on, it can suggest a name that you may have meant.
+
 A document that is refused looks like this:
 
 ```json
 {
   "errors": [
     {
-      "message": "Cannot query field \"passwordHash\" on type \"User\".",
+      "message": "Unknown field on type \"User\".",
       "locations": [{ "line": 1, "column": 15 }],
       "extensions": {
         "code": "invalid_query",
