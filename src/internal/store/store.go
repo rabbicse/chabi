@@ -209,6 +209,9 @@ type Webhooks interface {
 //
 // Changing a group's roles or members does not change its UpdatedAt.
 //
+// A list sorted by name is in byte order ("Zeta" before "alpha"), then by ID,
+// on every backend, whatever the collation of its database.
+//
 // Deleting a group, a role or a user ends the assignments and memberships that
 // name it: they give no roles, are in no list and do not count toward a limit.
 type Groups interface {
@@ -235,7 +238,7 @@ type Groups interface {
 	// the role.
 	UnassignGroupRole(ctx context.Context, tenantID, groupID, roleID string) error
 	// ListGroupRoles returns the group's roles with their permissions, sorted
-	// by name; an empty list for an unknown group.
+	// by name in byte order; an empty list for an unknown group.
 	ListGroupRoles(ctx context.Context, tenantID, groupID string) ([]*domain.Role, error)
 
 	// AddGroupMember puts the user in the group. Both must belong to tenantID,
@@ -248,15 +251,15 @@ type Groups interface {
 	// ListGroupMembers lists the group's users, newest user first (by the
 	// user's CreatedAt, not by when they joined); none for an unknown group.
 	ListGroupMembers(ctx context.Context, tenantID, groupID string, p Page) ([]*domain.User, int, error)
-	// ListUserGroups returns the user's groups, sorted by name; an empty list
-	// for an unknown user.
+	// ListUserGroups returns the user's groups, sorted by name in byte order; an
+	// empty list for an unknown user.
 	ListUserGroups(ctx context.Context, tenantID, userID string) ([]*domain.Group, error)
 
 	// ListEffectiveUserRoles returns every role the user has, directly or
-	// through a group, each once, with its permissions, sorted by name and
-	// then ID. Groups is sorted the same way and never nil. The list is empty
-	// for an unknown user. The tenant must match on the user's groups and on
-	// the roles. ListUserRoles still returns the direct ones only.
+	// through a group, each once, with its permissions, sorted by name in byte
+	// order and then ID. Groups is sorted the same way and never nil. The list
+	// is empty for an unknown user. The tenant must match on the user's groups
+	// and on the roles. ListUserRoles still returns the direct ones only.
 	ListEffectiveUserRoles(ctx context.Context, tenantID, userID string) ([]*domain.EffectiveRole, error)
 }
 
