@@ -385,7 +385,7 @@ func (w *world) acceptStored(id, token string) {
 	w.t.Helper()
 	now := w.Clock.Now()
 	_, err := w.Store.AcceptInvitation(ctx, store.InvitationAcceptance{InvitationID: id, TokenHash: security.HashToken(token), At: now,
-		User: &domain.User{ID: security.NewID(), TenantID: w.tenant.ID, Email: invitee, Status: domain.StatusActive, CreatedAt: now, UpdatedAt: now}})
+		User: &domain.User{ID: security.NewID(), TenantID: w.tenant.ID, Email: w.storedInvitation(id).Email, Status: domain.StatusActive, CreatedAt: now, UpdatedAt: now}})
 	must(w.t, err)
 }
 

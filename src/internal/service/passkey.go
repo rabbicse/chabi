@@ -370,6 +370,7 @@ func (s *Service) FinishPasskeyLogin(ctx context.Context, app *domain.Applicatio
 	if err := s.checkIssuance(app, m); err != nil {
 		return nil, nil, err
 	}
+	m.answersUser = true
 	u, m, err := s.verifyPasskey(ctx, app, challengeID, credential, m)
 	if err != nil {
 		return nil, nil, err

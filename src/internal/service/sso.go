@@ -113,6 +113,7 @@ func (s *Service) SSOAuthorize(ctx context.Context, signInApp *domain.Applicatio
 	// Device tokens belong to the app on the user's device, not to the sign-in
 	// app's server, so a remembered device never skips the MFA step here.
 	m.DeviceToken, m.RememberDevice = "", false
+	m.tokenFor = target
 	var a *SSOAuthorization
 	if signingIn {
 		a, err = s.ssoSignIn(ctx, signIn, tenant, target, req, in, m)

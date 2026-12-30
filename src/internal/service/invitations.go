@@ -111,7 +111,7 @@ func (s *Service) CreateInvitation(ctx context.Context, tenantID string, in Invi
 		md["replaced"] = replaced
 	}
 	s.audit(ctx, tenantID, "invitation.created", m, inv.ID, md)
-	return invitationViewFrom(inv, fields.declared, now), s.handOver(ctx, t, inv, token), nil
+	return s.invitationViewFrom(inv, fields.declared, now), s.handOver(ctx, t, inv, token), nil
 }
 
 func (s *Service) GetInvitation(ctx context.Context, tenantID, id string) (*InvitationView, error) {
@@ -198,7 +198,7 @@ func (s *Service) ResendInvitation(ctx context.Context, tenantID, id string, in 
 		return nil, "", s.notPending(ctx, tenantID, id, err)
 	}
 	s.audit(ctx, tenantID, "invitation.resent", m, id, invitationAudit(inv, admin, fields))
-	return invitationViewFrom(inv, fields.declared, now), s.handOver(ctx, t, inv, token), nil
+	return s.invitationViewFrom(inv, fields.declared, now), s.handOver(ctx, t, inv, token), nil
 }
 
 // RevokeInvitation closes a pending or expired invitation. The record stays

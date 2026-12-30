@@ -110,7 +110,7 @@ var (
 	ErrInvalidScope                = E(KindInvalid, "invalid_scope", "the application does not hold every requested scope")
 	ErrUnsupportedTokenType        = E(KindInvalid, "unsupported_token_type", "a client-credentials token cannot be revoked; it expires on its own")
 	ErrInvalidRedirectURI          = E(KindInvalid, "invalid_redirect_uri", "redirect_uri is not registered for this application")
-	ErrTokenTooLarge               = E(KindUnprocessable, "token_too_large", "the token would be too large to be accepted; reduce the roles or permissions")
+	ErrTokenTooLarge               = E(KindUnprocessable, "token_too_large", "the token would be too large to be accepted; reduce the roles or permissions, or the fields in token_fields")
 	ErrInvalidVerification         = E(KindInvalid, "invalid_verification_token", "verification token is invalid or expired")
 	ErrInvitationClosed            = E(KindConflict, "invitation_closed", "the invitation was already accepted or revoked")
 	ErrInvitationInProgress        = E(KindConflict, "invitation_in_progress", "the invitation is being accepted at this moment; try again in a minute")

@@ -838,7 +838,7 @@ func TestFieldsUnderAnIdempotencyKey(t *testing.T) {
 	// A value that is not JSON is refused as without a key.
 	for _, raw := range []string{"", "tru"} {
 		_, _, err = create("k2", sent("badge", raw))
-		wantOnlyField(t, err, "fields.badge")
+		wantFieldError(t, err, "badge", "must have a valid value")
 	}
 }
 

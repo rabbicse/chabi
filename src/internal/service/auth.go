@@ -211,7 +211,7 @@ func (s *Service) Register(ctx context.Context, app *domain.Application, in Regi
 		return nil, err
 	}
 	s.registered(ctx, app, u, n, m)
-	return userViewFrom(u, n.fields.declared), nil
+	return userViewFrom(u, n.fields.declared)
 }
 
 // registered audits a sign-up and sends the verification email.
@@ -246,7 +246,7 @@ func (s *Service) registerTaken(ctx context.Context, app *domain.Application, n 
 	s.audit(ctx, app.TenantID, "user.register.duplicate", m, existing.ID, map[string]string{"client_id": app.ClientID})
 	now := s.now()
 	return userViewFrom(&domain.User{ID: security.NewID(), TenantID: app.TenantID, Email: n.email, Name: n.name,
-		Status: domain.StatusActive, CreatedAt: now, UpdatedAt: now, Fields: n.values}, n.fields.declared), nil
+		Status: domain.StatusActive, CreatedAt: now, UpdatedAt: now, Fields: n.values}, n.fields.declared)
 }
 
 // newUser is what a new user is made of, already checked.
@@ -319,6 +319,7 @@ func (s *Service) Login(ctx context.Context, app *domain.Application, rawEmail, 
 	if err := s.checkIssuance(app, m); err != nil {
 		return nil, nil, err
 	}
+	m.answersUser = true
 	u, m, err := s.verifyCredentials(ctx, app, rawEmail, password, m)
 	if err != nil {
 		return nil, nil, err
@@ -334,8 +335,8 @@ func (s *Service) signIn(ctx context.Context, app *domain.Application, u *domain
 	if err != nil {
 		return nil, nil, err
 	}
-	// Also before the session, so that a failed read leaves none behind. A
-	// second step has made the view already, before it was spent.
+	// The step that completed the sign-in has made the view already, before it
+	// recorded anything, unless its caller did not set answersUser.
 	view := m.view
 	if view == nil {
 		if view, err = s.userView(ctx, u); err != nil {
@@ -512,6 +513,9 @@ func (s *Service) afterFirstFactor(ctx context.Context, app *domain.Application,
 		if err := fits(f.authMethod()); err != nil {
 			return nil, m, err
 		}
+		if err := s.prepareView(ctx, u, &m); err != nil {
+			return nil, m, err
+		}
 		if err := s.recordSignIn(ctx, u, f, now); err != nil {
 			return nil, m, err
 		}
@@ -527,6 +531,13 @@ func (s *Service) afterFirstFactor(ctx context.Context, app *domain.Application,
 		if err := fits(f.authMethod(), domain.AuthWebAuthn); err != nil {
 			return nil, m, err
 		}
+		// Before the count is reset: the skip completes the sign-in.
+		device := s.trustedDevice(ctx, app, u, mfa, m)
+		if device != "" {
+			if err := s.prepareView(ctx, u, &m); err != nil {
+				return nil, m, err
+			}
+		}
 		// After the password, this resets only the count of wrong
 		// passwords. Wrong codes have their own count, which a password
 		// cannot reset. They have not signed in yet, so the last sign-in
@@ -534,7 +545,6 @@ func (s *Service) afterFirstFactor(ctx context.Context, app *domain.Application,
 		if err := s.firstFactorPassed(ctx, u, f); err != nil {
 			return nil, m, err
 		}
-		device := s.trustedDevice(ctx, app, u, mfa, m)
 		if device == "" {
 			return nil, m, s.requireMFA(ctx, app, u, mfa, f)
 		}
@@ -566,6 +576,9 @@ func (s *Service) afterFirstFactor(ctx context.Context, app *domain.Application,
 			return nil, m, err
 		}
 		return nil, m, s.requireEnrollment(app, u, f)
+	}
+	if err := s.prepareView(ctx, u, &m); err != nil {
+		return nil, m, err
 	}
 	if err := s.recordSignIn(ctx, u, f, now); err != nil {
 		return nil, m, err
@@ -675,7 +688,7 @@ func (s *Service) issueTokens(ctx context.Context, app *domain.Application, u *d
 		return nil, err
 	}
 	if g == nil {
-		if g, err = s.grantsOf(ctx, u); err != nil {
+		if g, err = s.grantsOf(ctx, app, u); err != nil {
 			return nil, err
 		}
 	}
@@ -752,8 +765,9 @@ func (s *Service) Refresh(ctx context.Context, app *domain.Application, refreshT
 		if err := s.checkIssuanceKey(app, m, live.DPoPJKT); err != nil {
 			return nil, err
 		}
-		// So is one whose access token would be too long: it works again once
-		// the user's roles are reduced. The size is not checked again after
+		// So is one whose access token would be too long, or whose user, roles or
+		// fields cannot be read: it works again once that is over, for example
+		// when the user's roles are reduced. The size is not checked again after
 		// consuming: the token is made from the grants checked here.
 		if g, err = s.refreshGrants(ctx, app, liveSess, m); err != nil {
 			return nil, err
@@ -852,11 +866,19 @@ func (s *Service) liveRefreshToken(ctx context.Context, app *domain.Application,
 
 // refreshGrants refuses a refresh of the live session sess if its user's
 // access token would be too long. It changes nothing, but audits that refusal.
-// Anything else, a read error included, is no error, and Refresh goes on
-// exactly as it would without it. The grants are those it checked, or nil.
+// A failed read of the user, their roles or their fields is an error too, so
+// that it does not cost the token; one of the shared sign-in is not. For
+// anything else Refresh goes on exactly as it would without it. The grants are
+// those it checked, or nil.
 func (s *Service) refreshGrants(ctx context.Context, app *domain.Application, sess *domain.Session, m Meta) (*grants, error) {
 	u, err := s.store.GetUser(ctx, sess.TenantID, sess.UserID)
-	if err != nil || u.Status != domain.StatusActive {
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if u.Status != domain.StatusActive {
 		return nil, nil
 	}
 	// A session whose shared sign-in has ended is unusable whatever its size:
@@ -864,11 +886,7 @@ func (s *Service) refreshGrants(ctx context.Context, app *domain.Application, se
 	if s.checkSSOLink(ctx, sess) != nil {
 		return nil, nil
 	}
-	g, err := s.checkTokenFits(ctx, app, u, sess.AuthMethods, nil, m)
-	if errors.Is(err, domain.ErrTokenTooLarge) {
-		return nil, err
-	}
-	return g, nil
+	return s.checkTokenFits(ctx, app, u, sess.AuthMethods, nil, m)
 }
 
 // Logout revokes the session a refresh token belongs to. It always succeeds,

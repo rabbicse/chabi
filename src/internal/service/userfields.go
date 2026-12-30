@@ -121,7 +121,8 @@ func (s *Service) ListUserFields(ctx context.Context, tenantID string) ([]*domai
 }
 
 // UpdateUserField changes a declaration, except its name and its type. The
-// values that users already have stay as they are.
+// values that users already have stay as they are. A field that an application
+// lists in token_fields cannot be hidden.
 func (s *Service) UpdateUserField(ctx context.Context, tenantID, id string, in UserFieldInput, m Meta) (*domain.UserField, error) {
 	if in.Name != nil {
 		return nil, domain.Invalid("name", "cannot be changed")
@@ -142,6 +143,11 @@ func (s *Service) UpdateUserField(ctx context.Context, tenantID, id string, in U
 		if err := applyUserFieldInput(f, in); err != nil {
 			return err
 		}
+		if before.VisibleToUser && !f.VisibleToUser {
+			if err := s.checkFieldUnlisted(ctx, tenantID, id); err != nil {
+				return err
+			}
+		}
 		f.UpdatedAt = s.touch(before.UpdatedAt)
 		return s.store.UpdateUserField(ctx, f, before.UpdatedAt)
 	})
@@ -153,7 +159,7 @@ func (s *Service) UpdateUserField(ctx context.Context, tenantID, id string, in U
 }
 
 // DeleteUserField removes a declaration. The values of users stay stored under
-// its ID, which every read ignores from then on.
+// its ID, which every read ignores from then on. Applications stop listing it.
 func (s *Service) DeleteUserField(ctx context.Context, tenantID, id string, m Meta) error {
 	// Read first, for the name that the audit gives.
 	f, err := s.store.GetUserField(ctx, tenantID, id)
@@ -164,6 +170,7 @@ func (s *Service) DeleteUserField(ctx context.Context, tenantID, id string, m Me
 		return err
 	}
 	s.audit(ctx, tenantID, "user_field.deleted", m, id, map[string]string{"name": f.Name})
+	s.unlistField(ctx, tenantID, id)
 	return nil
 }
 

@@ -172,6 +172,7 @@ func (s *Service) OPAQUELoginFinish(ctx context.Context, app *domain.Application
 	if err := s.checkIssuance(app, m); err != nil {
 		return nil, nil, err
 	}
+	m.answersUser = true
 	u, m, err := s.verifyOPAQUE(ctx, app, loginID, ke3, m)
 	if err != nil {
 		return nil, nil, err
@@ -463,7 +464,7 @@ func (s *Service) OPAQUESignUpFinish(ctx context.Context, app *domain.Applicatio
 		return nil, err
 	}
 	s.registered(ctx, app, u, n, m)
-	return userViewFrom(u, n.fields.declared), nil
+	return userViewFrom(u, n.fields.declared)
 }
 
 // storeOPAQUERecord stores rec as u's password, with the compare-and-swap

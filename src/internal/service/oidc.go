@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
@@ -56,14 +58,32 @@ type UserInfo struct {
 	Email         string `json:"email,omitempty"`
 	EmailVerified *bool  `json:"email_verified,omitempty"`
 	Name          string `json:"name,omitempty"`
+	// Fields are the values, by name, of the user fields that the application
+	// lists in token_fields. OpenID Connect defines no such claim.
+	Fields map[string]json.RawMessage `json:"fields,omitempty"`
 }
 
-// UserInfo returns the claims about the user behind an access token.
+// UserInfo returns the claims about the user behind an access token as they are
+// now. The fields are those that the token's own application lists now.
 func (s *Service) UserInfo(ctx context.Context, p *Principal) (*UserInfo, error) {
 	u, err := s.store.GetUser(ctx, p.TenantID, p.UserID)
 	if err != nil {
 		return nil, err
 	}
 	verified := u.EmailVerified
-	return &UserInfo{Subject: u.ID, Email: u.Email, EmailVerified: &verified, Name: u.Name}, nil
+	info := &UserInfo{Subject: u.ID, Email: u.Email, EmailVerified: &verified, Name: u.Name}
+	if len(u.Fields) == 0 {
+		return info, nil
+	}
+	app, err := s.store.GetApplicationByClientID(ctx, p.ClientID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return info, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if info.Fields, err = s.tokenFields(ctx, app, u); err != nil {
+		return nil, err
+	}
+	return info, nil
 }
