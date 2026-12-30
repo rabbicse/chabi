@@ -283,7 +283,8 @@ without TLS.
 - **Back up before upgrading.** MySQL saves each schema change as it happens, so a failed
   migration can leave some changes in place. Fix the cause and start Chabi again, and it
   will continue from that migration.
-- **Deadlocks** are retried up to four times. After that, the request fails.
+- **Deadlocks** are retried up to four times. After that, the request fails. A migration is not
+  retried: start Chabi again.
 
 ## MongoDB
 

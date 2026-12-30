@@ -308,8 +308,8 @@ curl "$CHABI/api/v1/tenants/$TENANT/users?limit=50&cursor=eyJ2Ijox…" -H "Autho
   creation time its instance recorded.)
 - `next_cursor` is absent on the last page.
 - A cursor works only on the list it came from: the same kind of list, the same tenant
-  (and user, for sessions and devices, or group, for its members) and the same filters. Send `limit` as you like on
-  each page.
+  (and user, for sessions and devices, or group, for its members) and the same filters. Send
+  `limit` as you like on each page.
 - These answer `400 validation_failed` (field `cursor`): a cursor from another list or
   other filters, a malformed or empty `cursor`, and `cursor` together with a nonzero
   `offset`.
@@ -429,8 +429,9 @@ changes.
 
 **Where the tag is.** `ETag` is on `GET` of one tenant, application, user, role or group, on
 `GET /api/v1/users/me`, on `GET` and `PATCH` of a tenant's policy (which carry the
-tenant's own tag, so one value works for both), on the `201` of the creates of tenants, applications, users,
-roles and groups, and on the `200` of their updates, of `PUT` on the permissions of a role and of
+tenant's own tag, so one value works for both), on the `201` of the creates of tenants,
+applications, users, roles and groups, and on the `200` of their updates, of `PUT` on the
+permissions of a role and of
 `PUT` on an identity provider (which answers `200` whether it creates or replaces). Lists carry no
 `ETag` header, and the creation of a permission has no tag. An identity provider has no
 single `GET`, so each item of `GET /api/v1/tenants/{tenant_id}/identity-providers`

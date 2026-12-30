@@ -332,8 +332,8 @@ server), and an `mfa_required` value it does not know counts as `all`. Every enf
 point calls it, and nothing else reads `CHABI_PASSWORD_MIN_LENGTH`,
 `CHABI_MAX_FAILED_LOGINS` or `CHABI_LOCKOUT_DURATION`. The tenant is read with
 `store.GetTenant` from the main database, never the cached lookup, so a change applies at
-once. `admins` reads the user's roles, those of their groups included, at each check, and an error reading the tenant or the
-roles is returned, never taken as "not covered".
+once. `admins` reads the user's roles, those of their groups included, at each check, and an
+error reading the tenant or the roles is returned, never taken as "not covered".
 
 **At sign-in,** in this order:
 
@@ -373,8 +373,9 @@ user gets `mfa_unavailable` and nothing opens.
 `webauthn`, `passkey` or `remembered`, the session counts as ended (`invalid_grant`,
 `invalid_refresh_token`, `invalid_token`, `active: false`). An empty list, from a session
 saved before this was recorded, does not meet the rule. Refresh checks before it spends
-the refresh token, and again after, so a refused token is not spent and turning the rule
-off brings the session back. Nothing is revoked.
+the refresh token, and again after, so a refused token is not spent. Nothing is revoked: turning
+the rule off brings the session back, and so does, with `admins`, a user who no longer holds
+`chabi:admin`.
 
 **On password and MFA changes.** Registration, an administrator's create, a password change
 and a reset use the tenant's effective minimum. A reset looks its token up without
@@ -1821,6 +1822,12 @@ the direct and the group roles in one query, and the permissions in a second. An
 previous version does not read the tables, so it leaves group roles out of everything it answers.
 Nothing about groups is cached.
 
+**These reads are not one snapshot, on any database.** If an administrator changes something in
+between, one answer can mix the state before and after: a user who is taken out of a group just
+before one of its roles gets another permission can still be given that permission. A token made
+from such an answer keeps it until it expires. The next refresh reads everything again. The SQL
+stores have one such gap, between their two queries, and MongoDB has up to three.
+
 **Tokens bound to a key** (new, not independently reviewed) add two columns with defaults,
 `applications.require_dpop` (false) and `refresh_tokens.dpop_jkt` (empty: not bound), and the
 table `dpop_proofs` (migration `0018_dpop` on PostgreSQL and SQLite, `0015_dpop` on MySQL). It
@@ -1876,11 +1883,11 @@ them, and with them sign-ins. In the same way, `AssignGroupRole` holds the group
 PostgreSQL such inserts do not wait, because the update changes no key column. SQLite has one
 writer at a time in any case.
 
-In the SQL stores, `SetRolePermissions` uses a transaction, and so do the three writes of groups above and writing an audit event with its
-outbox row when webhooks are on. So do migrations, as far as
-each [database allows](#database-differences). **Most use cases that write more than once do not.** For example, if creating a tenant fails
-partway through, the tenant can exist without its admin permission, role or the link
-between them.
+In the SQL stores, `SetRolePermissions` uses a transaction, and so do the three writes of groups
+above and writing an audit event with its outbox row when webhooks are on. So do migrations, as far
+as each [database allows](#database-differences). **Most use cases that write more than once do
+not.** For example, if creating a tenant fails partway through, the tenant can exist without its
+admin permission, role or the link between them.
 
 ### Database differences
 
@@ -1894,7 +1901,7 @@ These are the SQL databases. [MongoDB](#mongodb) has its own section.
 | If a migration fails | Everything is rolled back | Finished schema changes stay. The next run starts that file again, so every statement in it must be safe to repeat. Errors 1060 and 1061 (column or index already exists) are skipped, so each `ALTER TABLE` makes only one change | Everything is rolled back |
 | Failed sign-in count | `UPDATE … RETURNING` | `LAST_INSERT_ID(expr)`, read from the same update | `UPDATE … RETURNING` |
 | Text comparison | Exact | Exact, because every table uses `utf8mb4_0900_bin` | Exact |
-| Deadlocks (`40P01` on PostgreSQL, 1213 on MySQL) | As on MySQL, except that the failed sign-in count is not tried again | A single write, or the whole transaction it is part of, is tried up to 5 times, with short random waits. Then the request fails | Only one writer at a time |
+| Deadlocks (`40P01` on PostgreSQL, 1213 on MySQL) | As on MySQL, except that the failed sign-in count is not tried again | A single write, or the whole transaction it is part of, is tried up to 5 times, with short random waits. Then the request fails. Migrations are not tried again | Only one writer at a time |
 | Connection settings | With `CHABI_DB_PGBOUNCER=true`, `default_query_exec_mode=exec` unless the DSN sets a mode | Always `clientFoundRows=true`, `interpolateParams=false`, `multiStatements=false` and `sql_mode='TRADITIONAL'` | Foreign keys on, 5 s busy timeout, WAL mode. **Skipped if the DSN contains `_pragma=`** |
 
 **MySQL must count matched rows, not changed rows** (`clientFoundRows`). Otherwise, an
@@ -1908,7 +1915,8 @@ update that changes nothing would look as if its row did not exist.
 `database/sql`. Each table becomes a collection, with three differences: each user
 contains their role assignments and MFA record, each role contains its permission IDs,
 and there is no `schema_migrations`. An application with roles also contains its role
-assignments, a group its roles, and a user the groups they are in. The schema is a list of indexes in `schema.go`.
+assignments, a group its roles, and a user the groups they are in. The schema is a list of indexes
+in `schema.go`.
 
 MongoDB has no foreign keys, so **the order of the steps stops a record from outliving its
 parent**. A parent can be a user, application or session:
@@ -1989,10 +1997,8 @@ on `roles.role_id`, and on `(tenant_id, groups.group_id, created_at, _id)` of `u
 - **Leftovers.** A deleted group or role can stay named in a user or group document. Reads ignore
   such an entry, and it does not count towards a limit: when a list looks full, the leftovers are
   removed and the write is tried again.
-- **The merged roles are not one snapshot.** `ListEffectiveUserRoles` reads the user, their groups,
-  the roles and the permissions one after the other. If an administrator changes something in
-  between, one answer can mix the state before and after, and a token made from it keeps that until
-  it expires. The next refresh reads everything again.
+- **The merged roles take up to four reads:** the user, their groups, the roles and the permissions,
+  one after the other. As on SQL, they are not one snapshot.
 
 **Webhooks** (new) use three collections: `webhook_endpoints`, `webhook_outbox` and
 `webhook_deliveries`, with indexes for the same reads as SQL. As there are new indexes, run
@@ -2288,8 +2294,16 @@ token. If the role cannot be read, the assignment is refused.
 
 `group.role.assigned` has it when the role holds the permission, and `group.member.added` when any
 role of the group does. Both read this, and `member_count`, just before the write; if that read
-fails, the grant is refused. Repeating a grant records it again. A group's administrator role can
-also come from `role.permissions_set`, when a role that the group has gets the permission.
+fails, the grant is refused. Repeating a grant records it again. The members of a group also become
+administrators when a role that the group has gets the permission, which is recorded as
+`role.permissions_set`.
+
+**Two grants at the same moment can hide each other.** If a group gets an administrator role between
+the read and the write of `AddGroupMember`, `group.member.added` has no `grants_admin`, although the
+user is an administrator from then on. `group.role.assigned` has it, but its `member_count` may not
+count that user.
+
+Events written by 0.3.0 or earlier never have `grants_admin`.
 
 An event includes its time, tenant, type and caller. It can also include the affected
 item, IP address, user agent, request ID and extra details. Cancelling a request does

@@ -219,6 +219,11 @@ func scanRoleSource(r scanner) (roleSource, error) {
 
 // ListEffectiveUserRoles is part of every sign-in, so it reads both kinds of
 // role in one query, and their permissions in a second.
+//
+// The two are not one snapshot. A user who is taken out of a group in between,
+// just before one of its roles gets a permission, can still be given that
+// permission, and an access token keeps it until it expires. Every later call
+// reads again.
 func (s *Store) ListEffectiveUserRoles(ctx context.Context, tenantID, userID string) ([]*domain.EffectiveRole, error) {
 	sources, err := queryAll(ctx, s, scanRoleSource, `SELECT r.id, r.tenant_id, r.name, r.description, r.created_at, r.updated_at,
 			'' AS group_id, '' AS group_name

@@ -215,26 +215,52 @@ product.
 ### Administrators through a group
 
 New, not independently reviewed. A group can have the `chabi-admin` role, or any other role that
-holds `chabi:admin`. Every member is then an administrator of the tenant, so whoever adds someone
-to such a group makes them one.
+holds `chabi:admin`. Every member is then an administrator of the tenant. A user becomes one in any
+of these ways, and nobody has to touch the user in the last two:
 
-- **It takes effect at once,** on the user's next call to Chabi, also with an access token issued
-  before. Removing the user from the group, or the role from the group, takes it away just as
-  fast, unless the user has `chabi:admin` in another way too.
-- **It can end sessions.** If the tenant
-  [requires MFA of administrators](authentication.md#what-turning-a-rule-on-does) and the user
-  signed in without a second step, their sessions are refused at the next check, and they have to
-  sign in again and set MFA up if they have none. Giving such a role to a group does this to all
-  of its members.
+- the user is added to such a group;
+- the group is given such a role;
+- `chabi:admin` is added to a role that the group already has (`PUT $T/roles/{id}/permissions`).
+
+**It takes effect at once,** on the user's next call to Chabi, also with an access token issued
+before. The reverse is as fast: taking the user out of the group, the role from the group or the
+permission from the role, or deleting the group or the role. The user stays an administrator if
+they have `chabi:admin` in another way too.
+
+**Sessions can be refused.** This happens if the tenant
+[requires MFA of administrators](authentication.md#what-turning-a-rule-on-does) and a session of the
+user does not meet that rule. A session meets it if it was opened with an authenticator app code, a
+recovery code, a security key, a passkey, or a remembered device. Any other session of the user,
+such as one opened with a password only, is refused from its next check on, for as long as the user
+is an administrator. The user has to sign in again, and set MFA up if they have none.
+
+**A refused session is not ended.** Once the user is no longer an administrator, by leaving the
+group for example, the same session, access token and refresh token work again, unless they have
+expired or were revoked. To end the sessions for good, revoke them. The list shows refused ones
+too:
+
+```sh
+curl "localhost:8080$T/sessions?user_id=$USER_ID&active=true" -H "Authorization: Bearer $AUTH"
+curl -X DELETE localhost:8080$T/sessions/$SESSION_ID -H "Authorization: Bearer $AUTH"   # for each
+```
+
+The list does not say how a session was opened, so this can also sign the user out where they used
+a second step. Disabling the user revokes all of their sessions in one call.
 
 ### Finding administrator grants
 
-The audit events `group.member.added`, `group.role.assigned`, `user.role.assigned`,
-`application.role.assigned`, `role.created` and `role.permissions_set` have `grants_admin` set to
-`"true"` in their `metadata` when the role, or one of the group's roles, holds `chabi:admin`.
-Otherwise the key is absent. `group.role.assigned` also has `member_count`, the number of members
-just before the role was given. There is no filter for `grants_admin`: list the events by type, or
-[export](api.md#audit-export) them, and look at the metadata.
+These audit events have `grants_admin` set to `"true"` in their `metadata` when the role, or one of
+the group's roles, holds `chabi:admin`:
+
+- `group.member.added` and `group.role.assigned`. The second also has `member_count`, the number of
+  members just before the role was given.
+- `user.role.assigned`
+- `role.created` and `role.permissions_set`
+- `application.role.assigned`. This makes nobody an administrator: an application never gets
+  `chabi:admin` in a token.
+
+There is no filter for `grants_admin`: list the events by type, or [export](api.md#audit-export)
+them, and look at the metadata.
 
 ```sh
 curl "localhost:8080$T/audit-events?type=group.member.added" -H "Authorization: Bearer $AUTH"
@@ -242,8 +268,37 @@ curl "localhost:8080$T/audit-events?type=group.member.added" -H "Authorization: 
 #              "metadata": {"grants_admin": "true", "user_id": "<USER_ID>"}, …}], …}
 ```
 
-The trail says what was granted, not who is an administrator now. For one user, read their
-effective permissions.
+**The audit trail alone cannot tell you who is an administrator today:**
+
+- **Events written by Chabi 0.3.0 or earlier never have `grants_admin`,** also when they gave
+  `chabi:admin`. That includes events written by an instance that still runs an old version during a
+  rolling upgrade. In those, look at the `role_id`.
+- **An event can be missing.** If Chabi cannot write an event, it logs `audit event not recorded`,
+  and the grant still stands.
+- A grant may have been taken back since.
+
+### Who is an administrator now
+
+No single call answers this, and no call lists the users who have a role. Ask for each user of the
+tenant, which takes one call for each user:
+
+```sh
+# 1. All users, 100 at a time. While meta.pagination.next_cursor is set, add &cursor=<next_cursor>
+curl "localhost:8080$T/users?limit=100" -H "Authorization: Bearer $AUTH"
+
+# 2. For each user: an administrator has an entry with "permission": "chabi:admin"
+curl localhost:8080$T/users/$USER_ID/effective-permissions -H "Authorization: Bearer $AUTH"
+```
+
+The `roles` of that entry say how: `direct`, and through which `groups`. A user whose `status` is
+`disabled` cannot use the right, but has it again when enabled. The answers are read one after the
+other, so a change made meanwhile can be missed. The root key administers every tenant and is not in
+any list.
+
+For groups only, fewer calls are enough. List the roles (`GET $T/roles`) and note those with
+`chabi:admin` in `permissions`. List the groups (`GET $T/groups`), and for each the roles (`GET
+$T/groups/{id}/roles`). The members (`GET $T/groups/{id}/members`) of a group with a noted role are
+administrators. This leaves out users who have the role directly.
 
 Treat the root key like a database superuser password. Prefer tenant administrators
 for routine work, since their actions are attributed to a person in the audit trail.
@@ -452,4 +507,5 @@ Audit event types include `user.registered`, `user.login.succeeded`,
 changes. Groups have `group.created`, `group.updated`, `group.deleted`, `group.role.assigned`,
 `group.role.unassigned`, `group.member.added` and `group.member.removed`, with the group as the
 target. A [webhook](integration.md#receiving-webhooks) with the filter `role.*` or `user.*` does not
-get these: add `group.*`. Each event records the actor, target, IP address, user agent and request ID.
+get these: add `group.*`. Each event records the actor, target, IP address, user agent and
+request ID.

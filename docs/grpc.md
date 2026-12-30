@@ -638,13 +638,13 @@ those of the [REST routes](api.md#webhooks), and
   cursor, or one together with a nonzero `offset`, is `INVALID_ARGUMENT` (`validation_failed`). The
   filters are those of the REST API: `email` and `status` for users, `user_id` and
   `active_only` for sessions, `type` and `actor_id` for audit events.
-- **Partial updates** (`UpdateTenant`, `UpdateApplication`, `UpdateUser`, `UpdateRole`, `UpdateGroup`, `UpdateWebhook`)
-  change only the fields that are set in the request. Scalar fields are declared
-  `optional`, so that setting a field to `""` or `false` is different from leaving it
-  out. `UpdateMe` has one such field, `name`, and it is required. The list fields of `UpdateApplication` (`redirect_uris`,
-  `allowed_origins`) are wrapped in a `StringList` message: leave the field unset to
-  keep the stored list, set it to replace the list, set it with no values to clear it.
-  `event_types` of `UpdateWebhook` is one too, but it cannot be cleared.
+- **Partial updates** (`UpdateTenant`, `UpdateApplication`, `UpdateUser`, `UpdateRole`,
+  `UpdateGroup`, `UpdateWebhook`) change only the fields that are set in the request. Scalar fields
+  are declared `optional`, so that setting a field to `""` or `false` is different from leaving it
+  out. `UpdateMe` has one such field, `name`, and it is required. The list fields of
+  `UpdateApplication` (`redirect_uris`, `allowed_origins`) are wrapped in a `StringList` message:
+  leave the field unset to keep the stored list, set it to replace the list, set it with no values
+  to clear it. `event_types` of `UpdateWebhook` is one too, but it cannot be cleared.
 - **Timestamps** are `google.protobuf.Timestamp`. A timestamp that does not apply, such
   as `revoked_at` of a session that is not revoked, is unset.
 - **Lifetimes** (`expires_in`, `access_token_ttl_seconds` and the like) are whole
@@ -661,9 +661,9 @@ headers.
 - **`etag`** is a field of `Tenant`, `Application`, `User`, `Role`, `Group`, `Webhook` and
   `IdentityProvider`, a quoted string.
 - **`optional string if_match`** is on `UpdateTenant`, `UpdateApplication`, `UpdateUser`,
-  `UpdateRole`, `UpdateGroup`, `SetRolePermissions`, `UpdateMe`, `UpdateWebhook` and `SetIdentityProvider`. Send an
-  `etag` you read, a comma-separated list, or `"*"`. A stale tag fails with
-  `FAILED_PRECONDITION` and reason `precondition_failed`. Weak tags never match.
+  `UpdateRole`, `UpdateGroup`, `SetRolePermissions`, `UpdateMe`, `UpdateWebhook` and
+  `SetIdentityProvider`. Send an `etag` you read, a comma-separated list, or `"*"`. A stale tag
+  fails with `FAILED_PRECONDITION` and reason `precondition_failed`. Weak tags never match.
 - **`optional string if_none_match`** is on `SetIdentityProvider` only; `"*"` means create
   only.
 - **`optional string idempotency_key`** is on `CreateTenant`, `CreateApplication`,

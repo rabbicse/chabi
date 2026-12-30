@@ -216,10 +216,10 @@ of headers. There is no `304` in GraphQL: `If-None-Match` on reads has no counte
 
 - **`etag: String!`** is a field of `Tenant`, `Application`, `User`, `Role`, `Group`,
   `IdentityProvider`, `Webhook` and `Profile`, including the items of lists. It is a quoted string.
-- **`ifMatch`** is an argument of `updateTenant`, `updateApplication`, `updateUser`,
-  `updateRole`, `updateGroup`, `setRolePermissions`, `updateMe`, `updateWebhook` and `setIdentityProvider`. Pass an
-  `etag` you read, a comma-separated list of them, or `"*"` for any existing resource.
-  A stale tag fails the field with `precondition_failed`. Weak tags never match.
+- **`ifMatch`** is an argument of `updateTenant`, `updateApplication`, `updateUser`, `updateRole`,
+  `updateGroup`, `setRolePermissions`, `updateMe`, `updateWebhook` and `setIdentityProvider`. Pass
+  an `etag` you read, a comma-separated list of them, or `"*"` for any existing resource. A stale
+  tag fails the field with `precondition_failed`. Weak tags never match.
 - **`ifNoneMatch`** is an argument of `setIdentityProvider` only, and only `"*"` is
   useful: it means create only, and fails with `precondition_failed` if the provider
   exists.
