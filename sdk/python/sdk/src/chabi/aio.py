@@ -56,8 +56,11 @@ from .types import (
     Forwarded,
     Group,
     Introspection,
+    Invitation,
+    InvitationInfo,
     Profile,
     Role,
+    SentInvitation,
     SignUpField,
     Tokens,
     TotpSetup,
@@ -276,6 +279,23 @@ class AsyncPublicClient(PublicRules):
             await self._send(_ops.build_register(self._identify, email, password, name, fields))
         )
 
+    async def inspect_invitation(self, token: str) -> InvitationInfo:
+        """What an invitation is for, as ``PublicClient.inspect_invitation``."""
+        request = _ops.build_inspect_invitation(self._identify, token)
+        return _ops.read_inspect_invitation(await self._send(request))
+
+    async def accept_invitation(
+        self,
+        token: str,
+        password: str,
+        name: str | None = None,
+        *,
+        fields: Mapping[str, FieldValue | None] | None = None,
+    ) -> User:
+        """Makes the account of an invitation, as ``PublicClient.accept_invitation``."""
+        request = _ops.build_accept_invitation(self._identify, token, password, name, fields)
+        return _ops.read_accept_invitation(await self._send(request))
+
     async def login(self, email: str, password: str, *, device_token: str | None = None) -> Tokens:
         """Signs a user in. Raises ``MfaRequiredError`` for a user with MFA: finish with ``login_mfa``.
 
@@ -493,6 +513,24 @@ class AsyncConfidentialClient(ConfidentialRules):
         """Makes an account."""
         request = _ops.build_register(self._identify, email, password, name, fields)
         return _ops.read_register(await self._send(request, forwarded))
+
+    async def inspect_invitation(self, token: str, *, forwarded: Forwarded | None = None) -> InvitationInfo:
+        """What an invitation is for, as ``PublicClient.inspect_invitation``."""
+        request = _ops.build_inspect_invitation(self._identify, token)
+        return _ops.read_inspect_invitation(await self._send(request, forwarded))
+
+    async def accept_invitation(
+        self,
+        token: str,
+        password: str,
+        name: str | None = None,
+        *,
+        fields: Mapping[str, FieldValue | None] | None = None,
+        forwarded: Forwarded | None = None,
+    ) -> User:
+        """Makes the account of an invitation, as ``PublicClient.accept_invitation``."""
+        request = _ops.build_accept_invitation(self._identify, token, password, name, fields)
+        return _ops.read_accept_invitation(await self._send(request, forwarded))
 
     async def login(
         self,
@@ -796,6 +834,82 @@ class AsyncConfidentialClient(ConfidentialRules):
         """As ``ConfidentialClient.list_user_groups``."""
         request = self._manage(_ops.LIST_USER_GROUPS, bearer, {"tenant_id": tenant_id, "user_id": user_id})
         return _ops.read_groups(await self._send(request, forwarded))
+
+    # -- invitations, for an administrator of the tenant --
+
+    async def create_invitation(
+        self,
+        bearer: str,
+        tenant_id: str,
+        email: str,
+        *,
+        name: str | None = None,
+        role_ids: Sequence[str] | None = None,
+        group_ids: Sequence[str] | None = None,
+        fields: Mapping[str, FieldValue | None] | None = None,
+        expires_in_seconds: int | None = None,
+        send_email: bool | None = None,
+        forwarded: Forwarded | None = None,
+    ) -> SentInvitation:
+        """As ``ConfidentialClient.create_invitation``."""
+        body = _ops.invitation_body(
+            email,
+            name=name,
+            role_ids=role_ids,
+            group_ids=group_ids,
+            fields=fields,
+            expires_in_seconds=expires_in_seconds,
+            send_email=send_email,
+        )
+        request = self._manage(_ops.CREATE_INVITATION, bearer, {"tenant_id": tenant_id}, body)
+        return _ops.read_sent_invitation(await self._send(request, forwarded))
+
+    async def list_invitations(
+        self,
+        bearer: str,
+        tenant_id: str,
+        limit: int | None = None,
+        offset: int | None = None,
+        *,
+        status: str | None = None,
+        forwarded: Forwarded | None = None,
+    ) -> list[Invitation]:
+        """As ``ConfidentialClient.list_invitations``."""
+        page, filters = {"limit": limit, "offset": offset}, {"status": status}
+        request = self._manage(
+            _ops.LIST_INVITATIONS, bearer, {"tenant_id": tenant_id}, page=page, filters=filters
+        )
+        return _ops.read_invitations(await self._send(request, forwarded))
+
+    async def get_invitation(
+        self, bearer: str, tenant_id: str, invitation_id: str, *, forwarded: Forwarded | None = None
+    ) -> Invitation:
+        """As ``ConfidentialClient.get_invitation``."""
+        ids = {"tenant_id": tenant_id, "invitation_id": invitation_id}
+        return _ops.read_invitation(await self._send(self._manage(_ops.GET_INVITATION, bearer, ids), forwarded))
+
+    async def resend_invitation(
+        self,
+        bearer: str,
+        tenant_id: str,
+        invitation_id: str,
+        *,
+        expires_in_seconds: int | None = None,
+        send_email: bool | None = None,
+        forwarded: Forwarded | None = None,
+    ) -> SentInvitation:
+        """As ``ConfidentialClient.resend_invitation``."""
+        ids = {"tenant_id": tenant_id, "invitation_id": invitation_id}
+        body = _ops.invitation_sending(expires_in_seconds, send_email)
+        request = self._manage(_ops.RESEND_INVITATION, bearer, ids, body)
+        return _ops.read_sent_invitation(await self._send(request, forwarded))
+
+    async def revoke_invitation(
+        self, bearer: str, tenant_id: str, invitation_id: str, *, forwarded: Forwarded | None = None
+    ) -> None:
+        """As ``ConfidentialClient.revoke_invitation``."""
+        ids = {"tenant_id": tenant_id, "invitation_id": invitation_id}
+        _ops.read_nothing(await self._send(self._manage(_ops.REVOKE_INVITATION, bearer, ids), forwarded))
 
 
 # -- the session of one user ----------------------------------------------

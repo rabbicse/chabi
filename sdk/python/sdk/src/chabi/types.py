@@ -1,7 +1,7 @@
 """What the SDK returns. Each result keeps Chabi's answer as received in ``raw``.
 
 ``repr()`` of a result that holds a token, a code or a device token does not show it, and
-that of a user does not show the values of custom fields.
+that of a user or an invitation does not show the values of custom fields.
 """
 
 from __future__ import annotations
@@ -149,6 +149,63 @@ class Role:
     created_at: str
     """As Chabi sent it (RFC 3339), and so is ``updated_at``."""
     updated_at: str
+    raw: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class Invitation:
+    """An invitation as an administrator sees it. It never holds the token."""
+
+    id: str
+    tenant_id: str
+    email: str
+    name: str
+    """Empty when none was given."""
+    status: str
+    """``pending``, ``accepted``, ``revoked`` or ``expired``."""
+    role_ids: tuple[str, ...]
+    """Can name roles that have been deleted since, and so can ``group_ids`` for groups."""
+    group_ids: tuple[str, ...]
+    invited_by_type: str
+    """``root`` or ``user``."""
+    invited_by: str
+    """Who sent it last: a user ID when ``invited_by_type`` is ``user``."""
+    mailed: bool
+    """Whether Chabi mailed the current token, and so gave it to nobody else."""
+    user_id: str | None
+    """The user it created; ``None`` until it is accepted."""
+    expires_at: str
+    """As Chabi sent it (RFC 3339), and so are the other times."""
+    created_at: str
+    updated_at: str
+    closed_at: str | None
+    """When it was accepted or revoked; ``None`` before."""
+    # As with a user: the values, and raw which has them too, are not in repr().
+    fields: Mapping[str, FieldValue] = field(repr=False)
+    """The values that the user is to get. Empty unless the status is ``pending``."""
+    raw: Mapping[str, Any] = field(repr=False)
+
+
+@dataclass(frozen=True)
+class SentInvitation:
+    """What making an invitation, or sending it again, gives. ``repr()`` does not show the token."""
+
+    invitation: Invitation
+    token: str | None = field(repr=False)
+    """A secret, shown this once: whoever has it can create the account. ``None`` when Chabi mailed it."""
+    raw: Mapping[str, Any] = field(repr=False)
+
+
+@dataclass(frozen=True)
+class InvitationInfo:
+    """What the person who is invited sees before accepting."""
+
+    tenant_name: str
+    email: str
+    name: str
+    """Empty when the administrator gave none."""
+    expires_at: str
+    """As Chabi sent it (RFC 3339)."""
     raw: Mapping[str, Any]
 
 

@@ -20,7 +20,7 @@ from chabi._http import TransportFailure, UrllibTransport
 from chabi._wire import Request, Response
 from chabi.client import ConfidentialClient, PublicClient
 from chabi.pkce import create_pkce
-from tests.fake_chabi import FakeChabi
+from tests.fake_chabi import INVITATION_TOKEN, FakeChabi
 
 REDIRECT = "https://app.example.com/callback"
 REGISTER = "/api/v1/auth/register"
@@ -642,6 +642,8 @@ class ClientTest(unittest.TestCase):
             client.profile(tokens.access_token)
             client.update_profile(tokens.access_token, name="Ada")
             client.sign_up_fields()
+            client.inspect_invitation(INVITATION_TOKEN)
+            client.accept_invitation(INVITATION_TOKEN, PASSWORD)
             client.logout(str(client.refresh(str(tokens.refresh_token)).refresh_token))
             client.sign_in_with_pkce(REDIRECT, email=EMAIL, password=PASSWORD)
             with self.assertRaises(ChabiApiError):
@@ -649,7 +651,7 @@ class ClientTest(unittest.TestCase):
             with self.assertRaises(ChabiApiError):
                 client.begin_mfa_enrollment("none")
             used = {(request["method"], request["path"].split("?")[0]) for request in fake.requests}
-        # Those of groups are in tests/test_groups.py.
+        # Those of an administrator are in tests/test_groups.py and tests/test_invitations.py.
         self.assertEqual(used, {route for route in _ops.ROUTES if "/tenants/" not in route[1]})
         self.assertEqual(len(_ops.ROUTES), len(set(_ops.ROUTES)))
 
