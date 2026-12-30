@@ -33,8 +33,9 @@ func TestUserFieldsAreSentAsStored(t *testing.T) {
 
 	const note, rating = `"<b>R&D</b> \"é\" \\u003c \u2028\t"`, `9007199254740991`
 	ctx, at := context.Background(), time.Now().UTC().Truncate(time.Millisecond)
-	for _, f := range []*domain.UserField{{ID: "f-note", Name: "note", VisibleToUser: true}, {ID: "f-rating", Name: "rating"}} {
-		f.TenantID, f.Type, f.Edit, f.CreatedAt, f.UpdatedAt = tenant, domain.UserFieldString, domain.UserFieldEditAdmin, at, at
+	for _, f := range []*domain.UserField{{ID: "f-note", Name: "note", Type: domain.UserFieldString, VisibleToUser: true},
+		{ID: "f-rating", Name: "rating", Type: domain.UserFieldInteger}} {
+		f.TenantID, f.Edit, f.CreatedAt, f.UpdatedAt = tenant, domain.UserFieldEditAdmin, at, at
 		if err := h.env.Store.CreateUserField(ctx, f); err != nil {
 			t.Fatal(err)
 		}
