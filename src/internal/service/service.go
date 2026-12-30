@@ -63,6 +63,10 @@ type Options struct {
 	// social.Default() once SocialKey is set, and it needs SocialKey.
 	SocialKey []byte
 	Social    *social.Client
+	// SocialOIDC is CHABI_SOCIAL_OIDC: it lets tenants name their own OpenID
+	// Connect providers, whose URLs the server then fetches. It needs
+	// SocialKey.
+	SocialOIDC bool
 	// WebAuthn turns on security keys as a second factor. Nil means off.
 	WebAuthn fido.Verifier
 	// Passkeys turns on passwordless sign-in with passkeys. It needs WebAuthn.
@@ -144,6 +148,8 @@ type Service struct {
 	// socialVault and social are nil unless social sign-in is on.
 	socialVault *security.Vault
 	social      *social.Client
+	// socialOIDC is true when generic providers are on (needs socialVault).
+	socialOIDC bool
 	// webauthn is nil unless security keys are on.
 	webauthn fido.Verifier
 	// passkeys is true when passwordless passkeys are on (needs webauthn).
@@ -240,6 +246,10 @@ func New(st store.Store, keys *security.KeyRing, mail mailer.Mailer, opt Options
 	} else if opt.Social != nil {
 		return nil, errors.New("service: Social needs SocialKey")
 	}
+	if opt.SocialOIDC && s.socialVault == nil {
+		return nil, errors.New("service: SocialOIDC needs SocialKey")
+	}
+	s.socialOIDC = opt.SocialOIDC
 	if opt.Passkeys && opt.WebAuthn == nil {
 		return nil, errors.New("service: Passkeys needs WebAuthn")
 	}

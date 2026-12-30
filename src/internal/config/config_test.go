@@ -355,3 +355,14 @@ func TestConfigPasskeysDefaultsOff(t *testing.T) {
 		t.Fatalf("true: %v, %v", c.Passkeys, err)
 	}
 }
+
+func TestConfigSocialOIDCDefaultsOff(t *testing.T) {
+	c, err := load(env(nil))
+	if err != nil || c.SocialOIDC {
+		t.Fatalf("unset: %v, %v", c.SocialOIDC, err)
+	}
+	c, err = load(env(map[string]string{"CHABI_SOCIAL_OIDC": "true"}))
+	if err != nil || !c.SocialOIDC {
+		t.Fatalf("true: %v, %v", c.SocialOIDC, err)
+	}
+}

@@ -182,12 +182,10 @@ func (s *Service) callerApp(ctx context.Context, p *Principal) (*domain.Applicat
 	return app, err
 }
 
-var providerNames = map[string]string{domain.ProviderGoogle: "Google", domain.ProviderGitHub: "GitHub"}
-
 // notifyExternal tells the user a provider account was linked or unlinked,
 // in case someone else did it.
 func (s *Service) notifyExternal(ctx context.Context, u *domain.User, provider, change string) {
-	what := "A " + providerNames[provider] + " account was " + change + " your account"
+	what := "A " + builtInNames[provider] + " account was " + change + " your account"
 	s.deliver(ctx, mailer.Message{To: u.Email, Subject: what,
 		Body: what + ".\n\nIf this was not you, reset your password and contact support.\n"})
 }

@@ -202,13 +202,7 @@ func (s *Service) finishExternal(ctx context.Context, app *domain.Application, p
 	}
 	id, err := s.social.Exchange(ctx, l.Provider, settings, code, l.RedirectURI, string(verifier), string(nonce), s.now())
 	if err != nil {
-		// A Failure's reason is a fixed token; any other error is not
-		// logged, as it could carry what the provider sent.
-		reason := "provider_error"
-		var f *social.Failure
-		if errors.As(err, &f) {
-			reason = f.Reason
-		}
+		reason := failureReason(err)
 		s.log.Warn("social sign-in refused by the provider", "provider", l.Provider, "reason", reason,
 			"tenant_id", app.TenantID, "client_id", app.ClientID)
 		return refuse(reason, domain.ErrExternalSignInFailed)
@@ -219,6 +213,27 @@ func (s *Service) finishExternal(ctx context.Context, app *domain.Application, p
 	}
 	id.Email = email
 	return id, p, m, nil
+}
+
+// failureReason is the fixed reason of a provider failure. Any other error has
+// only "provider_error", as its text could carry what the provider sent.
+func failureReason(err error) string {
+	var f *social.Failure
+	if errors.As(err, &f) {
+		return f.Reason
+	}
+	return "provider_error"
+}
+
+// publicReason is the reason of a provider failure as a tenant may see it, in
+// the audit trail or an error: only the server's log tells that an address was
+// refused. Otherwise a tenant administrator could ask which internal host
+// names exist.
+func publicReason(reason string) string {
+	if reason == social.ReasonAddressBlocked {
+		return "provider_unreachable"
+	}
+	return reason
 }
 
 var errUnsealExternal = errors.New("social: the sign-in state cannot be decrypted; check that every instance has the same CHABI_SOCIAL_KEY")
