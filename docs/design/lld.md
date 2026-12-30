@@ -835,6 +835,11 @@ differs:
   for each issuer, shared by the tenants that name it: the document and the keys, each used
   for at most an hour. A failed fetch is remembered for a minute. Each entry has its own lock, and the lock of
   the map is never held during a request, so a slow issuer delays only its own callers.
+- **One deadline for an exchange.** `OIDCExchange` can make four requests (document, token, keys,
+  one refetch of the keys), each with the client's 10 seconds. `exchangeTimeout` (20 seconds)
+  bounds them together, waits for an entry's lock included, so that the finish answers before
+  the server's write timeout (30 seconds by default). A fetch that this deadline cut short is
+  not remembered as a failure of the provider.
 - **256 entries.** An entry without a document makes room first, so issuers that fail do not push
   out those that work. An entry in use is never dropped, so the cache can pass the bound for a
   while. A dropped entry takes its refetch limits with it.
@@ -843,7 +848,9 @@ differs:
   another type than in Chabi's own tokens.
 - **Creating** checks the issuer, the number of providers and the discovery document inside the
   compare-and-swap attempt, just before the write. So a retry that turns an update into a create
-  is checked too. An update makes no request.
+  is checked too. An update makes no request. `discoverySlots` lets 2 creates of a tenant and 16
+  in the process read a document at the same time, and refuses the next with `rate_limited`
+  without waiting.
 - **The issuer binds the state and the link.** The nonce of a sign-in is sealed for the row's ID
   and the issuer. If only the nonce does not open at the finish, the provider was replaced: the
   answer is `invalid_external_state`, and nothing is sent to the new provider. A link stores the

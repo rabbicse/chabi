@@ -35,7 +35,8 @@ breaking changes; they are marked **Breaking**.
     account.
   - **Limits:** ID tokens signed with RSA only (RS256, RS384, RS512), the email must be in the
     ID token, and the provider needs a public address. The issuer of a provider cannot be
-    changed. The tests use a fake provider.
+    changed. A tenant can create 2 generic providers at the same time, and an instance 16; one
+    more answers `429 rate_limited`. The tests use a fake provider.
   - **Upgrading:** new migrations add columns, all with defaults, to `identity_providers` and
     `external_identities` (`0016_oidc_providers` on PostgreSQL and SQLite,
     `0013_oidc_providers` on MySQL). With `CHABI_AUTO_MIGRATE=false`, **run `chabi migrate`

@@ -1267,6 +1267,10 @@ sign-in. If the provider refuses the secret, the finish fails with the reason
 GitHub count, but can always be added. The limit is not strict when requests arrive at the
 same moment.
 
+**Create them one after the other.** An instance reads at most 2 discovery documents for new
+providers of a tenant at the same time, and 16 for all tenants. One more create answers
+`429 rate_limited` at once, with `Retry-After`. Updates are not limited in this way.
+
 **Changing the issuer** means another provider: create one under a new name. If you delete a
 provider and use its name again with another issuer, the accounts linked before do not sign
 in any more (`403 external_account_not_linked`, reason `link_issuer_changed`), because the
@@ -1275,6 +1279,11 @@ it is removed: its user gets `409 conflict` at the start of a link. The user
 [unlinks it](#linking-and-unlinking) and links again. A user who has no password and no other
 link cannot remove it, and uses a [password reset](#password-reset). A sign-in that was in
 progress when the provider was replaced answers `400 invalid_external_state`; start it again.
+
+An old link also blocks a **new** person who has the same `sub` at the new issuer: they cannot
+sign in or sign up (`403 external_account_not_linked`), and linking answers
+`409 external_identity_in_use`. They cannot remove a link that is another user's. A new name
+for the new issuer avoids all of this.
 
 **Turning `CHABI_SOCIAL_OIDC` off** keeps the providers and links. Users get
 `409 provider_not_configured`, and administrators can still list and delete the providers.
@@ -1509,7 +1518,7 @@ Chabi, and never includes anything the provider sent:
 | `already_linked` | At a link finish, the user had already linked this provider. |
 | `account_locked`, `account_disabled`, `email_not_verified` | The user is locked, disabled, or has not verified their email, as after a password. |
 | `provider_error` | The provider failed in a way Chabi does not name. |
-| `provider_timeout`, `provider_unreachable`, `provider_redirect`, `provider_status`, `provider_request`, `provider_response`, `provider_body_too_large` | The call to the provider timed out (10 seconds), could not connect, was redirected (never followed), answered a non-2xx status, could not be built, answered something Chabi cannot read, or answered more than 1 MiB. For a generic provider, `provider_unreachable` also stands for an address Chabi may not connect to (the server's log then says `provider_address_blocked`), and `provider_response` for a key set without a usable RSA signing key or over the limits. |
+| `provider_timeout`, `provider_unreachable`, `provider_redirect`, `provider_status`, `provider_request`, `provider_response`, `provider_body_too_large` | The call to the provider timed out (10 seconds; for a generic provider also 20 seconds for all calls of one finish), could not connect, was redirected (never followed), answered a non-2xx status, could not be built, answered something Chabi cannot read, or answered more than 1 MiB. For a generic provider, `provider_unreachable` also stands for an address Chabi may not connect to (the server's log then says `provider_address_blocked`), and `provider_response` for a key set without a usable RSA signing key or over the limits. |
 | `issuer_invalid`, `discovery_invalid`, `issuer_mismatch` | A generic provider's issuer URL or discovery document was not accepted. See [the reasons when creating one](#a-generic-openid-connect-provider). |
 | `provider_auth_method` | The generic provider's discovery document lists neither `client_secret_basic` nor `client_secret_post`. |
 | `github_token_error` | GitHub answered 200 with an `error` for the code. |

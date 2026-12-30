@@ -209,7 +209,7 @@ they do, and how they differ from the RFCs, is in
 | `idempotency_key_reused` | 422 | This `Idempotency-Key` was used with a different request body |
 | `token_too_large` | 422 | The access token would be over 16 KiB, so none is issued. Reduce the user's or application's roles or permissions. The token endpoint answers 400 (RFC 6749 section 5.2) and reports it as `error`, not `error.code`. See [token size](authorization.md#token-size). |
 | `account_locked` | 423 | Too many wrong passwords or MFA codes |
-| `rate_limited` | 429 | Too many requests from this IP |
+| `rate_limited` | 429 | Too many requests from this IP, or too many [generic providers](authentication.md#a-generic-openid-connect-provider) being created at the same time |
 | `internal_error` | 500 | Unexpected failure |
 
 ### `redirect_to` in single sign-on errors (not ready)

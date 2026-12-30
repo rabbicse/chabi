@@ -28,7 +28,10 @@ type IdentityProviderServiceClient interface {
 	// with INVALID_ARGUMENT, reason "provider_discovery_failed", with a fixed
 	// word under "reason" in the ErrorInfo metadata, and stores nothing. A
 	// generic provider is created only while the tenant has fewer than 20
-	// providers.
+	// providers. An instance reads at most 2 discovery documents for new
+	// providers of one tenant at the same time, and 16 for all tenants: one
+	// more create fails at once with RESOURCE_EXHAUSTED, reason "rate_limited",
+	// and stores nothing.
 	SetIdentityProvider(ctx context.Context, in *SetIdentityProviderRequest, opts ...grpc.CallOption) (*SetIdentityProviderResponse, error)
 	// ListIdentityProviders lists the tenant's configured providers.
 	ListIdentityProviders(ctx context.Context, in *ListIdentityProvidersRequest, opts ...grpc.CallOption) (*ListIdentityProvidersResponse, error)
@@ -87,7 +90,10 @@ type IdentityProviderServiceServer interface {
 	// with INVALID_ARGUMENT, reason "provider_discovery_failed", with a fixed
 	// word under "reason" in the ErrorInfo metadata, and stores nothing. A
 	// generic provider is created only while the tenant has fewer than 20
-	// providers.
+	// providers. An instance reads at most 2 discovery documents for new
+	// providers of one tenant at the same time, and 16 for all tenants: one
+	// more create fails at once with RESOURCE_EXHAUSTED, reason "rate_limited",
+	// and stores nothing.
 	SetIdentityProvider(context.Context, *SetIdentityProviderRequest) (*SetIdentityProviderResponse, error)
 	// ListIdentityProviders lists the tenant's configured providers.
 	ListIdentityProviders(context.Context, *ListIdentityProvidersRequest) (*ListIdentityProvidersResponse, error)

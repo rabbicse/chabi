@@ -840,8 +840,9 @@ paths:
       summary: Finish a password reset
       description: |
         Sets the new password, revokes every session of the user and clears any lockout. It
-        also removes every provider account linked to the user (Google, GitHub and generic
-        providers), so none of them signs the user in until it is linked again.
+        also removes every passkey of the user and every provider account linked to the user
+        (Google, GitHub and generic providers), so none of them signs the user in until it is
+        added or linked again.
       security: []
       requestBody:
         required: true
@@ -1081,8 +1082,9 @@ paths:
         **Experimental, off unless `CHABI_OPAQUE_KEY` is set** (`404 not_found`
         while off). Does what `POST /api/v1/auth/password/reset` does, with the uploaded
         record in place of a new password: uses the token up, stores the record, revokes
-        every session of the user, removes every provider account linked to the user (Google,
-        GitHub and generic providers), clears any lockout and marks the email verified.
+        every session of the user, removes every passkey of the user and every provider
+        account linked to the user (Google, GitHub and generic providers), clears any lockout
+        and marks the email verified.
 
         A `registration_id` or `record` that is not valid, or a token other than the one the
         reset started with, answers `400 invalid_input` and leaves the token unused. A
@@ -3798,6 +3800,10 @@ paths:
         while the tenant has fewer than 20 providers. While the switch is off, another name
         than `google` or `github` answers `400 validation_failed` on `provider`.
 
+        An instance reads at most 2 discovery documents for new providers of one tenant at the
+        same time, and 16 for all tenants. One more create answers `429 rate_limited` at once,
+        with `Retry-After`, and stores nothing.
+
         `issuer`, `scopes`, `claim_mapping`, `trust_email_verified` and `display_name` are
         for generic providers only: for `google` and `github`, sending one, whatever its
         value, answers `400 validation_failed`. For every field, `null` is the same as
@@ -3878,6 +3884,14 @@ paths:
         "409": { $ref: "#/components/responses/UpdateConflict" }
         "412": { $ref: "#/components/responses/PreconditionFailed" }
         "422": { $ref: "#/components/responses/ProviderDiscoveryFailed" }
+        "429":
+          description: |
+            Too many generic providers are being created at the same time (`rate_limited`).
+          headers:
+            Retry-After: { schema: { type: integer }, description: Seconds to wait. }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
     delete:
       tags: [Social sign-in]
       operationId: deleteIdentityProvider

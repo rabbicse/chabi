@@ -374,9 +374,10 @@ class AuthServiceServicer:
 
     def FinishOPAQUEReset(self, request, context):
         """FinishOPAQUEReset stores the record the client made and, as ResetPassword
-        does, revokes all of the user's sessions and removes every provider
-        account linked to the user. Send the token the reset was started with. No
-        application credentials are needed: the token is the credential.
+        does, revokes all of the user's sessions and removes every passkey of the
+        user and every provider account linked to the user. Send the token the
+        reset was started with. No application credentials are needed: the token
+        is the credential.
         Experimental, off by default, not independently reviewed; NOT_FOUND
         unless CHABI_OPAQUE_KEY is set.
         """
@@ -483,10 +484,11 @@ class AuthServiceServicer:
 
     def ResetPassword(self, request, context):
         """ResetPassword sets a new password using the token from the reset email
-        and revokes all of the user's sessions. It also removes every provider
-        account linked to the user (Google, GitHub and generic providers), so none
-        of them signs the user in until it is linked again. The token is single
-        use. No application credentials are needed: the token is the credential.
+        and revokes all of the user's sessions. It also removes every passkey of
+        the user and every provider account linked to the user (Google, GitHub and
+        generic providers), so none of them signs the user in until it is added or
+        linked again. The token is single use. No application credentials are
+        needed: the token is the credential.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')

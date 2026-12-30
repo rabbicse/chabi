@@ -529,7 +529,10 @@ Limits:
   sessions away, but the owner is then asked for a code they do not have. That locks the owner
   out and lets nobody in. An administrator turns the MFA off.
 - **A link in progress can survive a password reset.** If its finish arrives at the same
-  moment as the second removal, the link can remain. The user can remove it from their list.
+  moment as the second removal, the link can remain. The same can happen to a link that is
+  being removed: Chabi puts the last link of a user without a password back, and a reset that
+  runs entirely between its last check and that write is missed. The user can remove such a
+  link from their list.
 - **A reset can fail after it removed the links,** if the database fails at that moment. A
   user without a password then has no way in until they ask for another reset.
 - **The provider's email is not the user's email.** The link keeps the email the provider
@@ -567,8 +570,14 @@ What it protects against, and how:
 - **Only `https`, no redirects, no proxy.** The proxy environment variables are ignored,
   because behind a proxy the check would see the proxy's address. No setting relaxes these
   rules.
-- **Calls are bounded:** 10 seconds in all, 1 MiB for an answer, 64 KiB for its headers, 32
-  keys of at most 8192 bits. A provider that answers slowly delays only its own sign-ins.
+- **Calls are bounded:** 10 seconds for each, 1 MiB for an answer, 64 KiB for its headers, 32
+  keys of at most 8192 bits. All the calls to the provider at the finish of one sign-in or
+  link take at most 20 seconds together. A provider that answers slowly delays only its own
+  sign-ins.
+- **Creating providers is bounded.** Each create reads a document from an address the
+  administrator chose, also when it then fails. At most 2 such creates of one tenant run at the
+  same time, and 16 of all tenants. One more is refused at once with `429 rate_limited`, before
+  anything is sent. The limits are for each instance.
 - **A tenant does not learn that an address was refused.** It sees `provider_unreachable`, in
   the answer and in the audit trail. The server's log says `provider_address_blocked`.
 - **The ID token is checked** as [described](authentication.md#what-the-provider-is-asked). The
@@ -611,6 +620,11 @@ Limits:
   them.
 - **A link that no longer works still counts as a way to sign in,** also after its provider got
   another issuer. A user without a password uses a password reset.
+- **Such a link also blocks a new person with the same `sub`.** When a provider is created again
+  under an old name with another issuer, the old link still holds the `sub`. Whoever has that
+  `sub` at the new issuer cannot sign in or sign up (`external_account_not_linked`), or link the
+  account (`external_identity_in_use`), while the old link exists. Use a new name for a new
+  issuer.
 
 ## OPAQUE sign-in (experimental)
 
