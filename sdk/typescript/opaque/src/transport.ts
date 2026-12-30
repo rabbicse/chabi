@@ -1,5 +1,5 @@
 import { ChabiOpaqueError } from "./errors.js";
-import { isCode, repeatsValue } from "./fields.js";
+import { isCode, repeatsValue, valuesIn } from "./fields.js";
 import type { UserFieldValues } from "./fields.js";
 
 export type Operation =
@@ -104,10 +104,11 @@ export function fetchTransport(options: FetchTransportOptions): Transport {
       const code = obj.error.code ?? "unexpected";
       const message = obj.error.message ?? "The Chabi server reported an error.";
       // What answered may be a proxy that repeats the request: no error shows a value of a user field.
+      const values = valuesIn(body);
       throw new ChabiOpaqueError(
         res.status,
-        isCode(String(code), body.fields) ? code : "unexpected",
-        repeatsValue(String(message), body.fields) ? "The message of this error repeats a value of the request and is not shown." : message,
+        isCode(String(code), values) ? code : "unexpected",
+        repeatsValue(String(message), values) ? "The message of this error repeats a value of the request and is not shown." : message,
         obj.error.details ?? {},
       );
     }

@@ -35,8 +35,8 @@ test("fields go with the start of a sign-up, and only there", async () => {
   assert.equal("fields" in requests[1].body, false);
 
   requests.length = 0;
-  await signUp(transport, given({ email: "b@example.com" }));
-  assert.equal("fields" in requests[0].body, false);
+  for (const [i, none] of [undefined, {}, { team: undefined }].entries()) await signUp(transport, given({ email: `${i}@example.com`, fields: none }));
+  for (const { body } of requests) assert.equal("fields" in body, false);
 });
 
 test("fetchTransport sends fields as JSON, under any name", async () => {
@@ -73,11 +73,11 @@ test("a value that cannot be sent as it is, is refused before a request, by its 
 });
 
 test("no error shows a value, also when the answer repeats the request", async () => {
-  for (const [name, value] of Object.entries({ team: MARKER, email: 'a "b"/\u00e9&MARKER' })) {
+  for (const [name, value] of Object.entries({ team: MARKER, email: 'a "b"/\u00e9&MARKER', half: "\ud800MARKER" })) {
     const said = String(value);
     const ascii = JSON.stringify(said).slice(1, -1).replace(/[^\x00-\x7f]|&/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`).replaceAll("/", "\\/");
     const errors = [
-      ...[said, said.toLowerCase(), ascii, encodeURIComponent(said), new URLSearchParams([["", said]]).toString().slice(1)].map((text) => ({ code: "invalid_input", message: `read ${text}: no` })),
+      ...[said, said.toLowerCase(), ascii, encodeURIComponent(said.toWellFormed()), encodeURIComponent(ascii), `%ff${encodeURIComponent(said.toWellFormed())}`, `\\${ascii}`, new URLSearchParams([["", said]]).toString().slice(1)].map((text) => ({ code: "invalid_input", message: `read ${text}: no` })),
       { code: "invalid_input", message: "m", details: { [`fields.${name}`]: `not ${said}` } },
       { code: said, message: "m" },
       { code: `it was ${said}`, message: "m" },
@@ -99,15 +99,25 @@ test("no error shows a value, also when the answer repeats the request", async (
   assertClean(await rejection(signUp(down, given({ fields: { team: MARKER } }))), MARKER);
 });
 
-test("the shared messages that repeat a value of a registration", async (t) => {
-  // The cases that the tests of the SDKs read too.
-  const repeats = JSON.parse(readFileSync(new URL("../../../testdata/cases.json", import.meta.url), "utf8")).fields?.repeats;
-  assert.ok(Array.isArray(repeats) && repeats.length > 0, "the section is there");
-  for (const { name, fields, text } of repeats) {
+/** The cases that the tests of the SDKs read too. */
+const SHARED = JSON.parse(readFileSync(new URL("../../../testdata/cases.json", import.meta.url), "utf8")).fields;
+
+test("the shared cases of fields are there", () => {
+  for (const section of ["repeats", "bodies"]) assert.ok(Array.isArray(SHARED?.[section]) && SHARED[section].length > 0, section);
+});
+
+test("the shared messages that repeat a value", async (t) => {
+  const HIDDEN = "The message of this error repeats a value of the request and is not shown.";
+  const calls = [
+    ...(SHARED?.repeats ?? []).map(({ fields, ...one }) => ({ ...one, call: (transport) => signUp(transport, given({ fields })) })),
+    // signUp sends `fields` in this spelling only, but a transport can be called with any body.
+    ...(SHARED?.bodies ?? []).map(({ body, ...one }) => ({ ...one, call: (transport) => transport("register/start", body) })),
+  ];
+  for (const { name, text, call } of calls) {
     await t.test(name, async () => {
       const answer = async () => new Response(JSON.stringify({ error: { code: "invalid_input", message: text } }), { status: 400 });
-      const error = await rejection(signUp(fetchTransport({ baseUrl: "https://chabi.test", clientId: "c", fetch: answer }), given({ fields })));
-      assert.deepEqual([error.code, error.message], ["invalid_input", "The message of this error repeats a value of the request and is not shown."]);
+      const error = await rejection(call(fetchTransport({ baseUrl: "https://chabi.test", clientId: "c", fetch: answer })));
+      assert.deepEqual([error.code, error.message], ["invalid_input", HIDDEN]);
     });
   }
 });

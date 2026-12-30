@@ -9,14 +9,16 @@
  */
 export type UserFields = Record<string, string | number | boolean>;
 
-/** Values to set. A whole number must be a safe integer (Number.isSafeInteger). What is left out, or undefined, is not sent. */
-export type UserFieldsInput = Record<string, string | number | boolean | undefined>;
+/**
+ * Values to set. A whole number must be a safe integer (Number.isSafeInteger). What is undefined
+ * is left out. `null` clears a field in an update, and is the same as no value in a registration.
+ */
+export type UserFieldsInput = Record<string, string | number | boolean | null | undefined>;
 
 /** What is left out, or undefined, keeps its value. */
 export interface ProfileUpdate {
   name?: string;
-  /** Values to set. `null` clears one. */
-  fields?: Record<string, string | number | boolean | null | undefined>;
+  fields?: UserFieldsInput;
 }
 
 /** A field that users fill in when they sign up. */

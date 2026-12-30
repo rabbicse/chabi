@@ -40,11 +40,12 @@ function isFaithful(value: unknown): boolean {
 }
 
 /**
- * A copy of what the application gave, to be sent; what is undefined is left out. It refuses
+ * A copy of what the application gave, to be sent, without what is undefined; undefined when
+ * nothing is left, as a Chabi from before user fields refuses a member `fields`. It refuses
  * only what would not arrive as it is, and leaves every other rule to Chabi. The errors name
  * the field and never show the value.
  */
-export function writeFields(given: unknown): Record<string, unknown> {
+export function writeFields(given: unknown): Record<string, unknown> | undefined {
   if (!isPlain(given)) throw new TypeError("fields must be a plain object: the values by the names of the fields");
   const fields = Object.create(null) as Record<string, unknown>;
   for (const [name, value] of Object.entries(given)) {
@@ -56,5 +57,5 @@ export function writeFields(given: unknown): Record<string, unknown> {
     }
     fields[name] = value;
   }
-  return fields;
+  return Object.keys(fields).length === 0 ? undefined : fields;
 }

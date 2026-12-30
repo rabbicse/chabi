@@ -19,11 +19,12 @@ function isFaithful(value: unknown): value is string | number | boolean | null {
 }
 
 /**
- * A copy of the values, to be sent. It refuses only what would not arrive as it is, and
+ * A copy of the values, to be sent; undefined when there are none, as a Chabi from before user
+ * fields refuses a member `fields`. It refuses only what would not arrive as it is, and
  * leaves every other rule to Chabi. The errors name the field and never show the value.
  * The rule is that of `@chabi/sdk`.
  */
-export function writeFields(given: unknown): UserFieldValues {
+export function writeFields(given: unknown): UserFieldValues | undefined {
   if (!isPlain(given)) {
     throw new ChabiOpaqueError(400, "invalid_input", "fields must be a plain object: the values by the names of the fields.");
   }
@@ -38,44 +39,56 @@ export function writeFields(given: unknown): UserFieldValues {
     }
     fields[name] = value;
   }
-  return fields;
+  return Object.keys(fields).length === 0 ? undefined : fields;
 }
 
-const ESCAPES: Readonly<Record<string, string>> = { b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
+/**
+ * The values of user fields in a body, as text. Chabi matches the names of members without
+ * regard to case, so a caller of a transport can spell `fields` in another way too.
+ */
+export function valuesIn(body: Readonly<Record<string, unknown>>): string[] {
+  const left = Object.entries(body).flatMap(([name, value]) => (name.toUpperCase() === "FIELDS" ? [value] : []));
+  const found: string[] = [];
+  // Not a function that calls itself: a body can be nested deeply.
+  while (left.length > 0) {
+    const value = left.pop();
+    if (typeof value === "object" && value !== null) for (const member of Object.values(value)) left.push(member);
+    else if (value !== undefined && value !== null && value !== "") found.push(String(value));
+  }
+  return found;
+}
 
-function unescaped(text: string): string {
-  return text.replace(/\\(?:u([0-9A-Fa-f]{4})|(.))/g, (_, code: string | undefined, one: string) =>
-    code === undefined ? (ESCAPES[one] ?? one) : String.fromCharCode(parseInt(code, 16)),
+// The search is that of @chabi/sdk (src/secrets.ts there): keep the two the same.
+
+/** Percent-decoded. What is no escape stays as it is, and what is not UTF-8 becomes U+FFFD. */
+function decoded(text: string): string {
+  return text.replace(/(?:%[0-9A-Fa-f]{2})+/g, (escapes) =>
+    new TextDecoder("utf-8", { ignoreBOM: true }).decode(Uint8Array.from(escapes.slice(1).split("%"), (code) => parseInt(code, 16))),
   );
-}
-
-function percentDecoded(text: string): string {
-  return text.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
-    try {
-      return decodeURIComponent(run);
-    } catch {
-      return run;
-    }
-  });
 }
 
 /**
  * Whether a text has one of the values in it, whole: as it is, or escaped for JSON or a URL,
  * in any letter case. What answers may be a proxy that repeats the request.
  */
-export function repeatsValue(text: string, fields: unknown): boolean {
-  if (typeof fields !== "object" || fields === null) return false;
-  const said = [text, unescaped(text), percentDecoded(text), percentDecoded(text.replaceAll("+", " "))].map((one) => one.toLowerCase());
-  return Object.values(fields).some((value) => {
-    if (value === null || value === "") return false;
-    const secret = String(value).toLowerCase();
-    return said.some((one) => one.includes(secret));
-  });
+export function repeatsValue(text: string, values: readonly string[]): boolean {
+  const said = [text, decoded(text), decoded(text.replaceAll("+", " "))];
+  const texts = [...new Set([...said, ...said.map((one) => one.toLowerCase())])];
+  return values.some((value) => spellings(value).some((one) => texts.some((t) => t.includes(one) || t.includes(one.toLowerCase()))));
 }
 
-/** Whether the code of an error can be shown: it has the form of one, and is not a value or, from 16 characters on, has none in it. */
-export function isCode(code: string, fields: unknown): boolean {
-  if (typeof fields !== "object" || fields === null) return true;
-  const values = Object.values(fields).map(String);
-  return /^[0-9A-Za-z_.-]{1,64}$/.test(code) && !values.some((value) => value === code || (value.length >= 16 && code.toLowerCase().includes(value.toLowerCase())));
+/** A value as it is, and as programs write it inside a JSON string: in ASCII only or not, with "<", ">" and "&" escaped or not, and with "/" as "\/" or not. */
+function spellings(value: string): string[] {
+  const unicode = (c: string): string => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`;
+  const plain = JSON.stringify(value).slice(1, -1);
+  const json = [plain, plain.replace(/[^\x00-\x7f]/g, unicode)].flatMap((one) => [one, one.replace(/[<>&]/g, unicode)]);
+  // Half of a surrogate pair cannot be encoded, and is replaced on the way.
+  return [...new Set([value, value.replace(/\p{Cs}/gu, "\ufffd"), ...json, ...json.map((one) => one.replaceAll("/", "\\/"))])];
+}
+
+/** Whether the code of an error can be shown: it has the form of one, and is not a value or, from 16 bytes on, has none in it. */
+export function isCode(code: string, values: readonly string[]): boolean {
+  if (values.length === 0) return true;
+  const long = values.filter((value) => new TextEncoder().encode(value).byteLength >= 16);
+  return /^[0-9A-Za-z_.-]{1,64}$/.test(code) && !values.includes(code) && !repeatsValue(code, long);
 }

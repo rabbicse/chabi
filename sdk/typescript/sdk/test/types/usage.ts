@@ -106,8 +106,9 @@ export async function userFields(accessToken: string): Promise<UserFields> {
   const values: UserFieldsInput = {};
   for (const { name, type, options } of form) values[name] = type === "boolean" ? true : options[0];
   const user: User = await client.register({ email: "x", password: "x", fields: values });
-  await confidential.register({ email: "x", password: "x", fields: { ...user.fields, badge: 7 } });
+  await confidential.register({ email: "x", password: "x", fields: { ...user.fields, badge: 7, team: null } });
   const update: ProfileUpdate = { name: "x", fields: { team: null, badge: 7, remote: false } };
+  update.fields = values;
   const profile: Profile = await client.updateProfile(accessToken, update);
   await confidential.updateProfile(accessToken, { fields: { team: null } }, { forwarded: { ip: "203.0.113.7" } });
   const team: string | number | boolean | undefined = claims.fields["team"];

@@ -292,6 +292,8 @@ export function changeBadge(accessToken: string, badge: number): Promise<Profile
   `TypeError` before anything is sent, and the error names the field and not the value. Every other
   rule is Chabi's: `validation_failed`, with `fields.<name>` in `error.details`.
 - **`null` clears a field, `undefined` leaves it as it is.** In `register` both mean no value.
+- **Results show the values when they are printed.** `console.log` or `JSON.stringify` of a user, a
+  profile, tokens or claims has them in `fields` and in `raw`: log the ID of the user instead.
 - **`fields` has no prototype**, because a field may be called `constructor`. `fields.constructor`
   is the field's value or `undefined`, but `fields.hasOwnProperty` does not exist: use
   `Object.hasOwn(fields, name)`. Where a framework takes only ordinary objects, pass a copy,
@@ -517,7 +519,8 @@ the error.
 
 **An error hides what it would repeat of your request.** An answer can come from a proxy or a debugging
 server that repeats the request. When its message or its request ID has one of the values below in it,
-the message is replaced by one that says so, and `requestId` is left out. The path of the call is left out of
+the message is replaced by one that says so, and `requestId` is left out (a value of the body under 16 bytes hides
+the ID only when it is all of it). The path of the call is left out of
 an error when it has a value of 16 bytes or more in it, or a shorter one as a whole segment.
 
 - **Which values count:** the credentials in `Authorization` (the token, or the application's

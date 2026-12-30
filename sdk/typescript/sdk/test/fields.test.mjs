@@ -80,7 +80,7 @@ test("without fields nothing is sent, and an answer without them gives an empty 
     for (const fields of [undefined, {}, { team: undefined }]) {
       await client.register({ ...account({ fields }), email: `${Math.random()}@example.com` });
       const { body } = chabi.requests.at(-1);
-      assert.equal(JSON.stringify(body.fields), fields === undefined ? undefined : "{}");
+      assert.equal("fields" in body, false);
     }
     for (const fields of [undefined, null, {}]) {
       const { user, tokens } = await signIn(chabi, client, fields);
@@ -116,6 +116,8 @@ test("updateProfile changes what is given, and null clears a field", () =>
     const renamed = await client.updateProfile(accessToken, { name: "Ada", email: "x@example.com" });
     assert.deepEqual(chabi.requests.at(-1).body, { name: "Ada" });
     assert.deepEqual([renamed.name, renamed.fields], ["Ada", profile.fields]);
+    await client.updateProfile(accessToken, { name: "x", fields: { team: undefined } });
+    assert.deepEqual(chabi.requests.at(-1).body, { name: "x" });
     await client.updateProfile(accessToken, { name: "" });
     assert.deepEqual(chabi.requests.at(-1).body, { name: "" });
 
@@ -194,7 +196,7 @@ test("a name that objects inherit is a name like any other", () =>
 const SHARED = JSON.parse(readFileSync(new URL("../../../testdata/cases.json", import.meta.url), "utf8")).fields;
 
 test("the shared cases of fields are there", () => {
-  for (const section of ["malformed", "repeats"]) assert.ok(Array.isArray(SHARED?.[section]) && SHARED[section].length > 0, section);
+  for (const section of ["malformed", "repeats", "bodies", "request_ids"]) assert.ok(Array.isArray(SHARED?.[section]) && SHARED[section].length > 0, section);
 });
 
 /** Numbers that JSON.parse has rounded: each has a neighbour that it also reads as this one. The shared cases have none so close to the limit. */
@@ -257,6 +259,32 @@ test("the shared messages that repeat a value of a registration", async (t) => {
       for (const client of over(async () => new Response(JSON.stringify({ error: { code: "invalid_input", message: text } }), { status: 400 }))) {
         const error = await rejection(client.register(account({ fields })));
         assert.deepEqual([error.code, error.message], ["invalid_input", "status 400; the message repeats a secret of the request and is not shown"]);
+      }
+    });
+  }
+});
+
+test("the shared bodies whose member is spelled in another way", async (t) => {
+  for (const { name, body, text } of SHARED?.bodies ?? []) {
+    await t.test(name, async () => {
+      for (const client of over(async () => new Response(JSON.stringify({ error: { code: "invalid_input", message: text } }), { status: 400 }))) {
+        for (const bearer of [undefined, "a.b.c"]) {
+          const error = await rejection(client.request("PATCH", "/x", { bearer, body }));
+          assert.deepEqual([error.code, error.message], ["invalid_input", "status 400; the message repeats a secret of the request and is not shown"]);
+        }
+      }
+    });
+  }
+});
+
+test("the shared request IDs", async (t) => {
+  for (const { name, fields, request_id: id, shown } of SHARED?.request_ids ?? []) {
+    await t.test(name, async () => {
+      const error = { code: "invalid_input", message: "m" };
+      for (const [answer, headers] of [[{ error, meta: { request_id: id } }, {}], [{ error }, { "X-Request-ID": id }]]) {
+        for (const client of over(async () => new Response(JSON.stringify(answer), { status: 400, headers }))) {
+          assert.equal((await rejection(client.register(account({ fields })))).requestId, shown ? id : undefined);
+        }
       }
     });
   }

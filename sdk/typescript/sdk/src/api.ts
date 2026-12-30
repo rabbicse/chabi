@@ -263,6 +263,11 @@ function putFlag(body: Record<string, unknown>, member: string, value: unknown, 
   body[member] = value;
 }
 
+function putFields(body: Record<string, unknown>, given: unknown): void {
+  const fields = given === undefined ? undefined : writeFields(given);
+  if (fields !== undefined) body["fields"] = fields;
+}
+
 export function input(value: unknown): Record<string, unknown> {
   if (typeof value !== "object" || value === null) throw new TypeError("the call takes an object");
   return value as Record<string, unknown>;
@@ -348,7 +353,7 @@ export class AuthApi {
     const from = input(given);
     const body: Record<string, unknown> = { email: need(from["email"], "email"), password: need(from["password"], "password") };
     putText(body, "name", from["name"], "name");
-    if (from["fields"] !== undefined) body["fields"] = writeFields(from["fields"]);
+    putFields(body, from["fields"]);
     return toUser(await this.#post(REGISTER, body, extra));
   }
 
@@ -399,7 +404,7 @@ export class AuthApi {
     const from = input(given);
     const body: Record<string, unknown> = {};
     putText(body, "name", from["name"], "name");
-    if (from["fields"] !== undefined) body["fields"] = writeFields(from["fields"]);
+    putFields(body, from["fields"]);
     return toProfile(await this.#http.call(...UPDATE_PROFILE, { body, bearer, headers: extra?.headers }));
   }
 

@@ -100,8 +100,9 @@ export async function signUp(
   if (input.name !== undefined) {
     start.name = input.name;
   }
-  if (input.fields !== undefined) {
-    start.fields = writeFields(input.fields);
+  const fields = input.fields === undefined ? undefined : writeFields(input.fields);
+  if (fields !== undefined) {
+    start.fields = fields;
   }
   return register(t, { start: "register/start", finish: "register/finish" }, input.password, start, {});
 }
