@@ -842,10 +842,12 @@ func TestMongoInvitationPurgeUnreadable(t *testing.T) {
 		must(t, update(ctx, st.invitations, owned(inv.TenantID, inv.ID), set(eq("claim_token", security.NewID()),
 			eq("claim_until", now), eq("claimed_user_ids", bson.A{security.NewID()}))))
 	}
+	tenantID := 6 // each its own: two invitations of one tenant and address are one too many
 	damage := func(inv *domain.Invitation) {
 		t.Helper()
+		tenantID++
 		must(t, update(ctx, st.invitations, owned(inv.TenantID, inv.ID),
-			set(eq("tenant_id", 7), eq("claimed_user_ids", "damaged-value"))))
+			set(eq("tenant_id", tenantID), eq("claimed_user_ids", "damaged-value"))))
 	}
 	// The unreadable ones are first, so that the others come after them. One
 	// has a claim that has run out, and the other has none any more.
