@@ -140,6 +140,10 @@ var fileExists = func(path string) bool {
 // Load reads configuration from the environment and validates it.
 func Load() (*Config, error) { return load(os.Getenv) }
 
+// LoadFrom is Load with get in place of the environment, for a caller that
+// cannot change the environment, such as tests that run in parallel.
+func LoadFrom(get func(string) string) (*Config, error) { return load(get) }
+
 func load(get func(string) string) (*Config, error) {
 	l := &loader{get: get}
 	c := &Config{

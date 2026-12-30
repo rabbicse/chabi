@@ -37,7 +37,8 @@ func freeAddr(t *testing.T) string {
 // across REST, GraphQL and gRPC alike.
 func TestAllTransports(t *testing.T) {
 	grpcAddr := freeAddr(t)
-	in := start(t, t.TempDir(), map[string]string{"CHABI_GRPC_ADDR": grpcAddr, "CHABI_WEBHOOK_KEY": testWebhookKey},
+	in := start(t, t.TempDir(), map[string]string{"CHABI_GRPC_ADDR": grpcAddr, "CHABI_WEBHOOK_KEY": testWebhookKey,
+		"CHABI_WEBHOOK_WORKER": "false"}, // nothing is sent: the webhook below names a real host
 		graphqlapi.Extension(), grpcapi.Extension())
 	defer in.stop()
 

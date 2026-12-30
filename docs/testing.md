@@ -144,6 +144,18 @@ database and key directory.
   secret never comes back), the shape of `authorization_url` for Google, the refusals that
   come before any provider call, and `404` and `403 social_login_unavailable` without the key.
   The real binary's exchange with a provider is therefore exercised only in process.
+- **Webhooks (new, not independently reviewed).** Both tests are in `cmd/chabi`, run the real
+  server in process and send to a receiver on the loopback address. Only the address rule of the
+  sender is replaced.
+  - `TestServerWebhooks` (SQLite) registers an endpoint of a tenant and a server-wide one, checks
+    the signature of each request, and compares what arrives with the audit export. Then the
+    receiver answers `500`, and the delivery must stay pending.
+  - `TestWebhookInstancesShareDeliveries` runs two servers on one database, with
+    `CHABI_TEST_POSTGRES_DSN`, `CHABI_TEST_MYSQL_DSN` and `CHABI_TEST_MONGODB_DSN`, one subtest
+    each. In round one, 200 events must give 200 requests, some from each server. In round two one
+    server stops while it is sending, and the other must deliver the rest. That waits for a
+    one-minute lease to run out, so each subtest takes over a minute; they run at the same time.
+    The subtest `sqlite` needs no variable and does round one only.
 - **OPAQUE sign-in (experimental).** The end-to-end tests use the OPAQUE library's own
   client, set up with Chabi's suite. `TestOPAQUE` runs a server with `CHABI_OPAQUE_KEY` and
   `CHABI_MFA_KEY`, and signs up, signs in (once per `login_id`; the password route refuses

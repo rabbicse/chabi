@@ -278,7 +278,12 @@ func TestWebhookInstancesShareDeliveries(t *testing.T) {
 		{"mysql", mysqlDatabase, nil},
 		{"mongodb", mongoDatabase, []server.Extension{mongostore.Extension()}},
 	} {
-		t.Run(c.driver, func(t *testing.T) { checkInstancesShareDeliveries(t, c.driver, c.dsn(t), c.exts) })
+		t.Run(c.driver, func(t *testing.T) {
+			// Each has a database, a receiver and ports of its own. Together, they
+			// wait only once for the leases of round two.
+			t.Parallel()
+			checkInstancesShareDeliveries(t, c.driver, c.dsn(t), c.exts)
+		})
 	}
 }
 
@@ -290,7 +295,7 @@ func checkInstancesShareDeliveries(t *testing.T, driver, dsn string, exts []serv
 	senders := [2]*countingSender{{Sender: receiver.Sender()}, {Sender: receiver.Sender()}}
 	var running [2]*instance
 	for i, s := range senders {
-		running[i] = start(t, dir, env, append(slices.Clone(exts), server.Extension{Name: "test-webhooks", Webhooks: s})...)
+		running[i] = startParallel(t, dir, env, append(slices.Clone(exts), server.Extension{Name: "test-webhooks", Webhooks: s})...)
 	}
 	a, b := running[0], running[1]
 	stopA := func() {
@@ -396,7 +401,9 @@ func checkInstancesShareDeliveries(t *testing.T, driver, dsn string, exts []serv
 	signIn(first)
 	trail := signIns(first)
 	waitUntil(t, "the events of round one", 2*time.Minute, func() bool { return len(missing(trail)) == 0 })
-	time.Sleep(3 * time.Second) // a delivery made twice would show by now
+	// If both instances had taken one delivery, its second request would be here by
+	// now. One whose result was not recorded comes back only after its lease.
+	time.Sleep(3 * time.Second)
 	if _, deliveries := arrived(); len(deliveries) != first || len(receiver.Requests()) != first {
 		t.Errorf("%d requests for %d deliveries, want %d of each", len(receiver.Requests()), len(deliveries), first)
 	}
@@ -419,14 +426,31 @@ func checkInstancesShareDeliveries(t *testing.T, driver, dsn string, exts []serv
 	signIn(second)
 	waitUntil(t, "the first instance to be sending", 30*time.Second, func() bool { return senders[0].busy.Load() > 0 })
 	stopA()
+	// total counts the endpoint's deliveries in one state, or all with "".
+	total := func(state string) int {
+		t.Helper()
+		status, out := b.callRaw("GET", "/api/v1/tenants/"+tenant.ID+"/webhooks/"+hook.Webhook.ID+"/deliveries?limit=1&state="+state, testAdminKey, nil)
+		meta, _ := out["meta"].(map[string]any)
+		page, _ := meta["pagination"].(map[string]any)
+		n, ok := page["total"].(float64)
+		if status != http.StatusOK || !ok {
+			t.Fatalf("list the deliveries: status %d, total %v", status, page["total"])
+		}
+		return int(n)
+	}
+	if total("pending") == 0 {
+		t.Error("nothing was left to deliver when the first instance stopped")
+	}
 	close(stopped)
 	trail = signIns(first + second)
 	waitUntil(t, "the events of round two", 3*time.Minute, func() bool { return len(missing(trail)) == 0 })
-	waitUntil(t, "every delivery to be finished", 2*time.Minute, func() bool {
-		_, out := b.callRaw("GET", "/api/v1/tenants/"+tenant.ID+"/webhooks/"+hook.Webhook.ID+"/deliveries?state=pending", testAdminKey, nil)
-		list, _ := out["data"].([]any)
-		return len(list) == 0
-	})
+	// The receiver counts a request before it answers, so an event that the
+	// first instance was sending has arrived already. That another instance
+	// took it over shows only in its record.
+	waitUntil(t, "every delivery to be delivered", 2*time.Minute, func() bool { return total("delivered") == first+second })
+	if n := total(""); n != first+second {
+		t.Errorf("%d deliveries, want %d", n, first+second)
+	}
 }
 
 // mongoDatabase returns the DSN of a new database name on the server of

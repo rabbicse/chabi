@@ -73,7 +73,7 @@ has a health check. It serves REST and GraphQL on port 8080 and gRPC on port 909
 ```yaml
 livenessProbe:  { httpGet: { path: /livez,  port: 8080 } }
 readinessProbe: { httpGet: { path: /readyz, port: 8080 } }
-terminationGracePeriodSeconds: 30    # above CHABI_SHUTDOWN_TIMEOUT (20s)
+terminationGracePeriodSeconds: 60    # above CHABI_SHUTDOWN_TIMEOUT (20s); 30 is enough without webhooks
 ```
 
 Mount the signing keys from a Secret at `CHABI_KEYS_DIR`.
