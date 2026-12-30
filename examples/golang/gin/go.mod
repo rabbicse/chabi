@@ -4,8 +4,8 @@ go 1.27.0
 
 require (
 	github.com/gin-gonic/gin v1.12.0
-	github.com/rabbicse/chabi/src v0.0.0
-	github.com/rabbicse/chabi/src/adapters/gin v0.0.0
+	github.com/rabbicse/chabi/src v0.3.0
+	github.com/rabbicse/chabi/src/adapters/gin v0.3.0
 )
 
 require (

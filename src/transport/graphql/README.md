@@ -22,7 +22,7 @@ are compiled in or recorded in `go.sum`.
 In the binary's `go.mod`:
 
 ```
-require github.com/rabbicse/chabi/src/transport/graphql v0.0.0
+require github.com/rabbicse/chabi/src/transport/graphql v0.3.0
 
 replace github.com/rabbicse/chabi/src/transport/graphql => ../../transport/graphql
 ```

@@ -1168,7 +1168,7 @@ server-side secret.
 
 ## Verifying a release
 
-From the first release after 0.2.0, every archive, the `SHA256SUMS` file and the SPDX
+From 0.3.0 on, every archive, the `SHA256SUMS` file and the SPDX
 SBOM carry a signed build-provenance attestation, the archives also carry a signed
 SBOM attestation, and the container image is signed with cosign. All signatures are
 keyless: they are made with the release workflow's own GitHub identity and recorded
@@ -1179,7 +1179,7 @@ steal.
 # Binaries: was this archive built by Chabi's release workflow from this repository?
 gh attestation verify chabi_v0.3.0_linux_amd64.tar.gz --repo rabbicse/chabi
 
-# Container image
+# Container image (needs read access to it in the registry)
 gh attestation verify oci://ghcr.io/rabbicse/chabi:0.3.0 --repo rabbicse/chabi
 cosign verify ghcr.io/rabbicse/chabi:0.3.0 \
   --certificate-identity-regexp '^https://github.com/rabbicse/chabi/\.github/workflows/release\.yml@refs/tags/v' \

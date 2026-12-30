@@ -3,7 +3,7 @@ module github.com/rabbicse/chabi/src/cache/redis
 go 1.27.0
 
 require (
-	github.com/rabbicse/chabi/src v0.0.0
+	github.com/rabbicse/chabi/src v0.3.0
 	github.com/redis/go-redis/v9 v9.24.1
 )
 
