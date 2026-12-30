@@ -1,6 +1,8 @@
 // User fields: what the clients send, what they give back, and what they never show.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { sign as signBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { inspect } from "node:util";
 import { ChabiApiError, ChabiError, ChabiUnavailableError, Codes, TokenError } from "../dist/index.js";
 import { PublicClient } from "../dist/client.js";
@@ -188,25 +190,76 @@ test("a name that objects inherit is a name like any other", () =>
     assert.equal({}.toString === Object.prototype.toString && Object.prototype.constructor === Object, true);
   }));
 
-const WRONG = [MARKER, 7, true, [], [MARKER], { team: null }, { team: [MARKER] }, { team: { a: MARKER } }, { badge: 1.5 }, { badge: MOST + 1 }, { ok: 1, badge: -MOST - 1 }];
+/** The cases that the tests of the Go and the Python SDK read too. `malformed` has JSON texts, which go out as they are: JSON.parse would round some of the numbers first. */
+const SHARED = JSON.parse(readFileSync(new URL("../../../testdata/cases.json", import.meta.url), "utf8")).fields;
 
-test("an answer whose fields are not values is refused", async () => {
-  for (const fields of WRONG) {
-    const user = { id: "u-1", email: "ada@example.com", fields };
-    for (const client of answered(user)) {
-      for (const call of [() => client.register(account()), () => client.profile("a.b.c"), () => client.updateProfile("a.b.c", { name: "x" })]) {
+test("the shared cases of fields are there", () => {
+  for (const section of ["malformed", "repeats"]) assert.ok(Array.isArray(SHARED?.[section]) && SHARED[section].length > 0, section);
+});
+
+/** Numbers that JSON.parse has rounded: each has a neighbour that it also reads as this one. The shared cases have none so close to the limit. */
+const ROUNDED = ['{"badge":9007199254740993}', '{"ok":1,"badge":-9007199254740992}'];
+const MALFORMED = [...(SHARED?.malformed ?? []), ...ROUNDED];
+
+test("an answer whose fields are not values is refused", async (t) => {
+  for (const fields of MALFORMED) {
+    await t.test(fields, async () => {
+      const user = `{"id":"u-1","email":"ada@example.com","fields":${fields}}`;
+      const from = (data) => over(async () => new Response(`{"data":${data}}`));
+      const calls = from(user).flatMap((client) => [() => client.register(account()), () => client.profile("a.b.c"), () => client.updateProfile("a.b.c", { name: "x" })]);
+      calls.push(...from(`{"access_token":"a.b.c","expires_in":60,"user":${user}}`).map((client) => () => client.login(account())));
+      calls.push(() => from(`[${user}]`)[1].listGroupMembers(ADMIN_TOKEN, "t", "g"));
+      for (const call of calls) {
         const error = await rejection(call());
-        assert.ok(error instanceof ChabiUnavailableError, JSON.stringify(fields));
+        assert.ok(error instanceof ChabiUnavailableError, String(error));
         assert.equal(error.code, "invalid_response");
         assert.match(error.message, /: fields is missing or of the wrong type$/);
-        assertClean(error, MARKER, "9007199254740992");
+        assertClean(error, "MARKER", "9007199254740992");
       }
-    }
-    for (const client of answered({ access_token: "a.b.c", expires_in: 60, user })) assert.equal((await rejection(client.login(account()))).code, "invalid_response");
-    assert.equal((await rejection(answered([user])[1].listGroupMembers(ADMIN_TOKEN, "t", "g"))).code, "invalid_response");
+    });
   }
   const members = await answered([{ id: "u-1", email: "ada@example.com", fields: VALUES }, { id: "u-2", email: "x@example.com" }])[1].listGroupMembers(ADMIN_TOKEN, "t", "g");
   assert.deepEqual(members.map((member) => member.fields), [bare(VALUES), bare()]);
+});
+
+test("a token whose fields are not values is refused", async (t) => {
+  const chabi = await startFakeChabi();
+  try {
+    const verifier = createVerifier({ issuer: chabi.issuer, audience: chabi.clientId, now: () => Date.now() + 1000 });
+    /** A token of the fake with `fields` in its payload as this text, signed again. */
+    const withFields = async (fields, claims) => {
+      const [header, payload] = (await chabi.signAccessToken(claims)).split(".");
+      const text = Buffer.from(payload, "base64url").toString().replace(/\}$/, () => `,"fields":${fields}}`);
+      const input = `${header}.${Buffer.from(text).toString("base64url")}`;
+      return `${input}.${signBytes("sha256", Buffer.from(input), chabi.keys[0].privateKey).toString("base64url")}`;
+    };
+    // The control: what is refused below is the fields, and not the way the token was made.
+    assert.deepEqual((await verifier.verify(await withFields('{"badge":7}'))).fields, bare({ badge: 7 }));
+    for (const fields of MALFORMED) {
+      await t.test(fields, async () => {
+        // An expired one is not worth a refresh either.
+        for (const claims of [{}, { exp: Math.floor(Date.now() / 1000) - 60 }]) {
+          const error = await rejection(verifier.verify(await withFields(fields, claims)));
+          assert.ok(error instanceof TokenError, String(error));
+          assert.deepEqual([error.code, error.reason], ["invalid_token", "claims"]);
+          assertClean(error, "MARKER", "9007199254740992");
+        }
+      });
+    }
+  } finally {
+    await chabi.close();
+  }
+});
+
+test("the shared messages that repeat a value of a registration", async (t) => {
+  for (const { name, fields, text } of SHARED?.repeats ?? []) {
+    await t.test(name, async () => {
+      for (const client of over(async () => new Response(JSON.stringify({ error: { code: "invalid_input", message: text } }), { status: 400 }))) {
+        const error = await rejection(client.register(account({ fields })));
+        assert.deepEqual([error.code, error.message], ["invalid_input", "status 400; the message repeats a secret of the request and is not shown"]);
+      }
+    });
+  }
 });
 
 test("signUpFields gives what a form needs", () =>
@@ -248,8 +301,7 @@ test("an answer about sign-up fields has to be one", async () => {
 });
 
 test("no error shows a value, also when the answer repeats the request", async () => {
-  // These names are those of members that an error may show elsewhere in a request.
-  const cases = { team: MARKER, name: MARKER, email: MARKER, description: MARKER, scope: MARKER, limit: 493817, badge: MOST, remote: true, newsletter: false };
+  const cases = { team: MARKER, badge: MOST, remote: true };
   for (const [name, value] of Object.entries(cases)) {
     const said = String(value);
     const answers = [
@@ -314,15 +366,6 @@ test("a token gives its fields, and one without them an empty object", async () 
     }
     assert.equal(JSON.stringify((await verify(JSON.parse(INHERITED))).fields), INHERITED);
 
-    for (const fields of WRONG) {
-      const error = await rejection(verify(fields));
-      assert.ok(error instanceof TokenError, `${JSON.stringify(fields)}: ${error}`);
-      assert.deepEqual([error.code, error.reason], ["invalid_token", "claims"]);
-      assertClean(error, MARKER, "9007199254740992");
-      // An expired one is not worth a refresh either.
-      const expired = await rejection(verifier.verify(await chabi.signAccessToken({ fields, exp: Math.floor(Date.now() / 1000) - 60 })));
-      assert.deepEqual([expired.code, expired.reason], ["invalid_token", "claims"]);
-    }
   } finally {
     await chabi.close();
   }

@@ -1,6 +1,7 @@
 // User fields at sign-up: what goes to the server, and what is never shown.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { inspect } from "node:util";
 import { signUp, fetchTransport, ChabiOpaqueError } from "../dist/index.js";
 import { fakeChabi } from "./fake-chabi.mjs";
@@ -72,7 +73,7 @@ test("a value that cannot be sent as it is, is refused before a request, by its 
 });
 
 test("no error shows a value, also when the answer repeats the request", async () => {
-  for (const [name, value] of Object.entries({ team: MARKER, email: 'a "b"/\u00e9&MARKER', badge: MOST, remote: true })) {
+  for (const [name, value] of Object.entries({ team: MARKER, email: 'a "b"/\u00e9&MARKER' })) {
     const said = String(value);
     const ascii = JSON.stringify(said).slice(1, -1).replace(/[^\x00-\x7f]|&/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`).replaceAll("/", "\\/");
     const errors = [
@@ -96,4 +97,17 @@ test("no error shows a value, also when the answer repeats the request", async (
   assert.deepEqual([got.code, got.message, got.details["fields.team"]], ["validation_failed", "request validation failed", "is required"]);
   const down = fetchTransport({ baseUrl: "https://chabi.test", clientId: "c", fetch: async (_url, init) => { throw new TypeError(`cannot send ${init.body}`); } });
   assertClean(await rejection(signUp(down, given({ fields: { team: MARKER } }))), MARKER);
+});
+
+test("the shared messages that repeat a value of a registration", async (t) => {
+  // The cases that the tests of the SDKs read too.
+  const repeats = JSON.parse(readFileSync(new URL("../../../testdata/cases.json", import.meta.url), "utf8")).fields?.repeats;
+  assert.ok(Array.isArray(repeats) && repeats.length > 0, "the section is there");
+  for (const { name, fields, text } of repeats) {
+    await t.test(name, async () => {
+      const answer = async () => new Response(JSON.stringify({ error: { code: "invalid_input", message: text } }), { status: 400 });
+      const error = await rejection(signUp(fetchTransport({ baseUrl: "https://chabi.test", clientId: "c", fetch: answer }), given({ fields })));
+      assert.deepEqual([error.code, error.message], ["invalid_input", "The message of this error repeats a value of the request and is not shown."]);
+    });
+  }
 });
