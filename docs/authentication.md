@@ -1953,6 +1953,15 @@ t=3, m=65536 KiB and p=4. Binary fields are base64url without padding.
 
 - **A sign-in has 2 minutes between its two requests, and a registration 5.** Each
   `login_id` works once, whether or not the proof was right.
+- **The `registration_id` of a sign-up works once,** whether the address was new or taken. It is
+  used up when the finish passes the checks of the request itself (sign-up is open, the
+  `registration_id` and the `record` are valid). Every later finish answers `400 invalid_input`.
+  If a finish fails after that, with a `5xx` or `409 conflict`, or its answer is lost, start the
+  sign-up again.
+- **The user in the answer to a sign-up has the same `updated_at` as `created_at`,** also when the
+  stored user has a later one. With required email verification, a later one would show that the
+  address was new. The `etag` in the GraphQL and gRPC answers is that of the user in the answer,
+  so read the user before you send an `If-Match`.
 - **Each start counts as a failed attempt until the proof is right,** because the answer
   to it lets the client check one password guess. A right proof resets the count, even
   when the sign-in is then refused (`account_disabled`, `email_not_verified`). A locked

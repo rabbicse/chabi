@@ -693,6 +693,11 @@ protections are:
 - **A sign-in works once,** only for the application that started it, and only for 2
   minutes. A wrong proof, and a sign-in that is unknown, used, expired or another
   application's, all answer `invalid_credentials`.
+- **A sign-up finishes once,** whether its address was new or taken: the second finish answers
+  `invalid_input` for both. The database lets one of several finishes at once through. With
+  `CHABI_REQUIRE_EMAIL_VERIFICATION=true`, the first finish has the same answer for both too:
+  only the random user ID and the times differ, and `updated_at` is always `created_at`. This
+  is about the answers, not about how long they take.
 - **Each registration gives the user a new record,** and a registration can give its
   record to one user only. Setting a password another way ends the record.
 - **MFA follows the proof** exactly as it follows a password.

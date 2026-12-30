@@ -106,6 +106,23 @@ breaking changes; they are marked **Breaking**.
     looking for work fails, with an error in the log, while a tenant with a long backlog has a
     delivery on its way. Sending then slows down for every tenant, that one included.
 
+- **An OPAQUE sign-up no longer shows whether an address has an account in what its finish
+  answers.** This concerns only servers with OPAQUE sign-in on (`CHABI_OPAQUE_KEY`; experimental,
+  off by default, not independently reviewed) and `CHABI_REQUIRE_EMAIL_VERIFICATION=true`, also on
+  0.3.0. The finish is meant to answer the same for a new address and a taken one, but someone who
+  could sign up there could tell them apart in two ways: for a new address, `updated_at` was later
+  than `created_at`, and only for a new address was a second finish with the same
+  `registration_id` refused. For a taken one, each further finish also sent another email. Now, over
+  REST, GraphQL and gRPC:
+  - `updated_at` in the answer is always `created_at`. The stored user keeps its real time, so read
+    the user before you send an `If-Match`: the `etag` in the GraphQL and gRPC answers to the
+    sign-up no longer matches the stored user.
+  - **The `registration_id` of a sign-up works once,** also without required verification. A second
+    finish answers `invalid_input`, also where it answered `email_taken` before, and after the user
+    was deleted. If a finish fails with a `5xx` or `409 conflict`, start the sign-up again.
+  - There is no new migration: a used `registration_id` is kept, as a hash, in the table of used DPoP
+    proofs. During a rolling upgrade, instances on the old version still answer as before.
+
 ## [0.3.0] - 2026-12-30
 
 ### Added
