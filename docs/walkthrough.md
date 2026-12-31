@@ -74,7 +74,7 @@ that it is ready:
 curl http://localhost:8080/readyz
 ```
 ```json
-{"database":"up","status":"ok","version":"v0.3.0"}
+{"database":"up","status":"ok","version":"v0.4.0"}
 ```
 
 The rest of the guide uses this variable:

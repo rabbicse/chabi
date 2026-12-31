@@ -103,16 +103,16 @@ published module, plus a plain `vX.Y.Z` tag for the release itself:
 
 | What | Tag |
 |---|---|
-| Release (binaries, image, notes) | `v0.3.0` |
-| Core (`github.com/rabbicse/chabi/src`) | `src/v0.3.0` |
-| Server binary | `src/cmd/chabi/v0.3.0` |
-| Redis | `src/cache/redis/v0.3.0` |
-| MongoDB store | `src/store/mongodb/v0.3.0` |
-| OPAQUE sign-in (experimental) | `src/opaque/v0.3.0` |
-| WebAuthn verifier | `src/webauthn/v0.3.0` |
-| Gin adapter | `src/adapters/gin/v0.3.0` |
-| GraphQL transport | `src/transport/graphql/v0.3.0` |
-| gRPC transport | `src/transport/grpc/v0.3.0` |
+| Release (binaries, image, notes) | `v0.4.0` |
+| Core (`github.com/rabbicse/chabi/src`) | `src/v0.4.0` |
+| Server binary | `src/cmd/chabi/v0.4.0` |
+| Redis | `src/cache/redis/v0.4.0` |
+| MongoDB store | `src/store/mongodb/v0.4.0` |
+| OPAQUE sign-in (experimental) | `src/opaque/v0.4.0` |
+| WebAuthn verifier | `src/webauthn/v0.4.0` |
+| Gin adapter | `src/adapters/gin/v0.4.0` |
+| GraphQL transport | `src/transport/graphql/v0.4.0` |
+| gRPC transport | `src/transport/grpc/v0.4.0` |
 
 The tenth module, `src/tests`, holds the smoke command and the end-to-end tests. It is not
 published or tagged, so it has no tag in the table and no `go get` path. Releases up to

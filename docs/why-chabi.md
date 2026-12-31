@@ -232,10 +232,9 @@ Chabi has **not had an independent security audit**, and its API may change befo
 Before 1.0, minor versions may contain breaking changes; the [changelog](../CHANGELOG.md)
 marks them.
 
-- **Releases:** the latest release is 0.3.0 (2026-12-30), a pre-release and the first under
-  the name CHABI. Releases up to 0.2.0 were published under the old name Keyora. Much of what
-  this page describes, including MFA, MySQL, MongoDB and Redis, is new in 0.3.0 and listed
-  under `[0.3.0]` in the changelog.
+- **Releases:** the latest release is 0.4.0 (2027-01-01), a pre-release. It adds invitations, user
+  fields, groups and closed sign-up. Releases up to 0.2.0 were published under the old name Keyora.
+  The [changelog](../CHANGELOG.md) lists what is new in each release.
 - **Implemented and tested:** registration, sign-in and sign-out, profile and password
   management, email verification and password reset, MFA with an authenticator app (TOTP)
   and recovery codes, known devices, access tokens and rotating refresh tokens, sessions

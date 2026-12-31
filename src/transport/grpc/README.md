@@ -30,7 +30,7 @@ required directly as well, for the `ErrorInfo` error detail; gRPC depends on it 
 In the binary's `go.mod`:
 
 ```
-require github.com/rabbicse/chabi/src/transport/grpc v0.3.0
+require github.com/rabbicse/chabi/src/transport/grpc v0.4.0
 
 replace github.com/rabbicse/chabi/src/transport/grpc => ../../transport/grpc
 ```

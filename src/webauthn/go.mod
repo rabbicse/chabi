@@ -5,7 +5,7 @@ go 1.27.0
 require (
 	github.com/fxamacker/cbor/v2 v2.10.0
 	github.com/go-webauthn/webauthn v0.18.2
-	github.com/rabbicse/chabi/src v0.3.0
+	github.com/rabbicse/chabi/src v0.4.0
 )
 
 require (

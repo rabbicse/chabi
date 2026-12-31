@@ -58,9 +58,9 @@ WantedBy=multi-user.target
 ### Container
 
 ```sh
-docker build -t chabi:0.3.0 --build-arg VERSION=0.3.0 src
+docker build -t chabi:0.4.0 --build-arg VERSION=0.4.0 src
 docker run -d --name chabi -p 8080:8080 -p 9090:9090 -v chabi-data:/data \
-  -e CHABI_ADMIN_KEY="$CHABI_ADMIN_KEY" -e CHABI_ISSUER=https://id.example.com chabi:0.3.0
+  -e CHABI_ADMIN_KEY="$CHABI_ADMIN_KEY" -e CHABI_ISSUER=https://id.example.com chabi:0.4.0
 ```
 
 The image is distroless, runs as a non-root user, keeps all state under `/data`, and
@@ -658,7 +658,7 @@ instances on the other version.
 upgrade, an event that an instance on the older version writes is in the audit trail but gives
 no webhook, so register endpoints once every instance runs the new version.
 
-**On MySQL, versions after 0.3.0 need the new webhook index before they send webhooks.** The query
+**On MySQL, 0.4.0 and later need the new webhook index before they send webhooks.** The query
 names the index that migration `0020_webhook_claims` adds. Without it, looking for work fails, with an
 error in the log, while a tenant with a long backlog has a delivery on its way, and sending slows down
 for every tenant. With `CHABI_AUTO_MIGRATE=false`, run `chabi migrate` first. The

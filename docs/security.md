@@ -1312,11 +1312,11 @@ steal.
 
 ```sh
 # Binaries: was this archive built by Chabi's release workflow from this repository?
-gh attestation verify chabi_v0.3.0_linux_amd64.tar.gz --repo rabbicse/chabi
+gh attestation verify chabi_v0.4.0_linux_amd64.tar.gz --repo rabbicse/chabi
 
-# Container image (needs read access to it in the registry)
-gh attestation verify oci://ghcr.io/rabbicse/chabi:0.3.0 --repo rabbicse/chabi
-cosign verify ghcr.io/rabbicse/chabi:0.3.0 \
+# Container image
+gh attestation verify oci://ghcr.io/rabbicse/chabi:0.4.0 --repo rabbicse/chabi
+cosign verify ghcr.io/rabbicse/chabi:0.4.0 \
   --certificate-identity-regexp '^https://github.com/rabbicse/chabi/\.github/workflows/release\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```

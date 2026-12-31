@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "chabi-sdk"
-version = "0.3.0"
+version = "0.4.0"
 description = "Client and resource-server SDK for Chabi. New, not independently reviewed, not published yet."
 requires-python = ">=3.10"
 license = "GPL-3.0-only"

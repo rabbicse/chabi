@@ -303,7 +303,7 @@ host, even if that host's gRPC uses TLS. An example with placeholder values:
 
 ```sh
 export SMOKE_URL=https://id.example.com SMOKE_GRPC_ADDR=id.example.com:443
-export SMOKE_VERSION=v0.3.0 SMOKE_ISSUER=https://id.example.com
+export SMOKE_VERSION=v0.4.0 SMOKE_ISSUER=https://id.example.com
 make -C src smoke
 ```
 

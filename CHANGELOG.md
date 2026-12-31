@@ -8,6 +8,24 @@ breaking changes; they are marked **Breaking**.
 
 ## [Unreleased]
 
+## [0.4.0] - 2027-01-01
+
+This release adds invitations, user fields, groups and closed sign-up, and fixes faults in GraphQL,
+webhooks and OPAQUE sign-up. Chabi is still a pre-release and has had no independent security audit.
+
+**Upgrading from 0.3.0, in short.** The entries below have the details.
+
+1. **Back up the database.** There are five new migrations on PostgreSQL, SQLite and MySQL, and new
+   indexes on MongoDB.
+2. **With `CHABI_AUTO_MIGRATE=false`, run `chabi migrate` before you start this version,** also if you use
+   none of the new features. Without it, sign-in fails on a SQL database, and Chabi does not start on MongoDB.
+3. **Update every instance before you use** groups, user fields, invitations or closed sign-up. An
+   instance on 0.3.0 does not know them.
+4. **Read resources again before you send an `If-Match`:** the entity tags of users, applications and
+   tenants change once.
+5. **With Redis,** a change to an application or a tenant can take up to `CHABI_CACHE_TTL` to reach
+   instances on the other version during a rolling upgrade.
+
 ### Added
 
 - **Invitations. New, not independently reviewed.** A tenant administrator invites a person by email
@@ -1311,7 +1329,8 @@ code. See [docs/assessment.md](docs/assessment.md) for what was kept and replace
 - The server no longer depends on Gin or any JWT library; the core module has no
   third-party dependencies.
 
-[Unreleased]: https://github.com/rabbicse/chabi/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/rabbicse/chabi/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/rabbicse/chabi/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/rabbicse/chabi/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/rabbicse/chabi/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/rabbicse/chabi/releases/tag/v0.1.0
