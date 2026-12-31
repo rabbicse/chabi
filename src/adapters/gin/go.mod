@@ -4,7 +4,7 @@ go 1.27.0
 
 require (
 	github.com/gin-gonic/gin v1.12.0
-	github.com/rabbicse/chabi/src v0.3.0
+	github.com/rabbicse/chabi/src v0.4.0
 )
 
 require (

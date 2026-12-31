@@ -5,13 +5,13 @@ go 1.27.0
 require (
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/jackc/pgx/v5 v5.13.0
-	github.com/rabbicse/chabi/src v0.3.0
-	github.com/rabbicse/chabi/src/cache/redis v0.3.0
-	github.com/rabbicse/chabi/src/opaque v0.3.0
-	github.com/rabbicse/chabi/src/store/mongodb v0.3.0
-	github.com/rabbicse/chabi/src/transport/graphql v0.3.0
-	github.com/rabbicse/chabi/src/transport/grpc v0.3.0
-	github.com/rabbicse/chabi/src/webauthn v0.3.0
+	github.com/rabbicse/chabi/src v0.4.0
+	github.com/rabbicse/chabi/src/cache/redis v0.4.0
+	github.com/rabbicse/chabi/src/opaque v0.4.0
+	github.com/rabbicse/chabi/src/store/mongodb v0.4.0
+	github.com/rabbicse/chabi/src/transport/graphql v0.4.0
+	github.com/rabbicse/chabi/src/transport/grpc v0.4.0
+	github.com/rabbicse/chabi/src/webauthn v0.4.0
 	go.mongodb.org/mongo-driver/v2 v2.10.1
 	google.golang.org/grpc v1.85.0
 	modernc.org/sqlite v1.64.0

@@ -7,9 +7,9 @@ require (
 	github.com/bytemare/opaque v0.18.0
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/jackc/pgx/v5 v5.13.0
-	github.com/rabbicse/chabi/src v0.3.0
-	github.com/rabbicse/chabi/src/transport/grpc v0.3.0
-	github.com/rabbicse/chabi/src/webauthn v0.3.0
+	github.com/rabbicse/chabi/src v0.4.0
+	github.com/rabbicse/chabi/src/transport/grpc v0.4.0
+	github.com/rabbicse/chabi/src/webauthn v0.4.0
 	go.mongodb.org/mongo-driver/v2 v2.10.1
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260817212433-ac3dfec99bb1
 	google.golang.org/grpc v1.85.0
