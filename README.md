@@ -68,6 +68,9 @@ run, and your app keeps its own screens.** No hosted login page, no redirects, n
 
 You need [Docker](https://docs.docker.com/get-docker/). Nothing else to install or set up.
 
+**Prefer to watch?** [Getting started with Chabi](https://youtu.be/1h99Wk0FDQ8) (13 minutes, on YouTube) shows these
+steps, a live demo, the system design, sign-in from seven languages, and five attacks on a test server.
+
 ### 1. Start Chabi with one command
 
 ```sh
